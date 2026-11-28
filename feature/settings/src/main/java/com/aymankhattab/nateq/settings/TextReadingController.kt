@@ -130,12 +130,15 @@ internal class TextReadingController(
 
         switchMultiVoiceReader =
             view.findViewById(R.id.switch_multi_voice_reader)
-        switchMultiVoiceReader?.isChecked = runCatching {
+        val isMvChecked = runCatching {
             settings.isMultiVoiceReaderEnabled()
         }.getOrDefault(false)
+        switchMultiVoiceReader?.isChecked = isMvChecked
+        updateMultiVoiceReaderContentDescription(isMvChecked)
         switchMultiVoiceReader?.setOnCheckedChangeListener {
             _, checked ->
             runCatching { settings.setMultiVoiceReaderEnabled(checked) }
+            updateMultiVoiceReaderContentDescription(checked)
             onStatusChanged()
             fragment.view?.announceCompat(
                 fragment.getString(
@@ -336,6 +339,14 @@ internal class TextReadingController(
             "es" -> fragment.getString(R.string.language_spanish)
             else -> language
         }
+
+    private fun updateMultiVoiceReaderContentDescription(checked: Boolean) {
+        val baseDesc = fragment.getString(R.string.multi_voice_reader_enabled)
+        val stateDesc = fragment.getString(
+            if (checked) R.string.toggle_on else R.string.toggle_off
+        )
+        switchMultiVoiceReader?.contentDescription = "$baseDesc، $stateDesc"
+    }
 
     /** يصفّر مراجع العرض (بند 4.1) — يُستدعى من onDestroyView. */
     fun cleanup() {

@@ -2293,7 +2293,13 @@ class NateqTtsService : TextToSpeechService() {
                 SettingsRepository.VOICE_CATEGORY_NARRATION
             SpeechRole.TEXT -> effectCategory.takeIf { it.isNotEmpty() }
         }
-        val effCategory = segmentCategory
+        val isDialogueOrNarration = segment.role == SpeechRole.DIALOGUE ||
+            segment.role == SpeechRole.NARRATION
+        val effCategory = if (isDialogueOrNarration) {
+            effectCategory.takeIf { it.isNotEmpty() }
+        } else {
+            segmentCategory
+        }
         val segRate = requestHandler.getSpeechRateFor(segTag, effCategory)
         val segPitch = requestHandler.getPitchFor(segTag, effCategory)
         val segVolume = requestHandler.getVolumeFor(segTag, effCategory)

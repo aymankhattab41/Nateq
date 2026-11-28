@@ -69,6 +69,13 @@ class SettingsRepositoryTest {
         assertEquals(0, repo.getPunctuationLevel())
         repo.setPunctuationLevel(2)
         assertEquals(2, repo.getPunctuationLevel())
+
+        // مفتاح تمييز السرد والحوار مطفأ افتراضياً ويحفظ عند التغيير
+        assertFalse(repo.isMultiVoiceReaderEnabled())
+        repo.setMultiVoiceReaderEnabled(true)
+        assertTrue(repo.isMultiVoiceReaderEnabled())
+        repo.setMultiVoiceReaderEnabled(false)
+        assertFalse(repo.isMultiVoiceReaderEnabled())
     }
 
     @Test

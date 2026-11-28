@@ -36,6 +36,7 @@ class TtsDiagnosticsProvider : ContentProvider() {
         const val KEY_ACAPELA_FALLBACK_REASON = "acapela_fallback_reason"
         const val KEY_SPEECHFLOW_REPORT = "speechflow_report"
         const val KEY_ACAPELA_LATENCY_REPORT = "acapela_latency_report"
+        const val KEY_DIALOGUE_REPORT = "dialogue_report"
     }
 
     override fun onCreate(): Boolean = true
@@ -74,6 +75,10 @@ class TtsDiagnosticsProvider : ContentProvider() {
                 putLong(KEY_PAUSED_UNTIL, untilEpoch)
                 putStringArrayList(KEY_VOICE_RESOLUTIONS, resolutions)
                 putString(KEY_SPEED_REPORT, speedReport)
+                putString(
+                    KEY_DIALOGUE_REPORT,
+                    SpeechPlanner.formatDialogueNarrationDiagnostics(null)
+                )
                 putInt(KEY_A11Y_EVENTS_PER_MIN, a11yEventsPerMin)
                 putInt(KEY_USAGE_STATS_POLLS, usageStatsPolls)
                 putString(KEY_TIMELINE_REPORT, timelineReport)

@@ -1527,6 +1527,14 @@ internal suspend fun VoiceSelectionFragment.buildDiagnosticsInfo(
             sb.appendLine("• تعذر قراءة بيانات :tts (العملية متوقفة)")
         }
 
+        // ── تقرير تمييز السرد والحوار وسرعة المقاطع ────────────────
+        val diagReport = ttsSnapshot?.getString(
+            com.aymankhattab.nateq.core.audio.engine
+                .TtsDiagnosticsProvider.KEY_DIALOGUE_REPORT
+        ) ?: com.aymankhattab.nateq.core.audio.engine
+            .SpeechPlanner.formatDialogueNarrationDiagnostics(settings)
+        sb.appendLine(diagReport)
+
         // ── تشخيص تبديل المحركات (الجولة 51 - الأمر 2) ───────────
         sb.appendLine("--- تشخيص تبديل المحركات (الجولة 51) ---")
         val autoStep = com.aymankhattab.nateq.core.audio.accessibility

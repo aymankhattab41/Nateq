@@ -745,6 +745,13 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.183
+• Root cause: dynamicSpeedFactor caused length-based speed variations (0.9x to 1.15x) across sentence chunks after splitting long sentences, fluctuating speed mid-sentence; separate category rate/volume/pitch calls between dialogue and narration categories varied speed and volume across sentences.
+• Dialogue &amp; Narration Distinction Switch: Added dedicated toggle in reading settings with accessible state description (off by default, reading all text with unified voice and parameters).
+• Constant Speed, Pitch &amp; Volume: Restricted distinction when enabled to voice switching only, keeping rate, pitch, and volume identical throughout reading without length-based modifiers.
+• Long Sentence Protection: Guaranteed all chunks of split long sentences inherit identical speed, pitch, volume, and voice without intra-sentence variations.
+• Speech Diagnostics: Added diagnostic section recording dialogue switch state, dynamic speed state, and applied rate/volume/pitch for recent segments.
+
 1.6.182
 • Resolved multiple Acapela license candidate files via config.yaml (param format) when candidate file lacks the speaker name.
 • Accepted candidate without rejecting voice when multiple voices share a single registration or candidate files have identical content or keys.
@@ -1630,8 +1637,8 @@
         <string name="egyptian_speech_processing_summary">Applies best-effort Arabic processing (common Egyptian substitutions and light tashkeel for selected words; 70 dictionary entries: 40 Egyptian replacements + 30 light-tashkeel words) before sending to any engine, independently of tashkeel preservation. Tashkeel is added only for engines that pronounce it correctly (e.g. Google) and skipped for built-in Vocalizer, Microsoft, or unknown engines.</string>
     <string name="dynamic_speed_enabled">Dynamic speed per segment</string>
     <string name="dynamic_speed_summary">Adjusts each segment/sentence speed automatically within safe bounds based on length and content. When enabled it overrides long-text speedup; when disabled the previous behavior is kept.</string>
-    <string name="multi_voice_reader_enabled">Multi-voice reader (dialogue/narration)</string>
-    <string name="multi_voice_reader_summary">Splits dialogue and narration roles and uses dialogue/narration category voices/engines with safe fallback to the default voice, without merging adjacent roles.</string>
+    <string name="multi_voice_reader_enabled">Dialogue and narration distinction</string>
+    <string name="multi_voice_reader_summary">Reads dialogue in a dedicated voice distinct from narration with constant speed, pitch, and volume throughout reading without intra-sentence fluctuations</string>
     <string name="voice_category_dialogue">Dialogue</string>
     <string name="voice_category_narration">Narration</string>
 

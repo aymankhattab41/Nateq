@@ -480,4 +480,149 @@ class SpeechPlannerTest {
             items.any { it.role == SpeechRole.NARRATION }
         )
     }
+
+    @Test
+    fun plan_longSentence_chunksShareIdenticalRatePitchVolumeAndVoice() {
+        val prefs = FakeVoicePrefs(
+            voices = mapOf("ar" to "voice-ar"),
+            dynamicSpeedEnabled = true,
+            multiVoiceReaderEnabled = false
+        )
+        val longText = "كانت الشمس تميل نحو الغروب بهدوء تام، " +
+            "وكانت الأشجار تتمايل مع نسيم المساء العليل في الحديقة الواسعة، " +
+            "حيث جلس الكاتب يتأمل ما أنجزه طوال اليوم من أفكار وخواطر " +
+            "دوّنها في مذكراته بعناية شديدة، متمنياً أن تصل رسالته إلى كل " +
+            "قارئ بوضوح وصدق."
+        assertTrue("طول النص > 220", longText.length > 220)
+
+        val items = SpeechPlanner.plan(
+            rawText = longText,
+            fallbackLanguage = LanguageCode.AR.tag,
+            settings = prefs,
+            defaultRate = 1.0f,
+            defaultPitch = 1.0f,
+            defaultVolume = 1.0f
+        )
+        assertTrue("تقسيم النص الطويل لأجزاء", items.size > 1)
+
+        val firstItem = items.first()
+        for (item in items) {
+            assertEquals(
+                "تطابق السرعة في كل الأجزاء",
+                firstItem.rate,
+                item.rate,
+                0.001f
+            )
+            assertEquals(
+                "تطابق الارتفاع في كل الأجزاء",
+                firstItem.pitch,
+                item.pitch,
+                0.001f
+            )
+            assertEquals(
+                "تطابق مستوى الصوت في كل الأجزاء",
+                firstItem.volume,
+                item.volume,
+                0.001f
+            )
+            assertEquals(
+                "تطابق معرف الصوت في كل الأجزاء",
+                firstItem.voiceId,
+                item.voiceId
+            )
+        }
+    }
+
+    @Test
+    fun plan_differentLengthSentences_sameRoleKeepIdenticalRate() {
+        val prefs = FakeVoicePrefs(
+            voices = mapOf("ar" to "voice-ar"),
+            categoryVoices = mapOf(
+                SettingsRepository.VOICE_CATEGORY_DIALOGUE to "voice-dlg",
+                SettingsRepository.VOICE_CATEGORY_NARRATION to "voice-nar"
+            ),
+            categoryRates = mapOf(
+                SettingsRepository.VOICE_CATEGORY_DIALOGUE to 1.5f,
+                SettingsRepository.VOICE_CATEGORY_NARRATION to 0.7f
+            ),
+            dynamicSpeedEnabled = true,
+            multiVoiceReaderEnabled = true
+        )
+
+        val shortDialogue = "«نعم»"
+        val mediumDialogue = "«أنا ذاهب إلى السوق لشراء بعض المستلزمات»"
+
+        val shortItems = SpeechPlanner.plan(
+            rawText = shortDialogue,
+            fallbackLanguage = LanguageCode.AR.tag,
+            settings = prefs,
+            defaultRate = 1.0f
+        )
+        val mediumItems = SpeechPlanner.plan(
+            rawText = mediumDialogue,
+            fallbackLanguage = LanguageCode.AR.tag,
+            settings = prefs,
+            defaultRate = 1.0f
+        )
+
+        val shortDlg = shortItems.first { it.role == SpeechRole.DIALOGUE }
+        val mediumDlg = mediumItems.first { it.role == SpeechRole.DIALOGUE }
+
+        assertEquals(
+            "ثبات سرعة الحوار مهما اختلف طول الجملة",
+            shortDlg.rate,
+            mediumDlg.rate,
+            0.001f
+        )
+        assertEquals(
+            "تطابق سرعة الحوار مع السرعة الافتراضية الموحدة",
+            1.0f,
+            shortDlg.rate,
+            0.001f
+        )
+    }
+
+    @Test
+    fun plan_dialogueAndNarration_differInVoiceOnlyWithUnifiedRateAndVolume() {
+        val prefs = FakeVoicePrefs(
+            voices = mapOf("ar" to "voice-ar"),
+            categoryVoices = mapOf(
+                SettingsRepository.VOICE_CATEGORY_DIALOGUE to "voice-dlg",
+                SettingsRepository.VOICE_CATEGORY_NARRATION to "voice-nar"
+            ),
+            categoryRates = mapOf(
+                SettingsRepository.VOICE_CATEGORY_DIALOGUE to 1.8f,
+                SettingsRepository.VOICE_CATEGORY_NARRATION to 0.5f
+            ),
+            categoryVolumes = mapOf(
+                SettingsRepository.VOICE_CATEGORY_DIALOGUE to 0.4f,
+                SettingsRepository.VOICE_CATEGORY_NARRATION to 1.0f
+            ),
+            multiVoiceReaderEnabled = true
+        )
+
+        val items = SpeechPlanner.plan(
+            rawText = "قال زيد: «مرحباً بك يا صديقي» ثم مضى في طريقه.",
+            fallbackLanguage = LanguageCode.AR.tag,
+            settings = prefs,
+            defaultRate = 1.1f,
+            defaultPitch = 1.0f,
+            defaultVolume = 0.9f
+        )
+
+        val dlg = items.first { it.role == SpeechRole.DIALOGUE }
+        val nar = items.first { it.role == SpeechRole.NARRATION }
+
+        assertEquals("voice-dlg", dlg.voiceId)
+        assertEquals("voice-nar", nar.voiceId)
+        org.junit.Assert.assertNotEquals(dlg.voiceId, nar.voiceId)
+
+        assertEquals(1.1f, dlg.rate, 0.001f)
+        assertEquals(1.1f, nar.rate, 0.001f)
+        assertEquals(dlg.rate, nar.rate, 0.001f)
+
+        assertEquals(0.9f, dlg.volume, 0.001f)
+        assertEquals(0.9f, nar.volume, 0.001f)
+        assertEquals(dlg.volume, nar.volume, 0.001f)
+    }
 }

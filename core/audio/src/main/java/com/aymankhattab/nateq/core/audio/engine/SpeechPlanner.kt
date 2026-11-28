@@ -157,6 +157,11 @@ object SpeechPlanner {
             }
         }
 
+        val isDialogueOrNarration = role == SpeechRole.DIALOGUE ||
+            role == SpeechRole.NARRATION ||
+            resolved.source == VoiceResolutionPolicy.SOURCE_CATEGORY_DIALOGUE ||
+            resolved.source == VoiceResolutionPolicy.SOURCE_CATEGORY_NARRATION
+
         val categoryForSource = when (resolved.source) {
             VoiceResolutionPolicy.SOURCE_CATEGORY_EMOJI ->
                 SettingsRepository.VOICE_CATEGORY_EMOJI
@@ -170,7 +175,9 @@ object SpeechPlanner {
             else -> null
         }
 
-        val rate = if (categoryForSource != null) {
+        // عند تمييز السرد والحوار: يختلف الصوت فقط وتثبت السرعة والارتفاع
+        // ومستوى الصوت تماماً كالنص العادي دون تطبيق معدلات الفئة المتفاوتة
+        val rate = if (!isDialogueOrNarration && categoryForSource != null) {
             if (settings?.hasExplicitSpeechRateForCategory(
                     categoryForSource
                 ) == true
@@ -186,7 +193,7 @@ object SpeechPlanner {
             langRate ?: defaultRate
         }
 
-        val pitch = if (categoryForSource != null) {
+        val pitch = if (!isDialogueOrNarration && categoryForSource != null) {
             if (settings?.hasExplicitPitchForCategory(
                     categoryForSource
                 ) == true
@@ -202,7 +209,7 @@ object SpeechPlanner {
             langPitch ?: defaultPitch
         }
 
-        val volume = if (categoryForSource != null) {
+        val volume = if (!isDialogueOrNarration && categoryForSource != null) {
             if (settings?.hasExplicitVolumeForCategory(
                     categoryForSource
                 ) == true
@@ -366,7 +373,8 @@ object SpeechPlanner {
                         }
                         Log.i(
                             TAG,
-                            "[SpeechRouting] تخطيط المقطع: النص='$cleanSegText', " +
+                            "[SpeechRouting] تخطيط المقطع: " +
+                                "النص='$cleanSegText', " +
                                 "اللغة='${seg.languageTag}', " +
                                 "المحرك='${resolved.engine ?: "default"}', " +
                                 "الصوت='${resolved.voiceId ?: "default"}'"
@@ -399,10 +407,12 @@ object SpeechPlanner {
                             )
                             Log.i(
                                 TAG,
-                                "[SpeechRouting] تخطيط المقطع: النص='$chunkText', " +
+                                "[SpeechRouting] تخطيط المقطع: " +
+                                    "النص='$chunkText', " +
                                     "اللغة='${seg.languageTag}', " +
                                     "الدور='$chunkRole', " +
-                                    "المحرك='${resolved.engine ?: "default"}', " +
+                                    "المحرك=" +
+                                    "'${resolved.engine ?: "default"}', " +
                                     "الصوت='${resolved.voiceId ?: "default"}'"
                             )
                             items.add(
@@ -431,7 +441,8 @@ object SpeechPlanner {
                         )
                         Log.i(
                             TAG,
-                            "[SpeechRouting] تخطيط المقطع: النص='$cleanSegText', " +
+                            "[SpeechRouting] تخطيط المقطع: " +
+                                "النص='$cleanSegText', " +
                                 "اللغة='${seg.languageTag}', " +
                                 "المحرك='${resolved.engine ?: "default"}', " +
                                 "الصوت='${resolved.voiceId ?: "default"}'"
@@ -502,36 +513,46 @@ object SpeechPlanner {
             }
         }
 
-        // تقسيم المقاطع الطويلة (> 220 حرفاً) عند الحدود اللغوية
-        // أو الفواصل لتسريع زمن أول شريحة صوتية وتفادي تأخير وبطء الجمل الطويلة
-        val splitItems = ArrayList<SpeechPlanItem>()
+        // 1. حساب معامل السرعة الديناميكية على المقاطع الأصلية قبل التقسيم
+        // لضمان عدم تباين السرعة بين أجزاء الجملة الطويلة الواحدة،
+        // مع استثناء مقاطع السرد والحوار كلياً من المعامل المتغير.
+        val dynamicSpeedEnabled = runCatching {
+            settings?.isDynamicSpeedEnabled() == true
+        }.getOrDefault(false)
+
+        val rateAdjustedItems = ArrayList<SpeechPlanItem>(phoneSplitItems.size)
         for (item in phoneSplitItems) {
+            val isDialogueOrNarration = item.role == SpeechRole.DIALOGUE ||
+                item.role == SpeechRole.NARRATION
+            val factor = if (dynamicSpeedEnabled && !isDialogueOrNarration) {
+                dynamicSpeedFactor(item)
+            } else {
+                1.0f
+            }
+            rateAdjustedItems.add(item.copy(rate = item.rate * factor))
+        }
+
+        // 2. تقسيم المقاطع الطويلة (> 220 حرفاً) عند الحدود اللغوية
+        // مع وراثة جميع الأجزاء لنفس rate و volume و pitch والصوت تماماً
+        val finalItems = ArrayList<SpeechPlanItem>()
+        for (item in rateAdjustedItems) {
             if (item.text.length > 220) {
                 val sentenceChunks = splitSentenceChunks(item.text, 220)
                 if (sentenceChunks.size > 1) {
                     for (chunk in sentenceChunks) {
-                        splitItems.add(item.copy(text = chunk))
+                        finalItems.add(item.copy(text = chunk))
                     }
                 } else {
-                    splitItems.add(item)
+                    finalItems.add(item)
                 }
             } else {
-                splitItems.add(item)
+                finalItems.add(item)
             }
         }
 
-        val dynamicSpeedEnabled = runCatching {
-            settings?.isDynamicSpeedEnabled() == true
-        }.getOrDefault(false)
-        val finalItems = if (dynamicSpeedEnabled) {
-            val adjusted = ArrayList<SpeechPlanItem>(splitItems.size)
-            for (item in splitItems) {
-                val factor = dynamicSpeedFactor(item)
-                adjusted.add(item.copy(rate = item.rate * factor))
-            }
-            adjusted
-        } else {
-            splitItems
+        // تسجيل كل مقطع في سجل التشخيص
+        for (item in finalItems) {
+            recordPlannedSegment(item)
         }
 
         // خطوة 5: تسجيل debug تفصيلي لكل مقطع (ع٤٢-8)
@@ -644,7 +665,10 @@ object SpeechPlanner {
                 c == '\n' -> {
                     // شرطة حوار بعد سطر جديد
                     var j = i + 1
-                    while (j < text.length && text[j].isWhitespace() && text[j] != '\n') j++
+                    while (j < text.length &&
+                        text[j].isWhitespace() &&
+                        text[j] != '\n'
+                    ) j++
                     if (j < text.length && isDialogueDash(text[j])) {
                         flush()
                         inQuote = false
@@ -726,5 +750,84 @@ object SpeechPlanner {
             else -> 1.15f
         }
         return factor.coerceIn(0.85f, 1.20f)
+    }
+
+    data class PlannedSegmentSummary(
+        val role: SpeechRole,
+        val textLength: Int,
+        val rate: Float,
+        val volume: Float,
+        val pitch: Float,
+        val voiceId: String?,
+        val engine: String?
+    )
+
+    private const val MAX_DIAG_SEGMENTS = 20
+    private val recentPlannedSegments =
+        java.util.concurrent.ConcurrentLinkedDeque<PlannedSegmentSummary>()
+
+    fun recordPlannedSegment(item: SpeechPlanItem) {
+        if (recentPlannedSegments.size >= MAX_DIAG_SEGMENTS) {
+            recentPlannedSegments.pollFirst()
+        }
+        recentPlannedSegments.addLast(
+            PlannedSegmentSummary(
+                role = item.role,
+                textLength = item.text.length,
+                rate = item.rate,
+                volume = item.volume,
+                pitch = item.pitch,
+                voiceId = item.voiceId,
+                engine = item.engine
+            )
+        )
+    }
+
+    fun getRecentPlannedSegments(): List<PlannedSegmentSummary> =
+        recentPlannedSegments.toList()
+
+    fun clearPlannedSegmentsForTest() {
+        recentPlannedSegments.clear()
+    }
+
+    fun formatDialogueNarrationDiagnostics(
+        settings: VoicePrefsProvider?
+    ): String {
+        val multiVoice = runCatching {
+            settings?.isMultiVoiceReaderEnabled() == true
+        }.getOrDefault(false)
+        val dynSpeed = runCatching {
+            settings?.isDynamicSpeedEnabled() == true
+        }.getOrDefault(false)
+        val sb = StringBuilder()
+        sb.appendLine("--- تشخيص السرد والحوار وسرعة المقاطع ---")
+        val statusText = if (multiVoice) "مفعّل" else "معطّل (افتراضي)"
+        sb.appendLine("• مفتاح تمييز السرد والحوار: $statusText")
+        val dynText = if (dynSpeed) "مفعّل" else "معطّل"
+        sb.appendLine("• مفتاح السرعة الديناميكية: $dynText")
+        val recent = getRecentPlannedSegments()
+        if (recent.isNotEmpty()) {
+            sb.appendLine("• معاملات المقاطع الأخيرة (${recent.size}):")
+            for ((idx, seg) in recent.takeLast(10).withIndex()) {
+                val rStr = String.format(
+                    java.util.Locale.ROOT, "%.2f", seg.rate
+                )
+                val vStr = String.format(
+                    java.util.Locale.ROOT, "%.2f", seg.volume
+                )
+                val pStr = String.format(
+                    java.util.Locale.ROOT, "%.2f", seg.pitch
+                )
+                val vId = seg.voiceId ?: "default"
+                sb.appendLine(
+                    "  [${idx + 1}] دور=${seg.role}، " +
+                        "طول=${seg.textLength}، " +
+                        "rate=$rStr، vol=$vStr، pitch=$pStr، صوت=$vId"
+                )
+            }
+        } else {
+            sb.appendLine("• لم تُسجل مقاطع بعد")
+        }
+        return sb.toString().trimEnd()
     }
 }
