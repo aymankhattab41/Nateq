@@ -644,9 +644,98 @@ class AcapelaPackageResolverTest {
         )
         assertFalse(res.diagnosticReason.contains(keySecret1))
         assertFalse(res.diagnosticReason.contains(keySecret2))
-        assertFalse(res.diagnosticReason.contains("0x00333333"))
-        assertFalse(res.diagnosticReason.contains("0x00444444"))
+        assertTrue(res.diagnosticReason.contains("0x00333333"))
+        assertTrue(res.diagnosticReason.contains("0x00444444"))
         assertTrue(res.diagnosticReason.contains("2"))
+        assertTrue(res.diagnosticReason.contains("بايت"))
+    }
+
+    @Test
+    fun resolvePackage_multipleHex_matchesViaConfigYamlParam() {
+        val root = tempDir("multi_yaml_match")
+        val voiceDir = File(root, "nizar22k_hq").apply { mkdirs() }
+        File(voiceDir, "ar_sa_hd_nizar_22k_lf.bvcu.ini")
+            .writeText(sampleIni("nizar"))
+        File(voiceDir, "ar_sa_hd_nizar_22k_lf.bvcu.inf")
+            .writeText(sampleInf("Nizar"))
+        File(voiceDir, "nizar_lf").mkdirs()
+        File(voiceDir, "nizar_lf/nizar_22k_lf.bvcu").writeBytes(ByteArray(128))
+
+        // ملف config.yaml يحتوي على كود الترخيص للصوت
+        File(voiceDir, "config.yaml").writeText(
+            """
+            voice: nizar
+            param: "nizar22k,ayman@test.com,0123456789abcdef"
+            """.trimIndent()
+        )
+
+        // مرشحان لا يذكر أي منهما اسم المتحدث في الاسم أو المحتوى
+        File(voiceDir, "0x00777777")
+            .writeText("ayman@test.com,0123456789abcdef")
+        File(voiceDir, "0x00888888")
+            .writeText("other@test.com,fedcba9876543210")
+
+        val res = AcapelaPackageResolver.resolvePackage(voiceDir)
+        assertTrue(res.isSuccess)
+        assertEquals("0x00777777", res.hexFile?.name)
+    }
+
+    @Test
+    fun resolvePackage_multipleHex_sharedRegistrationAcrossVoices() {
+        val root = tempDir("multi_shared_reg")
+        val voiceDir = File(root, "salma22k_hq").apply { mkdirs() }
+        File(voiceDir, "ar_sa_hd_salma_22k_lf.bvcu.ini")
+            .writeText(sampleIni("salma"))
+        File(voiceDir, "ar_sa_hd_salma_22k_lf.bvcu.inf")
+            .writeText(sampleInf("Salma"))
+        File(voiceDir, "salma_lf").mkdirs()
+        File(voiceDir, "salma_lf/salma_22k_lf.bvcu").writeBytes(ByteArray(128))
+
+        // مرشحان متطابقان في المحتوى والمفتاح (تسجيل مشترك)
+        val sharedKey = "shared@test.com,0123456789abcdef"
+        File(voiceDir, "0x00aaaaaa").writeText(sharedKey)
+        File(voiceDir, "0x00bbbbbb").writeText(sharedKey)
+
+        val res = AcapelaPackageResolver.resolvePackage(voiceDir)
+        assertTrue(res.isSuccess)
+        assertNotNull(res.hexFile)
+        assertTrue(
+            res.hexFile?.name == "0x00aaaaaa" ||
+                res.hexFile?.name == "0x00bbbbbb"
+        )
+    }
+
+    @Test
+    fun resolvePackage_multipleHex_unresolvedReportWithNamesAndSizesOnly() {
+        val root = tempDir("multi_unresolved_diag")
+        val voiceDir = File(root, "mehdi22k_ns").apply { mkdirs() }
+        File(voiceDir, "ar_sa_hd_mehdi_22k_lf.bvcu.ini")
+            .writeText(sampleIni("mehdi"))
+        File(voiceDir, "ar_sa_hd_mehdi_22k_lf.bvcu.inf")
+            .writeText(sampleInf("Mehdi"))
+        File(voiceDir, "mehdi_lf").mkdirs()
+        File(voiceDir, "mehdi_lf/mehdi_22k_lf.bvcu").writeBytes(ByteArray(128))
+
+        val keySecret1 = "PRIVATE_KEY_11111"
+        val keySecret2 = "PRIVATE_KEY_22222"
+        File(voiceDir, "0x00111111").writeText("other1 $keySecret1")
+        File(voiceDir, "0x00222222").writeText("other2 $keySecret2")
+
+        val res = AcapelaPackageResolver.resolvePackage(voiceDir)
+        assertEquals(
+            AcapelaPackageResolver.ResolutionStatus.MULTIPLE_CANDIDATES,
+            res.status
+        )
+        // أسماء الملفات والأحجام موجودة
+        assertTrue(res.diagnosticReason.contains("0x00111111"))
+        assertTrue(res.diagnosticReason.contains("0x00222222"))
+        assertTrue(res.diagnosticReason.contains("بايت"))
+        assertTrue(res.diagnosticReason.contains("اسم:"))
+        assertTrue(res.diagnosticReason.contains("محتوى:"))
+        assertTrue(res.diagnosticReason.contains("yaml:"))
+        // الأسرار والمحتوى الخام محجوبة
+        assertFalse(res.diagnosticReason.contains(keySecret1))
+        assertFalse(res.diagnosticReason.contains(keySecret2))
     }
 
     @Test

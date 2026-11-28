@@ -745,6 +745,12 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.182
+• Resolved multiple Acapela license candidate files via config.yaml (param format) when candidate file lacks the speaker name.
+• Accepted candidate without rejecting voice when multiple voices share a single registration or candidate files have identical content or keys.
+• Detailed candidate file names, sizes, and match test results (name, content, config.yaml) in diagnostic failure reports while strictly masking sensitive keys and secrets.
+• Confirmed that mobile Acapela packages with 28-32 files (e.g. Salma 28, Nizar 31, Leila &amp; Mehdi 32) are complete and normal per AcapelaVoiceManifest without requiring 38 files.
+
 1.6.181
 • Removed dead saveTimeVoice function in TimeAnnouncementController in favor of CategoryVoicePanelController.
 • Removed unused playRecordingAtMaxVolume helper in LordPhoneActivity.

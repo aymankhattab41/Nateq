@@ -164,11 +164,35 @@ object AcapelaPackageResolver {
     }
 
     /**
-     * التحقق من تطابق ملف ترخيص سداسي (0x...) مع اسم المتحدث المطلوب.
-     * المطابقة غير حساسة لحالة الأحرف وتتجاهل اللواحق الشائعة
-     * عبر cleanAcapelaSpeaker.
+     * التحقق من تطابق اسم ملف ترخيص سداسي (0x...) مع اسم المتحدث المطلوب.
      */
-    fun hexFileMatchesSpeaker(
+    fun hexFileNameMatchesSpeaker(
+        hexFile: File,
+        expectedSpeaker: String
+    ): Boolean {
+        if (!hexFile.isFile || !hexFile.exists() || hexFile.length() <= 0L) {
+            return false
+        }
+        val targetSpeaker = AcapelaVoiceManifest
+            .cleanAcapelaSpeaker(expectedSpeaker)
+            .lowercase(Locale.ROOT)
+        if (targetSpeaker.isBlank()) return false
+        val targetToken = AcapelaVoiceManifest.tokenOfIdentity(targetSpeaker)
+
+        val nameWithoutExt = hexFile.nameWithoutExtension
+        val cleanFileName = AcapelaVoiceManifest
+            .cleanAcapelaSpeaker(nameWithoutExt)
+            .lowercase(Locale.ROOT)
+        return cleanFileName == targetSpeaker ||
+            (targetToken != null &&
+                AcapelaVoiceManifest.tokenOfIdentity(cleanFileName) ==
+                targetToken)
+    }
+
+    /**
+     * التحقق من تطابق محتوى ملف ترخيص سداسي مع اسم المتحدث المطلوب.
+     */
+    fun hexFileContentMatchesSpeaker(
         hexFile: File,
         expectedSpeaker: String
     ): Boolean {
@@ -183,19 +207,6 @@ object AcapelaPackageResolver {
         if (targetSpeaker.isBlank()) return false
         val targetToken = AcapelaVoiceManifest.tokenOfIdentity(targetSpeaker)
 
-        // 1) فحص اسم الملف أولاً
-        val nameWithoutExt = hexFile.nameWithoutExtension
-        val cleanFileName = AcapelaVoiceManifest
-            .cleanAcapelaSpeaker(nameWithoutExt)
-            .lowercase(Locale.ROOT)
-        if (cleanFileName == targetSpeaker ||
-            (targetToken != null &&
-                AcapelaVoiceManifest.tokenOfIdentity(cleanFileName) ==
-                targetToken)
-        ) {
-            return true
-        }
-
         val rawBytes = runCatching { hexFile.readBytes() }.getOrNull()
             ?: return false
         if (rawBytes.isEmpty()) return false
@@ -207,7 +218,6 @@ object AcapelaPackageResolver {
         }
         if (rawText.isBlank()) return false
 
-        // 2) فحص الأسطر والرموز داخل الملف (مفاتيح، تعليقات، قيم، صيغة param)
         for (line in rawText.lines()) {
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
@@ -253,17 +263,292 @@ object AcapelaPackageResolver {
     }
 
     /**
+     * التحقق من تطابق ملف ترخيص سداسي (0x...) مع اسم المتحدث المطلوب.
+     * المطابقة غير حساسة لحالة الأحرف وتتجاهل اللواحق الشائعة
+     * عبر cleanAcapelaSpeaker (بالاسم أو بالمحتوى).
+     */
+    fun hexFileMatchesSpeaker(
+        hexFile: File,
+        expectedSpeaker: String
+    ): Boolean {
+        return hexFileNameMatchesSpeaker(hexFile, expectedSpeaker) ||
+            hexFileContentMatchesSpeaker(hexFile, expectedSpeaker)
+    }
+
+    /**
+     * البحث عن سطر التسجيل param الخاص بالصوت من ملفات التهيئة YAML.
+     */
+    fun findParamForSpeaker(
+        voiceDir: File?,
+        yamlFile: File?,
+        expectedSpeaker: String
+    ): String? {
+        val candidateYamls = mutableListOf<File>()
+        if (yamlFile != null && yamlFile.isFile) {
+            candidateYamls.add(yamlFile)
+        }
+        if (voiceDir != null && voiceDir.exists()) {
+            listOf("config.yaml", "engines.yaml")
+                .map { File(voiceDir, it) }
+                .filter { it.isFile }
+                .forEach { candidateYamls.add(it) }
+            voiceDir.listFiles { it.isDirectory }?.forEach { sub ->
+                listOf("config.yaml", "engines.yaml")
+                    .map { File(sub, it) }
+                    .filter { it.isFile }
+                    .forEach { candidateYamls.add(it) }
+            }
+            voiceDir.parentFile?.let { p ->
+                listOf("config.yaml", "engines.yaml")
+                    .map { File(p, it) }
+                    .filter { it.isFile }
+                    .forEach { candidateYamls.add(it) }
+            }
+        }
+
+        val targetSpeaker = AcapelaVoiceManifest
+            .cleanAcapelaSpeaker(expectedSpeaker)
+            .lowercase(Locale.ROOT)
+        val targetToken = AcapelaVoiceManifest.tokenOfIdentity(targetSpeaker)
+
+        var firstValidParam: String? = null
+        for (yFile in candidateYamls.distinct()) {
+            val content = runCatching {
+                yFile.readText(StandardCharsets.UTF_8)
+            }.getOrNull() ?: continue
+            val matches = PARAM_REGEX.findAll(content)
+            for (m in matches) {
+                val rawParam = m.groupValues.getOrNull(1)
+                    ?.trim()?.ifBlank { null } ?: continue
+                if (firstValidParam == null) {
+                    firstValidParam = rawParam
+                }
+                val parsed = AcapelaVoiceManifest
+                    .splitConfigYamlParam(rawParam)
+                if (parsed != null) {
+                    val pSpeaker = AcapelaVoiceManifest
+                        .cleanAcapelaSpeaker(parsed.first)
+                        .lowercase(Locale.ROOT)
+                    if (pSpeaker == targetSpeaker ||
+                        (targetToken != null &&
+                            AcapelaVoiceManifest.tokenOfIdentity(pSpeaker) ==
+                            targetToken)
+                    ) {
+                        return rawParam
+                    }
+                }
+            }
+        }
+        return firstValidParam
+    }
+
+    /**
+     * مقارنة محتوى ملف الترخيص السداسي مع التسجيل المستخرج من config.yaml.
+     */
+    fun hexFileMatchesYamlParam(
+        hexFile: File,
+        rawParam: String
+    ): Boolean {
+        if (!hexFile.isFile || !hexFile.exists() || hexFile.length() <= 0L) {
+            return false
+        }
+        if (hexFile.length() > 512 * 1024L) return false
+        val cleanParam = rawParam.trim()
+        if (cleanParam.isEmpty()) return false
+
+        val rawBytes = runCatching { hexFile.readBytes() }.getOrNull()
+            ?: return false
+        if (rawBytes.isEmpty()) return false
+        val (isUtf8, _) = AcapelaVoiceManifest.checkUtf8Validity(rawBytes)
+        val rawText = if (isUtf8) {
+            String(rawBytes, StandardCharsets.UTF_8)
+        } else {
+            String(rawBytes, StandardCharsets.ISO_8859_1)
+        }
+        val trimmedText = rawText.trim()
+        if (trimmedText.isEmpty()) return false
+
+        // 1) فحص كود hex والبريد المستخرج من صيغة param
+        val parsed = AcapelaVoiceManifest.splitConfigYamlParam(cleanParam)
+        if (parsed != null) {
+            val (_, email, hexCode) = parsed
+            val cleanHex = hexCode.lowercase(Locale.ROOT)
+                .removePrefix("0x").trim()
+            val cleanEmail = email.lowercase(Locale.ROOT).trim()
+
+            if (cleanHex.length >= 8 &&
+                rawText.lowercase(Locale.ROOT).contains(cleanHex)
+            ) {
+                return true
+            }
+            if (cleanEmail.isNotEmpty() &&
+                rawText.lowercase(Locale.ROOT).contains(cleanEmail)
+            ) {
+                return true
+            }
+        }
+
+        // 2) فحص أي رمز سداسي بطول >= 8 خانات من سطر param
+        val hexTokens = Regex("""(?i)\b(?:0x)?([0-9a-f]{8,32})\b""")
+            .findAll(cleanParam)
+            .map { it.groupValues[1].lowercase(Locale.ROOT) }
+            .toList()
+        for (tok in hexTokens) {
+            if (rawText.lowercase(Locale.ROOT).contains(tok)) {
+                return true
+            }
+        }
+
+        // 3) مطابقة مباشرة للمفتاح المفكك أو السلسلة
+        val parsedKeyInFile = AcapelaVoiceManifest.parseHexKeyContent(rawText)
+        val parsedKeyInParam = AcapelaVoiceManifest
+            .parseHexKeyContent(cleanParam)
+        if (parsedKeyInFile != null && parsedKeyInParam != null &&
+            parsedKeyInFile == parsedKeyInParam
+        ) {
+            return true
+        }
+
+        return false
+    }
+
+    /**
+     * التحقق من تطابق محتوى أو مفاتيح كافة الملفات المرشحة (تسجيل موحد).
+     */
+    fun areFilesEquivalentRegistration(files: List<File>): Boolean {
+        if (files.size <= 1) return true
+        val firstBytes = runCatching { files[0].readBytes() }.getOrNull()
+            ?: return false
+        val firstText = String(firstBytes, StandardCharsets.UTF_8).trim()
+        val firstKey = AcapelaVoiceManifest.parseHexKeyContent(firstText)
+
+        return files.drop(1).all { f ->
+            val bytes = runCatching { f.readBytes() }.getOrNull()
+                ?: return@all false
+            if (bytes.contentEquals(firstBytes)) return@all true
+            val text = String(bytes, StandardCharsets.UTF_8).trim()
+            if (text == firstText) return@all true
+            val key = AcapelaVoiceManifest.parseHexKeyContent(text)
+            key != null && key == firstKey
+        }
+    }
+
+    /**
+     * حسم تعدد المرشحات لملف الترخيص السداسي وفق القواعد (أ) و(ب) و(ج).
+     */
+    fun resolveHexCandidateDetailed(
+        candidates: List<File>,
+        expectedSpeaker: String,
+        voiceDir: File? = null,
+        yamlFile: File? = null,
+        relationLabel: String = ""
+    ): Pair<File?, String?> {
+        if (candidates.isEmpty()) return Pair(null, null)
+        if (candidates.size == 1) return Pair(candidates.first(), null)
+
+        // 1) فحص مطابقة اسم الصوت بالاسم أو المحتوى
+        val speakerMatches = candidates.filter {
+            hexFileMatchesSpeaker(it, expectedSpeaker)
+        }
+        if (speakerMatches.size == 1) {
+            return Pair(speakerMatches.first(), null)
+        }
+        if (speakerMatches.size > 1 &&
+            areFilesEquivalentRegistration(speakerMatches)
+        ) {
+            return Pair(speakerMatches.first(), null)
+        }
+
+        // 2) فحص مطابق عبر تسجيل config.yaml (صيغة param)
+        val paramForSpeaker = findParamForSpeaker(
+            voiceDir, yamlFile, expectedSpeaker
+        )
+        if (paramForSpeaker != null) {
+            val yamlMatches = candidates.filter {
+                hexFileMatchesYamlParam(it, paramForSpeaker)
+            }
+            if (yamlMatches.size == 1) {
+                return Pair(yamlMatches.first(), null)
+            }
+            if (yamlMatches.size > 1 &&
+                areFilesEquivalentRegistration(yamlMatches)
+            ) {
+                return Pair(yamlMatches.first(), null)
+            }
+        }
+
+        // 3) فحص تطابق كافة الملفات المرشحة بالمحتوى أو المفتاح (تسجيل موحد)
+        if (areFilesEquivalentRegistration(candidates)) {
+            return Pair(candidates.first(), null)
+        }
+
+        // 4) تعذر الحسم: بناء تقرير تفصيلي بالأسماء والأحجام ونتائج الفحص
+        val cleanSpeaker = AcapelaVoiceManifest
+            .cleanAcapelaSpeaker(expectedSpeaker)
+        val matchCount = speakerMatches.size
+        val fileDetails = candidates.map { f ->
+            val nameMatch = if (hexFileNameMatchesSpeaker(f, expectedSpeaker)) {
+                "نعم"
+            } else {
+                "لا"
+            }
+            val contentMatch = if (
+                hexFileContentMatchesSpeaker(f, expectedSpeaker)
+            ) {
+                "نعم"
+            } else {
+                "لا"
+            }
+            val yamlMatch = if (
+                paramForSpeaker != null &&
+                hexFileMatchesYamlParam(f, paramForSpeaker)
+            ) {
+                "نعم"
+            } else {
+                "لا"
+            }
+            val sizeBytes = runCatching { f.length() }.getOrDefault(0L)
+            val rejectReason = when {
+                nameMatch == "لا" &&
+                    contentMatch == "لا" &&
+                    yamlMatch == "لا" ->
+                    "لا يطابق الاسم أو المحتوى أو config.yaml"
+                else -> "تعارض مع مرشح آخر بمفتاح مختلف"
+            }
+            "ملف: ${f.name} ($sizeBytes بايت) " +
+                "[اسم: $nameMatch، محتوى: $contentMatch، yaml: $yamlMatch] " +
+                "-> $rejectReason"
+        }.joinToString("؛ ")
+
+        val labelPart = if (relationLabel.isNotBlank()) {
+            " $relationLabel"
+        } else {
+            ""
+        }
+        val rawReason = "تعدد ملفات الترخيص (${candidates.size})$labelPart: " +
+            "وُجد $matchCount ملف يطابق الصوت ($cleanSpeaker) دون حسم؛ " +
+            "التفاصيل: $fileDetails"
+        val redactedReason = AcapelaVoiceDiagnostics
+            .redactSensitiveText(rawReason)
+        return Pair(null, redactedReason)
+    }
+
+    /**
      * اختيار ملف الترخيص المطابق للصوت حصراً عند تعدد المرشحين.
-     * يُرجع الملف إذا طابق مرشح واحد فقط اسم الصوت، وإلا يُرجع null.
+     * يُرجع الملف إذا حُسم مرشح واحد فقط للصوت، وإلا يُرجع null.
      */
     fun selectHexBySpeaker(
         candidates: List<File>,
-        expectedSpeaker: String
+        expectedSpeaker: String,
+        voiceDir: File? = null,
+        yamlFile: File? = null
     ): File? {
-        val matches = candidates.filter {
-            hexFileMatchesSpeaker(it, expectedSpeaker)
-        }
-        return if (matches.size == 1) matches.first() else null
+        return resolveHexCandidateDetailed(
+            candidates = candidates,
+            expectedSpeaker = expectedSpeaker,
+            voiceDir = voiceDir,
+            yamlFile = yamlFile
+        ).first
     }
 
     /**
@@ -954,23 +1239,17 @@ object AcapelaPackageResolver {
                 relation = PackageRelation.CO_LOCATED
             }
             coLocatedHexList.size > 1 -> {
-                val matched = selectHexBySpeaker(
-                    coLocatedHexList,
-                    expectedSpeaker
+                val (matched, diagReason) = resolveHexCandidateDetailed(
+                    candidates = coLocatedHexList,
+                    expectedSpeaker = expectedSpeaker,
+                    voiceDir = canonicalVoiceDir,
+                    yamlFile = matchingYaml ?: directYaml,
+                    relationLabel = "المتجاورة"
                 )
                 if (matched != null) {
                     hexCandidate = matched
                     relation = PackageRelation.CO_LOCATED
                 } else {
-                    val matchCount = coLocatedHexList.count {
-                        hexFileMatchesSpeaker(it, expectedSpeaker)
-                    }
-                    val cleanSpeaker = AcapelaVoiceManifest
-                        .cleanAcapelaSpeaker(expectedSpeaker)
-                    val rawReason = "تعدد ملفات الترخيص " +
-                        "(${coLocatedHexList.size}) المتجاورة: وُجد " +
-                        "$matchCount ملف يطابق الصوت " +
-                        "($cleanSpeaker) دون حسم"
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
                         packageContainerRoot = packageContainerRoot,
@@ -985,8 +1264,7 @@ object AcapelaPackageResolver {
                         registration = "",
                         relation = PackageRelation.CO_LOCATED,
                         supportFiles = coLocatedHexList,
-                        diagnosticReason = AcapelaVoiceDiagnostics
-                            .redactSensitiveText(rawReason)
+                        diagnosticReason = diagReason.orEmpty()
                     )
                 }
             }
@@ -995,23 +1273,17 @@ object AcapelaPackageResolver {
                 relation = PackageRelation.NESTED
             }
             nestedHexList.size > 1 -> {
-                val matched = selectHexBySpeaker(
-                    nestedHexList,
-                    expectedSpeaker
+                val (matched, diagReason) = resolveHexCandidateDetailed(
+                    candidates = nestedHexList,
+                    expectedSpeaker = expectedSpeaker,
+                    voiceDir = canonicalVoiceDir,
+                    yamlFile = matchingYaml ?: directYaml,
+                    relationLabel = "المتداخلة"
                 )
                 if (matched != null) {
                     hexCandidate = matched
                     relation = PackageRelation.NESTED
                 } else {
-                    val matchCount = nestedHexList.count {
-                        hexFileMatchesSpeaker(it, expectedSpeaker)
-                    }
-                    val cleanSpeaker = AcapelaVoiceManifest
-                        .cleanAcapelaSpeaker(expectedSpeaker)
-                    val rawReason = "تعدد ملفات الترخيص " +
-                        "(${nestedHexList.size}) المتداخلة: وُجد " +
-                        "$matchCount ملف يطابق الصوت " +
-                        "($cleanSpeaker) دون حسم"
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
                         packageContainerRoot = packageContainerRoot,
@@ -1026,8 +1298,7 @@ object AcapelaPackageResolver {
                         registration = "",
                         relation = PackageRelation.NESTED,
                         supportFiles = nestedHexList,
-                        diagnosticReason = AcapelaVoiceDiagnostics
-                            .redactSensitiveText(rawReason)
+                        diagnosticReason = diagReason.orEmpty()
                     )
                 }
             }
@@ -1036,23 +1307,17 @@ object AcapelaPackageResolver {
                 relation = PackageRelation.PARENT_CONTAINER
             }
             isParentDocumented && parentHexList.size > 1 -> {
-                val matched = selectHexBySpeaker(
-                    parentHexList,
-                    expectedSpeaker
+                val (matched, diagReason) = resolveHexCandidateDetailed(
+                    candidates = parentHexList,
+                    expectedSpeaker = expectedSpeaker,
+                    voiceDir = canonicalVoiceDir,
+                    yamlFile = matchingYaml ?: directYaml,
+                    relationLabel = "في الحاوية الأب"
                 )
                 if (matched != null) {
                     hexCandidate = matched
                     relation = PackageRelation.PARENT_CONTAINER
                 } else {
-                    val matchCount = parentHexList.count {
-                        hexFileMatchesSpeaker(it, expectedSpeaker)
-                    }
-                    val cleanSpeaker = AcapelaVoiceManifest
-                        .cleanAcapelaSpeaker(expectedSpeaker)
-                    val rawReason = "تعدد ملفات الترخيص " +
-                        "(${parentHexList.size}) في الحاوية الأب: وُجد " +
-                        "$matchCount ملف يطابق الصوت " +
-                        "($cleanSpeaker) دون حسم"
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
                         packageContainerRoot = packageContainerRoot,
@@ -1067,8 +1332,7 @@ object AcapelaPackageResolver {
                         registration = "",
                         relation = PackageRelation.PARENT_CONTAINER,
                         supportFiles = parentHexList,
-                        diagnosticReason = AcapelaVoiceDiagnostics
-                            .redactSensitiveText(rawReason)
+                        diagnosticReason = diagReason.orEmpty()
                     )
                 }
             }
