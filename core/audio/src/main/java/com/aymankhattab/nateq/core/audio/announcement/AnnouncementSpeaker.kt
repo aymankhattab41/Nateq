@@ -60,6 +60,7 @@ import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.core.data.CategoryLoudnessConfig
 import com.aymankhattab.nateq.core.data.SpeechLock
 import com.aymankhattab.nateq.util.LanguageCode
+import com.aymankhattab.nateq.util.TextLogFingerprint
 import com.aymankhattab.nateq.util.VoiceIdContract
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -1603,11 +1604,17 @@ class AnnouncementSpeaker(
                 appContext
             )
         }
-        if (isSensitive) {
-            Log.d(TAG, "[DICT] Announcement processed: [REDACTED]")
+        // الخصوصية: لا يُكتب نص الإعلان في سجل إنتاجي. البصمة تكفي لربط
+        // السجل بالطلب، والنص الكامل لا يظهر إلا بمفتاح التشخيص الصريح.
+        val logText = if (isSensitive) {
+            "[REDACTED]"
         } else {
-            Log.d(TAG, "[DICT] Announcement processed: $dictText")
+            TextLogFingerprint.describe(
+                dictText,
+                includeFull = settings?.isLanguageDiagnosticsEnabled() == true
+            )
         }
+        Log.d(TAG, "[DICT] Announcement processed: $logText")
 
         // ع٤١-ب4: تسجيل النص النهائي للإعلان في سجلّ
         // «ما قيل» قبل أي معالجة خاصة بالمحرك

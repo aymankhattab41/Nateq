@@ -1386,6 +1386,9 @@ class SystemVoiceProvider(
 
         fun awaitVoiceReadyForLocale(timeoutMs: Long): Boolean {
             val deadline = SystemClock.uptimeMillis() + timeoutMs
+            // استطلاع تصاعدي 5 ثم 10 ثم 20 مللي كحد أقصى: لا 60 نداء
+            // Binder في 300 مللي على المحركات البطيئة، مع بقاء المهلة كما هي.
+            var pollDelayMs = 5L
             while (SystemClock.uptimeMillis() < deadline) {
                 if (cancelled.get()) return false
                 val voicesReady = runCatching {
@@ -1397,7 +1400,8 @@ class SystemVoiceProvider(
                     TextToSpeech.LANG_AVAILABLE
                 if (voicesReady && langReady) return true
                 try {
-                    Thread.sleep(5)
+                    Thread.sleep(pollDelayMs)
+                    pollDelayMs = (pollDelayMs * 2).coerceAtMost(20L)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     return false
@@ -1422,6 +1426,7 @@ class SystemVoiceProvider(
             val targetLang = normalizeLanguage(effectiveLocale.language)
             awaitVoiceReadyForLocale(300L)
             val deadline = SystemClock.uptimeMillis() + 500L
+            var applyPollDelayMs = 5L
             while (SystemClock.uptimeMillis() < deadline) {
                 if (cancelled.get()) return false
                 if (needsLangFirstQ) {
@@ -1445,7 +1450,9 @@ class SystemVoiceProvider(
                     return true
                 }
                 try {
-                    Thread.sleep(5)
+                    Thread.sleep(applyPollDelayMs)
+                    applyPollDelayMs =
+                        (applyPollDelayMs * 2).coerceAtMost(20L)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     return false

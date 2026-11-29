@@ -243,6 +243,7 @@ open class PronunciationDictionary(private val context: Context) {
     @Volatile
     private var lastFileLength = 0L
 
+    @Volatile
     private var version = 0L
 
     private data class MachineCache(
@@ -254,6 +255,11 @@ open class PronunciationDictionary(private val context: Context) {
 
     @Volatile
     private var cache: MachineCache? = null
+
+    /** المجزّئ عديم الحالة؛ يُعاد استخدامه بدل إنشائه لكل تطبيق قاموس. */
+    private val sharedSegmenter: LanguageSegmenter by lazy {
+        LanguageSegmenter()
+    }
 
     @Volatile
     var standaloneMaxLength: Int = DEFAULT_STANDALONE_MAX_LENGTH
@@ -286,6 +292,7 @@ open class PronunciationDictionary(private val context: Context) {
         }
     }
 
+    /** فحص الملف وقراءته وتحليله تتم خارج القفل؛ الاستبدال وحده داخل القفل. */
     open fun reloadIfChanged(): Boolean {
         if (!dictFile.exists()) return false
         val lm = dictFile.lastModified()
@@ -295,8 +302,8 @@ open class PronunciationDictionary(private val context: Context) {
     }
 
     fun reload() {
-        synchronized(this) {
-            if (!loadFromFile()) {
+        if (!loadFromFile()) {
+            synchronized(this) {
                 lastFileModified = -1L
                 lastFileLength = -1L
                 cache = null
@@ -403,7 +410,7 @@ open class PronunciationDictionary(private val context: Context) {
         precomputedSegments: List<SegmentWithOffset>?
     ): String {
         if (text.isEmpty()) return text
-        synchronized(this) { reloadIfChanged() }
+        reloadIfChanged()
 
         val held = synchronized(this) {
             val cached = cache
@@ -432,7 +439,7 @@ open class PronunciationDictionary(private val context: Context) {
                     end = text.length
                 )
             )
-            else -> LanguageSegmenter().segmentWithOffsets(text)
+            else -> sharedSegmenter.segmentWithOffsets(text)
         }
         return held.machine.apply(text, segments, standaloneMaxLength)
     }
@@ -442,7 +449,7 @@ open class PronunciationDictionary(private val context: Context) {
         languageTag: String? = null
     ): List<DictTraceEntry> {
         if (text.isEmpty()) return emptyList()
-        synchronized(this) { reloadIfChanged() }
+        reloadIfChanged()
 
         val held = synchronized(this) {
             val cached = cache
@@ -471,7 +478,7 @@ open class PronunciationDictionary(private val context: Context) {
                 )
             )
         } else {
-            LanguageSegmenter().segmentWithOffsets(text)
+            sharedSegmenter.segmentWithOffsets(text)
         }
         return held.machine.trace(text, segments, standaloneMaxLength)
     }

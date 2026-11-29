@@ -35,6 +35,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.keyboard.KeyboardLayoutHelper.KeyModel
 import com.aymankhattab.nateq.core.audio.keyboard.KeyboardLayoutHelper.KeyType
 import com.aymankhattab.nateq.core.audio.keyboard.KeyboardLayoutHelper.KeyboardLayer
@@ -110,7 +111,7 @@ class LordKeyboardService : InputMethodService(),
             isTtsReady = false
             return
         }
-        tts = TextToSpeech(this) { status ->
+        tts = SharedTtsClient.acquire(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale("ar")
                 isTtsReady = true
@@ -1025,7 +1026,7 @@ class LordKeyboardService : InputMethodService(),
         speechRecognizer = null
         recognitionListener = null
         tts?.stop()
-        tts?.shutdown()
+        SharedTtsClient.release(tts)
         tts = null
         toolbarButtons.clear()
         toolbarStrip = null

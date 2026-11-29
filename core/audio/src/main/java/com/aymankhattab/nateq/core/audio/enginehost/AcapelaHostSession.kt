@@ -755,13 +755,19 @@ internal class AcapelaHostSession(
                 "تهيئة Acapela الممتد (أصوات مسجلة): " +
                     "أصوات القرص=${voices.size}"
             )
-            val candidateVoice = voices.firstOrNull { v ->
-                voiceUsesExtendedEngine(v) &&
-                    AcapelaVoiceDiagnostics.verifyAuthenticVoicePackage(
-                        voiceDir = v.dir,
-                        expectedSpeakerHint = v.rawSpeaker ?: v.voiceName
-                    ).ok
-            } ?: voices.firstOrNull { voiceUsesExtendedEngine(it) }
+            // التحقق يُحسب مرة واحدة لكل مرشح قبل الاختيار، لا داخل مُسنَد
+            // firstOrNull (كان يُعاد استدعاؤه مع كل تقييم للمرشح).
+            val extendedVoices =
+                voices.filter { voiceUsesExtendedEngine(it) }
+            val authenticity = extendedVoices.associateWith { v ->
+                AcapelaVoiceDiagnostics.verifyAuthenticVoicePackage(
+                    voiceDir = v.dir,
+                    expectedSpeakerHint = v.rawSpeaker ?: v.voiceName
+                ).ok
+            }
+            val candidateVoice = extendedVoices.firstOrNull {
+                authenticity[it] == true
+            } ?: extendedVoices.firstOrNull()
 
             if (candidateVoice == null) {
                 return HostResult.failure(

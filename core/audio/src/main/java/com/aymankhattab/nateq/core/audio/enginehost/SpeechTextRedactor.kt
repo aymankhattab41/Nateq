@@ -1,7 +1,6 @@
 package com.aymankhattab.nateq.core.audio.enginehost
 
-import java.nio.charset.StandardCharsets
-import java.util.zip.CRC32
+import com.aymankhattab.nateq.util.TextLogFingerprint
 
 /**
  * بصمة آمنة للنص المنطوق في السجلات والتقارير (البند ١٥).
@@ -14,15 +13,7 @@ import java.util.zip.CRC32
 internal object SpeechTextRedactor {
 
     /** وصفٌ مختصر بلا أي جزء من النص الأصلي. */
-    fun describe(text: String): String {
-        val bytes = text.toByteArray(StandardCharsets.UTF_8)
-        val crc = CRC32()
-        crc.update(bytes)
-        val hash = java.lang.String.format(
-            java.util.Locale.US, "%08x", crc.value
-        )
-        return "len=${text.length} bytes=${bytes.size} sha=$hash"
-    }
+    fun describe(text: String): String = TextLogFingerprint.describe(text)
 
     /**
      * يستبدل كل نصٍّ بين علامتي `text='...'` بوصف آمن. يُستخدم لتنظيف

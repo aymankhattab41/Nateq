@@ -16,6 +16,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.phone.DialpadKey
 import com.aymankhattab.nateq.core.audio.phone.LordDialpadView
 import com.aymankhattab.nateq.settings.phone.SimCallHelper
@@ -91,7 +92,7 @@ class LordSpeedDialActivity : AppCompatActivity() {
     }
 
     private fun initTts() {
-        tts = TextToSpeech(this) { status ->
+        tts = SharedTtsClient.acquire(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.forLanguageTag("ar")
                 isTtsReady = true
@@ -392,7 +393,7 @@ class LordSpeedDialActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         tts?.stop()
-        tts?.shutdown()
+        SharedTtsClient.release(tts)
         tts = null
     }
 }

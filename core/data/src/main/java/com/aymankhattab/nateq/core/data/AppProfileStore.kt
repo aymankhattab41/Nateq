@@ -1,9 +1,6 @@
 package com.aymankhattab.nateq.core.data
 
-import android.app.ActivityManager
 import android.content.Context
-import android.os.Process
-import android.util.Log
 
 /**
  * ملف تعريف تطبيقٍ (ع٤١-ب11.1، ع٤٥): إعدادات صوتٍ ومستوى تفاصيل وميزات
@@ -97,21 +94,36 @@ class AppProfileStore private constructor(
     private val settings: SettingsRepository
 ) {
 
-    val all: Map<String, AppProfile>
-        get() = AppProfileCodec.decode(settings.getAppProfilesRaw())
+    @Volatile
+    private var cachedRaw: String? = null
 
-    fun get(packageName: String): AppProfile? {
-        val trimmed = packageName.trim()
-        val currentAll = all
-        val result = currentAll[trimmed]
-        val proc = detectProcessName(context)
-        Log.d(
-            TAG,
-            "AppProfile.get: proc=$proc, key=$trimmed, " +
-                "found=${result != null}, count=${currentAll.size}"
-        )
-        return result
-    }
+    @Volatile
+    private var cachedAll: Map<String, AppProfile> = emptyMap()
+
+    /**
+     * فكّ الترميز مرة واحدة لكل نسخة من النص الخام. النص يُقرأ من المخزن
+     * في كل نداء (قراءة خفيفة) فيبقى الكاش متماسكاً بين العمليتين بلا
+     * استعلام Binder ولا إعادة بناء للخريطة على كل بحث عن تطبيق.
+     */
+    val all: Map<String, AppProfile>
+        get() {
+            val raw = settings.getAppProfilesRaw()
+            val current = cachedRaw
+            if (current == raw && current != null) return cachedAll
+            return synchronized(this) {
+                val snapshot = cachedRaw
+                if (snapshot == raw && snapshot != null) {
+                    cachedAll
+                } else {
+                    val decoded = AppProfileCodec.decode(raw)
+                    cachedRaw = raw
+                    cachedAll = decoded
+                    decoded
+                }
+            }
+        }
+
+    fun get(packageName: String): AppProfile? = all[packageName.trim()]
 
     @Synchronized
     fun put(profile: AppProfile) {
@@ -133,8 +145,6 @@ class AppProfileStore private constructor(
     fun packages(): Set<String> = all.keys
 
     companion object {
-        private const val TAG = "AppProfileStore"
-
         @Volatile
         private var instance: AppProfileStore? = null
 
@@ -154,19 +164,6 @@ class AppProfileStore private constructor(
                         SettingsRepository.create(app)
                     ).also { instance = it }
                 }
-            }
-        }
-
-        private fun detectProcessName(context: Context): String {
-            val pid = Process.myPid()
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE)
-                as? ActivityManager
-            val proc = am?.runningAppProcesses
-                ?.firstOrNull { it.pid == pid }?.processName
-            return when {
-                proc?.endsWith(":tts") == true -> "tts"
-                proc == context.packageName -> "main"
-                else -> proc ?: "unknown"
             }
         }
 

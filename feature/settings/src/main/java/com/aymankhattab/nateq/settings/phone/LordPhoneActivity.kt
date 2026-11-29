@@ -41,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.aymankhattab.nateq.core.audio.keyboard.KeyboardLayoutHelper
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.keyboard.KeyboardLayoutHelper.KeyModel
 import com.aymankhattab.nateq.core.audio.keyboard.KeyboardLayoutHelper.KeyType
 import com.aymankhattab.nateq.core.audio.keyboard.LordKeyboardView
@@ -199,7 +200,7 @@ class LordPhoneActivity : AppCompatActivity() {
     }
 
     private fun initTts() {
-        tts = TextToSpeech(this) { status ->
+        tts = SharedTtsClient.acquire(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale("ar")
                 isTtsReady = true
@@ -1626,7 +1627,7 @@ class LordPhoneActivity : AppCompatActivity() {
         mediaPlayer?.release()
         mediaPlayer = null
         tts?.stop()
-        tts?.shutdown()
+        SharedTtsClient.release(tts)
         tts = null
     }
 }

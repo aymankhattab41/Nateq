@@ -3,6 +3,7 @@ package com.aymankhattab.nateq.core.audio.engine
 import com.aymankhattab.nateq.core.common.VisibleLanguages
 import com.aymankhattab.nateq.core.engine.EngineMarkers
 import com.aymankhattab.nateq.util.LanguageCode
+import com.aymankhattab.nateq.util.TextLogFingerprint
 
 /**
  * مقطع لغوي واحد ضمن نصٍ مختلط الكتابات.
@@ -229,8 +230,10 @@ class LanguageSegmenter(
                     if (diagnosticsEnabled) {
                         android.util.Log.d(
                             "NateqLang",
-                            "نص رقمي: '$cleanText' -> لغة: $numTag، " +
-                                "السبب: وسم رقم \uE030..\uE031"
+                            "نص رقمي: " +
+                                TextLogFingerprint.describe(cleanText) +
+                                " -> لغة: $numTag، السبب: وسم رقم " +
+                                "\uE030..\uE031"
                         )
                     }
                     results.add(
@@ -268,8 +271,8 @@ class LanguageSegmenter(
                 if (diagnosticsEnabled) {
                     android.util.Log.d(
                         "NateqLang",
-                        "نص: '$lockedValue' -> لغة: $lockedTag، " +
-                            "السبب: علامة قفل"
+                        "نص: ${TextLogFingerprint.describe(lockedValue)} " +
+                            "-> لغة: $lockedTag، السبب: علامة قفل"
                     )
                 }
                 results.add(
@@ -516,7 +519,8 @@ class LanguageSegmenter(
         if (diagnosticsEnabled) {
             android.util.Log.d(
                 "NateqLang",
-                "نص: '$segText' -> لغة: $tag، السبب: $reason"
+                "نص: ${TextLogFingerprint.describe(segText)} " +
+                    "-> لغة: $tag، السبب: $reason"
             )
         }
         val effectiveTag = if (!VisibleLanguages.isVisible(tag)) {

@@ -28,6 +28,7 @@ import com.aymankhattab.nateq.engine.pipeline.TimeStep
 import com.aymankhattab.nateq.engine.pipeline.UnitStep
 import com.aymankhattab.nateq.engine.pipeline.UrlStep
 import com.aymankhattab.nateq.util.LanguageCode
+import com.aymankhattab.nateq.util.TextLogFingerprint
 import java.text.Normalizer
 import java.util.regex.Matcher
 import java.util.regex.Pattern
@@ -116,7 +117,8 @@ class TextProcessor(
         } catch (t: Throwable) {
             android.util.Log.e(
                 "NateqDict",
-                "خطأ في تطبيق القاموس على: ${text.take(80)}",
+                "خطأ في تطبيق القاموس على: " +
+                    TextLogFingerprint.describe(text),
                 t
             )
             text
@@ -157,6 +159,45 @@ class TextProcessor(
         modeProvider = { injectedSettings?.getNumberReadingMode() ?: 1 }
     )
 
+    /**
+     * قوائم الخطوات تُبنى مرة واحدة لكل صيغة. الإعدادات تُقرأ داخل
+     * lambdas وقت التنفيذ فتبقى حيّة، ولا يُعاد تخصيص الخطوات ولا أنماطها
+     * في كل نداء [process].
+     */
+    private val cachedPreamble: List<TextProcessingStep> by lazy {
+        buildPreamble()
+    }
+    private val cachedHeavySteps: List<TextProcessingStep> by lazy {
+        buildHeavySteps(markNumbers = false)
+    }
+    private val cachedHeavyStepsMarked: List<TextProcessingStep> by lazy {
+        buildHeavySteps(markNumbers = true)
+    }
+    private val cachedEnglishPreamble: List<TextProcessingStep> by lazy {
+        buildEnglishPreamble()
+    }
+    private val cachedEnglishHeavySteps: List<TextProcessingStep> by lazy {
+        buildEnglishHeavySteps(markNumbers = false)
+    }
+    private val cachedEnglishHeavyStepsMarked:
+        List<TextProcessingStep> by lazy {
+            buildEnglishHeavySteps(markNumbers = true)
+        }
+
+    /** نسختان ثابتتان — قرار التشكيل يتغير بالمحرك لا بكل نداء. */
+    private val cachedEgyptianWithTashkeel by lazy {
+        EgyptianSpeechProcessingStep(
+            enabledProvider = { true },
+            allowTashkeelProvider = { true }
+        )
+    }
+    private val cachedEgyptianWithoutTashkeel by lazy {
+        EgyptianSpeechProcessingStep(
+            enabledProvider = { true },
+            allowTashkeelProvider = { false }
+        )
+    }
+
     // خطوات التمهيد: تُنفَّذ قبل بوابة المسار السريع
     // (تطبيع/تشكيل/إيموجي/قاموس).
     // «إزالة الإيموجي» شرطية: تعمل فقط عند تعطيل نطقها (إلا تُعيد النص).
@@ -188,11 +229,12 @@ class TextProcessor(
     ): String {
         val s = injectedSettings ?: return text
         if (!s.isEgyptianSpeechProcessingEnabled()) return text
-        val allowTashkeel = !stripTashkeelFor(enginePackage)
-        return EgyptianSpeechProcessingStep(
-            enabledProvider = { true },
-            allowTashkeelProvider = { allowTashkeel }
-        ).apply(text)
+        val step = if (!stripTashkeelFor(enginePackage)) {
+            cachedEgyptianWithTashkeel
+        } else {
+            cachedEgyptianWithoutTashkeel
+        }
+        return step.apply(text)
     }
 
     private fun buildBaseSteps(
@@ -393,13 +435,16 @@ class TextProcessor(
         // تُنطق إنجليزية، مع حجب الروابط كي لا تشوّهها خطوةُ الترقيم.
         if (LanguageCode.isEnglish(languageTag)) {
             var out = expanded ?: result
-            for (step in buildEnglishPreamble()) out = step.applyEnglish(out)
+            for (step in cachedEnglishPreamble) out = step.applyEnglish(out)
             val urls = ArrayList<String>()
             out = maskUrls(out, urls)
             if (requiresEnglishPipeline(out) || markNumbers) {
-                for (step in buildEnglishHeavySteps(markNumbers)) {
-                    out = step.applyEnglish(out)
+                val englishSteps = if (markNumbers) {
+                    cachedEnglishHeavyStepsMarked
+                } else {
+                    cachedEnglishHeavySteps
                 }
+                for (step in englishSteps) out = step.applyEnglish(out)
             }
             out = unmaskUrls(out, urls, bypassUrlShortening)
             if (markNumbers) {
@@ -441,7 +486,7 @@ class TextProcessor(
         }
         val urls = ArrayList<String>()
         var out = maskUrls(result, urls)
-        for (step in buildPreamble()) out = step.apply(out, languageTag)
+        for (step in cachedPreamble) out = step.apply(out, languageTag)
 
         // المسار السريع (Fast-path): إن لم يحتوِ النص على أي محفِّز لأرقام
         // الرموز/الصيغ (أرقام، فواصل، رموز عملة، حروف رومانية...) — أي نص
@@ -458,7 +503,12 @@ class TextProcessor(
             return stripNumberMarkersIfUnmarked(egyptian, markNumbers)
         }
 
-        for (step in buildHeavySteps(markNumbers)) out = step.apply(out)
+        val heavy = if (markNumbers) {
+            cachedHeavyStepsMarked
+        } else {
+            cachedHeavySteps
+        }
+        for (step in heavy) out = step.apply(out)
         out = unmaskUrls(out, urls, bypassUrlShortening)
         if (markNumbers) {
             val spelledEnabled = injectedSettings

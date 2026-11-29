@@ -1,6 +1,7 @@
 package com.aymankhattab.nateq.core.audio.engine
 
 import com.aymankhattab.nateq.core.common.VisibleLanguages
+import com.aymankhattab.nateq.util.TextLogFingerprint
 
 /**
  * كاشف N-gram خفيف للغة النص المنقوش بالحروف اللاتينية القصيرة.
@@ -119,7 +120,8 @@ object LatinLanguageDetector {
             if (diagnosticsEnabled) {
                 android.util.Log.d(
                     "NateqLang",
-                    "نص: '$text' -> لغة: $it، السبب: حروف حاسمة"
+                    "نص: ${TextLogFingerprint.describe(text)} " +
+                        "-> لغة: $it، السبب: حروف حاسمة"
                 )
             }
             return it
@@ -136,7 +138,8 @@ object LatinLanguageDetector {
         if (diagnosticsEnabled && ignoredWords.isNotEmpty()) {
             android.util.Log.d(
                 "NateqLang",
-                "تجاهل الكشف بسبب كلمة مشتركة: $ignoredWords في: '$text'"
+                "تجاهل الكشف بسبب كلمة مشتركة (${ignoredWords.size}) في: " +
+                    "${TextLogFingerprint.describe(text)}"
             )
         }
         val hasCommonWords = ignoredWords.isNotEmpty()
@@ -161,8 +164,8 @@ object LatinLanguageDetector {
                     if (diagnosticsEnabled) {
                         android.util.Log.d(
                             "NateqLang",
-                            "نص: '$text' -> لغة: $bestOther، " +
-                                "السبب: كاشف لاتيني " +
+                            "نص: ${TextLogFingerprint.describe(text)} " +
+                                "-> لغة: $bestOther، السبب: كاشف لاتيني " +
                                 "(فارق: ${otherScore - enScore})"
                         )
                     }

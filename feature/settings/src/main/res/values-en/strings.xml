@@ -752,7 +752,13 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
-1.6.192 — تسريع مسار كتابة الإعدادات وإزالة الكتابة المتزامنة على الخيط الرئيسي
+1.6.191 — تسريع مسارات الإعلان والتخليق ومنع تسجيل نص الرسائل
+ • Removed the runningAppProcesses query from app lookup, cached the contact map with invalidation on change, and reused processing step lists instead of rebuilding them per utterance.
+ • Moved dictionary disk work out of the lock with a shared segmenter, switched to a 5/10/20 ms backoff poll, verified Acapela once before the loop, and hoisted Regex and hex constants.
+ • Added a reference-counted shared TextToSpeech client for phone, in-call, speed dial, keyboard and preview screens, with justified standalone instances for one-shot queries.
+ • Redacted announcement and sentence texts, caller names and numbers from logs, replacing them with a len/bytes/sha fingerprint; full text is only available behind an explicit diagnostics flag.
+ • Added guards against rebuilding steps, leaking text to logs and stale contact caches, plus a one-announcement timing measure: 0.960 ms before and 0.915 ms after.
+ 1.6.192 — تسريع مسار كتابة الإعدادات وإزالة الكتابة المتزامنة على الخيط الرئيسي
 • Replaced commit with apply across write paths, keeping immediate durability only where it prevents a stale-file deletion race; the in-memory snapshot now updates with changed keys alone instead of rereading every key after each write.
 • The boot mirror is written once after a debounce using changed keys, while the full build remains for first initialization and unlock only.
 • :tts receives partial changes through a revision log instead of parsing XML and comparing two full maps, with one IPC retry and a warning naming the key instead of a silent drop.

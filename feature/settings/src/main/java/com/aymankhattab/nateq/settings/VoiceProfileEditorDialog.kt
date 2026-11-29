@@ -11,6 +11,7 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.core.view.isVisible
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.engine.VoiceCatalog
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.providers.EnginePicker
@@ -130,7 +131,7 @@ internal object VoiceProfileEditorDialog {
             voiceStatus.setText(R.string.a11y_voice_loading)
             voiceStatus.isVisible = true
             voiceLangLabel.isVisible = false
-            runCatching { tts?.shutdown() }
+            SharedTtsClient.release(tts)
             tts = null
             voiceNames[0] = emptyList()
             voiceSpinner.adapter = simpleAdapter(context, emptyList())
@@ -206,11 +207,13 @@ internal object VoiceProfileEditorDialog {
             }
             val created = runCatching {
                 @Suppress("DEPRECATION")
-                val instance = if (enginePkg == null) {
-                    TextToSpeech(context, listener)
-                } else {
-                    TextToSpeech(context, listener, enginePkg)
-                }
+                val instance = SharedTtsClient.acquire(
+                    context,
+                    enginePkg,
+                    TextToSpeech.OnInitListener { status ->
+                        listener(status)
+                    }
+                )
                 holder[0] = instance
                 tts = instance
                 instance

@@ -19,6 +19,7 @@ import com.aymankhattab.nateq.core.audio.announcement.EventLoudnessPolicy
 import com.aymankhattab.nateq.core.audio.announcement.ResolvedAudioRoute
 import com.aymankhattab.nateq.core.audio.engine.AudioEffectManager
 import com.aymankhattab.nateq.core.audio.engine.SalmaSpeechTracker
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.engine.SpeechRole
 import com.aymankhattab.nateq.core.audio.engine.UnifiedSpeechTracker
 import com.aymankhattab.nateq.core.audio.engine.VoiceResolutionPolicy
@@ -369,13 +370,9 @@ internal class VoicePreviewHelper(private val context: Context) {
         currentEmbeddedJob?.cancel()
         currentEmbeddedJob = null
         stopAudioTrack()
-        currentPreviewTts?.let { tts ->
-            runCatching { tts.shutdown() }
-        }
+        SharedTtsClient.release(currentPreviewTts)
         currentPreviewTts = null
-        warmTts?.let { tts ->
-            runCatching { tts.shutdown() }
-        }
+        SharedTtsClient.release(warmTts)
         warmTts = null
         warmTtsEngine = null
     }
@@ -678,7 +675,7 @@ internal class VoicePreviewHelper(private val context: Context) {
         // المفاجئ؛ يُغلق ويُخلق سواه).
         currentPreviewTts?.let { tts ->
             runCatching { tts.stop() }
-            runCatching { tts.shutdown() }
+            SharedTtsClient.release(tts)
         }
         currentPreviewTts = null
 
@@ -747,8 +744,9 @@ internal class VoicePreviewHelper(private val context: Context) {
             return
         }
 
-        // محركٌ مختلف أو أول معاينة: إغلاق الدافئ السابق وتهيئة مثيل جديد.
-        warm?.let { runCatching { it.shutdown() } }
+        // محركٌ مختلف أو أول معاينة: تحرير الدافئ السابق (يُغلق فقط إن
+        // كان آخر مرجع) وتهيئة/استرداد مثيل المجمع للمحرك الجديد.
+        SharedTtsClient.release(warm)
         warmTts = null
         warmTtsEngine = null
 
@@ -756,11 +754,11 @@ internal class VoicePreviewHelper(private val context: Context) {
             mainHandler.post {
                 val tts = hold[0]
                 if (tts == null || tts !== currentPreviewTts) {
-                    runCatching { tts?.shutdown() }
+                    SharedTtsClient.release(tts)
                     return@post
                 }
                 if (status != TextToSpeech.SUCCESS) {
-                    runCatching { tts.shutdown() }
+                    SharedTtsClient.release(tts)
                     if (currentPreviewTts === tts) currentPreviewTts = null
                     postStatus(
                         "تعذر تهيئة محرك النطق: ${effEngine ?: "النظامي"}"
@@ -773,17 +771,17 @@ internal class VoicePreviewHelper(private val context: Context) {
         }
         val created = runCatching {
             @Suppress("DEPRECATION")
-            val instance = if (effEngine == null) {
-                TextToSpeech(appContext, listener)
-            } else {
-                TextToSpeech(appContext, listener, effEngine)
-            }
+            val instance = SharedTtsClient.acquire(
+                appContext,
+                effEngine,
+                TextToSpeech.OnInitListener { status -> listener(status) }
+            )
             hold[0] = instance
             currentPreviewTts = instance
             instance
         }
         if (created.isFailure) {
-            runCatching { hold[0]?.shutdown() }
+            SharedTtsClient.release(hold[0])
             currentPreviewTts = null
             postStatus(
                 "تعذر إنشاء TextToSpeech للمحرك: " +
@@ -805,7 +803,7 @@ internal class VoicePreviewHelper(private val context: Context) {
             warmTts = tts
             warmTtsEngine = engineKey
         } else {
-            runCatching { tts.shutdown() }
+            SharedTtsClient.release(tts)
         }
     }
 

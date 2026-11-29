@@ -32,6 +32,7 @@ import com.aymankhattab.nateq.core.data.VoiceProfile
 import com.aymankhattab.nateq.engine.NumberSpeech
 import com.aymankhattab.nateq.util.LanguageCode
 import com.aymankhattab.nateq.util.LocaleUtils
+import com.aymankhattab.nateq.util.TextLogFingerprint
 import com.aymankhattab.nateq.util.VoiceIdContract
 import dagger.hilt.android.AndroidEntryPoint
 import java.util.Locale
@@ -1807,11 +1808,18 @@ class CallerAnnouncementReceiver : BroadcastReceiver() {
                     }
                 }
                 speakCounter++
+                // الخصوصية: لا يُسجَّل نص المتصل ولا رقمه ولا اسمه — فقط
+                // بصمات تسمح بمطابقة السجل مع الطلب نفسه.
                 Log.w(
                     TAG,
                     "SPEAK#$speakCounter(repeat $iteration/$repeat)" +
-                        " text=$text num=${incomingNumber ?: "?"}" +
-                        " name=${contactName ?: "?"}"
+                        " text=${TextLogFingerprint.describe(text)}" +
+                        " num=${TextLogFingerprint.describe(
+                            incomingNumber ?: ""
+                        )}" +
+                        " name=${TextLogFingerprint.describe(
+                            contactName ?: ""
+                        )}"
                 )
                 val speechDeferred = CompletableDeferred<Unit>()
                 val listener: () -> Unit = {

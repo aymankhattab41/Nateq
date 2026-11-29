@@ -18,6 +18,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.phone.CallRecordManager
 import com.aymankhattab.nateq.core.audio.phone.DialpadKey
 import com.aymankhattab.nateq.core.audio.phone.LordDialpadView
@@ -142,7 +143,7 @@ class LordInCallActivity : AppCompatActivity() {
     }
 
     private fun initTts() {
-        tts = TextToSpeech(this) { status ->
+        tts = SharedTtsClient.acquire(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale("ar")
                 isTtsReady = true
@@ -418,7 +419,7 @@ class LordInCallActivity : AppCompatActivity() {
             )
         }
         tts?.stop()
-        tts?.shutdown()
+        SharedTtsClient.release(tts)
         tts = null
     }
 }

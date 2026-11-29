@@ -22,6 +22,22 @@ internal class NumberStep(
     companion object : TextProcessingStep {
         private val defaultInstance = NumberStep()
         private val COMMA_REGEX = Regex("""[,،]""")
+
+        // الأنماط والمجموعات تُصرَّف مرة واحدة لدى تحميل الصنف لا مع كل
+        // خطوة ولا مع كل رقم؛ حدود واضحة تمنع شطر الأرقام وتسمح بالحرف
+        // العربي الملاصق (مثل 50ج أو 5م أو 3أيام) بلا \b (الأمر 3).
+        private val PATTERN_NUMBER = Pattern.compile(
+            """(?<![\p{N}_])(\d+(?:[.,]\d+)*)(?![\p{N}_])"""
+        )
+        private val PATTERN_IPV4 =
+            Pattern.compile("""\d{1,3}(?:\.\d{1,3}){3}""")
+        private val VERSION_CONTEXT_REGEX = Regex(
+            """(?i)(?:version|ver|v|release|build|إصدار|الإصدار|""" +
+                """نسخة|النسخة|تحديث|التحديث)[\s:#_-]*$"""
+        )
+        private val CURRENCY_SYMBOLS =
+            setOf('$', '€', '£', '¥', '₹', '₽', '₩', '﷼')
+
         override fun apply(input: String): String =
             defaultInstance.apply(input)
         override fun applyEnglish(input: String): String =
@@ -32,26 +48,12 @@ internal class NumberStep(
         ): NumberStep = NumberStep(languageProvider)
     }
 
-    // أنماط الأرقام: حدود واضحة تمنع شطر الأرقام وتسمح بالحرف العربي
-    // الملاصق (مثل 50ج أو 5م أو 3أيام) دون الاعتماد على \b (الأمر 3).
-    private val PATTERN_NUMBER = Pattern.compile(
-        """(?<![\p{N}_])(\d+(?:[.,]\d+)*)(?![\p{N}_])"""
-    )
-
-    // عناوين IP: أربع مجموعات من 1–3 أرقام مفصولة بنقاط (192.168.1.1). معرّف
-    // شبكة لا مبلغ يُلفظ، فتُترك كما هي كاملةً من دون قراءتها عدّاً.
-    private val PATTERN_IPV4 = Pattern.compile("""\d{1,3}(?:\.\d{1,3}){3}""")
-
     // أرقام الإصدارات (1.6.1 / 1.6.164 / 10.20.300): تُنطق خانةً خانة مع
     // «فاصلة» بين الأجزاء. تدعم أجزاء ذات أطوال مختلفة وسياقات الإصدارات.
     private fun hasVersionContext(input: String, start: Int): Boolean {
         if (start <= 0) return false
         val before = input.substring(0, start).trimEnd()
-        val regex = Regex(
-            """(?i)(?:version|ver|v|release|build|إصدار|الإصدار|""" +
-                """نسخة|النسخة|تحديث|التحديث)[\s:#_-]*$"""
-        )
-        return regex.containsMatchIn(before)
+        return VERSION_CONTEXT_REGEX.containsMatchIn(before)
     }
 
     private fun isVersion(
@@ -70,10 +72,6 @@ internal class NumberStep(
             parts.drop(1).all { it.length == 3 }
         return !isThousandsFormat
     }
-
-    // رموز العملات التي تحمي الأرقام المحيطة بها من النطق الرقمي،
-    // مُعرّفة مرة واحدة لا داخل حلقة المطابقات لكل رقم.
-    private val CURRENCY_SYMBOLS = setOf('$', '€', '£', '¥', '₹', '₽', '₩', '﷼')
 
     override fun apply(input: String): String =
         process(input, isEnglish(defaultForPipeline = false))

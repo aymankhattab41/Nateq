@@ -1,8 +1,6 @@
 package com.aymankhattab.nateq.core.data
 
-import android.app.ActivityManager
 import android.content.Context
-import android.os.Process
 import android.util.Log
 
 /**
@@ -146,10 +144,41 @@ class ContactVoiceStore private constructor(
     private val settings: SettingsRepository
 ) {
 
+    @Volatile
+    private var cachedRaw: String? = null
+
+    @Volatile
+    private var cachedRecords: List<ContactVoiceRecord> = emptyList()
+
+    /**
+     * الخريطة تُفكّ وتهاجر مرة واحدة لكل نسخة من النص الخام. كل بحث عن صوت
+     * جهة اتصال يقرأ النص الخام فقط (عملية SharedPreferences خفيفة) فإذا
+     * تغيّر — محلياً أو من العملية الأخرى — أُعيد البناء، وإلا يُعاد الكاش.
+     */
     internal fun loadRecords(): List<ContactVoiceRecord> {
         val raw = settings.getContactVoicesRaw()
-        val rawMap = VoiceProfileCodec.decode(raw)
-        return migrateLegacyEntries(rawMap)
+        val currentRaw = cachedRaw
+        if (currentRaw == raw && currentRaw != null) return cachedRecords
+        return synchronized(this) {
+            val snapshot = cachedRaw
+            if (snapshot == raw && snapshot != null) {
+                cachedRecords
+            } else {
+                val decoded = VoiceProfileCodec.decode(raw)
+                val records = migrateLegacyEntries(decoded)
+                cachedRaw = raw
+                cachedRecords = records
+                records
+            }
+        }
+    }
+
+    /** إبطال صريح عند تغيّر قائمة جهات الاتصال خارج هذا المخزن. */
+    fun invalidate() {
+        synchronized(this) {
+            cachedRaw = null
+            cachedRecords = emptyList()
+        }
     }
 
     private fun saveRecords(records: List<ContactVoiceRecord>) {
@@ -158,6 +187,7 @@ class ContactVoiceStore private constructor(
             map[rec.primaryKey] = rec.profile
         }
         settings.setContactVoicesRaw(VoiceProfileCodec.encode(map))
+        invalidate()
     }
 
     val all: Map<String, VoiceProfile>
@@ -246,12 +276,6 @@ class ContactVoiceStore private constructor(
             }
         }
 
-        val proc = detectProcessName(context)
-        Log.d(
-            TAG,
-            "ContactVoice.get: proc=$proc, found=${result != null}, " +
-                "count=${records.size}"
-        )
         return result
     }
 
@@ -458,19 +482,6 @@ class ContactVoiceStore private constructor(
             }
 
             return result
-        }
-
-        private fun detectProcessName(context: Context): String {
-            val pid = Process.myPid()
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE)
-                as? ActivityManager
-            val proc = am?.runningAppProcesses
-                ?.firstOrNull { it.pid == pid }?.processName
-            return when {
-                proc?.endsWith(":tts") == true -> "tts"
-                proc == context.packageName -> "main"
-                else -> proc ?: "unknown"
-            }
         }
 
         @androidx.annotation.VisibleForTesting

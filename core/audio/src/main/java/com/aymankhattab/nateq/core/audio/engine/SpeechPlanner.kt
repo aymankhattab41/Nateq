@@ -8,6 +8,7 @@ import com.aymankhattab.nateq.engine.EmojiSpeech
 import com.aymankhattab.nateq.engine.PronunciationDictionary
 import com.aymankhattab.nateq.engine.SpeechPart
 import com.aymankhattab.nateq.util.LanguageCode
+import com.aymankhattab.nateq.util.TextLogFingerprint
 
 
 /**
@@ -374,7 +375,9 @@ object SpeechPlanner {
                         Log.i(
                             TAG,
                             "[SpeechRouting] تخطيط المقطع: " +
-                                "النص='$cleanSegText', " +
+                                "النص=" +
+                                TextLogFingerprint.describe(cleanSegText) +
+                                ", " +
                                 "اللغة='${seg.languageTag}', " +
                                 "المحرك='${resolved.engine ?: "default"}', " +
                                 "الصوت='${resolved.voiceId ?: "default"}'"
@@ -408,7 +411,9 @@ object SpeechPlanner {
                             Log.i(
                                 TAG,
                                 "[SpeechRouting] تخطيط المقطع: " +
-                                    "النص='$chunkText', " +
+                                    "النص=" +
+                                    TextLogFingerprint.describe(chunkText) +
+                                    ", " +
                                     "اللغة='${seg.languageTag}', " +
                                     "الدور='$chunkRole', " +
                                     "المحرك=" +
@@ -442,7 +447,9 @@ object SpeechPlanner {
                         Log.i(
                             TAG,
                             "[SpeechRouting] تخطيط المقطع: " +
-                                "النص='$cleanSegText', " +
+                                "النص=" +
+                                TextLogFingerprint.describe(cleanSegText) +
+                                ", " +
                                 "اللغة='${seg.languageTag}', " +
                                 "المحرك='${resolved.engine ?: "default"}', " +
                                 "الصوت='${resolved.voiceId ?: "default"}'"
@@ -558,14 +565,10 @@ object SpeechPlanner {
         // خطوة 5: تسجيل debug تفصيلي لكل مقطع (ع٤٢-8)
         if (diagnostics) {
             for (item in finalItems) {
-                val preview = if (item.text.length > 25) {
-                    item.text.take(25) + "…"
-                } else {
-                    item.text
-                }
                 Log.d(
                     "NateqLang",
-                    "[SpeechPlanner] seg: text='$preview', " +
+                    "[SpeechPlanner] seg: " +
+                        "text=${TextLogFingerprint.describe(item.text)}, " +
                         "tag='${item.languageTag}', role=${item.role}, " +
                         "engine='${item.engine}', voice='${item.voiceId}'"
                 )

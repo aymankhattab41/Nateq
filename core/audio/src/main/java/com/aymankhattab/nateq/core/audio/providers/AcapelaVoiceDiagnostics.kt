@@ -48,6 +48,27 @@ object AcapelaVoiceDiagnostics {
     /** حجم المخزن المؤقت لقراءة الملفات لحساب البصمة. */
     private const val DEFAULT_BUF = 16384
 
+    /** أنماط تُصرَّف مرة واحدة لا لكل ملف/سطر أثناء فحص الحزمة. */
+    private val HEX_ASSET_FILE_REGEX =
+        Regex("^0x[0-9a-f]+$", RegexOption.IGNORE_CASE)
+    private val HEX_REGISTRATION_FILE_REGEX =
+        Regex("^0x[0-9a-fA-F]+$")
+
+    private val HEX_LOWER = "0123456789abcdef".toCharArray()
+    private val HEX_UPPER = "0123456789ABCDEF".toCharArray()
+
+    /** بصمة سداسية بجدول ثابت بدل String.format لكل بايت. */
+    private fun ByteArray.toHex(upper: Boolean = false): String {
+        val table = if (upper) HEX_UPPER else HEX_LOWER
+        val out = CharArray(size * 2)
+        for (i in indices) {
+            val b = this[i].toInt() and 0xff
+            out[i * 2] = table[b ushr 4]
+            out[i * 2 + 1] = table[b and 0x0f]
+        }
+        return String(out)
+    }
+
     /** مميّزات أسماء الأصوات المعروفة، تُستخدم لمنع خلط التهيئة. */
     private val KNOWN_SPEAKER_TOKENS = listOf(
         "salma", "leila", "layla", "heather", "zahra", "kareem", "omar"
@@ -493,7 +514,7 @@ object AcapelaVoiceDiagnostics {
                     AcapelaPerformanceCounters.recordHashBytes(r.toLong())
                 }
             }
-            md.digest().joinToString("") { "%02x".format(it) }
+            md.digest().toHex()
         }.getOrDefault("unreadable")
         return "size=${file.length()},sha256=$sha"
     }
@@ -509,7 +530,7 @@ object AcapelaVoiceDiagnostics {
             n.endsWith(".flm") || n.endsWith(".nnm") || n.endsWith(".dlm") ||
             n.endsWith(".fvt") || n.endsWith(".lfx") || n.endsWith(".txt") ||
             n.endsWith(".yaml") || n.endsWith(".yml") ||
-            n.matches(Regex("^0x[0-9a-f]+$", RegexOption.IGNORE_CASE))
+            n.matches(HEX_ASSET_FILE_REGEX)
     }
 
     /**
@@ -935,7 +956,7 @@ object AcapelaVoiceDiagnostics {
         val hex = effectiveVoiceDir.walkTopDown().maxDepth(5)
             .firstOrNull { f ->
                 f.isFile &&
-                    f.name.matches(Regex("^0x[0-9a-fA-F]+$")) &&
+                    f.name.matches(HEX_REGISTRATION_FILE_REGEX) &&
                     f.length() > 0L
             } ?: AcapelaVoiceManifest.findHexRegistrationFile(
                 effectiveVoiceDir
@@ -2816,7 +2837,7 @@ object AcapelaVoiceDiagnostics {
         if (streamEx != null) {
             return "(تعذر القراءة: ${streamEx.message})"
         }
-        val md5 = md?.digest()?.joinToString("") { "%02x".format(it) }
+        val md5 = md?.digest()?.toHex()
             ?: "غير متاح"
         val hex = headerBuf.take(headerRead)
             .chunked(16)
@@ -4908,7 +4929,7 @@ object AcapelaVoiceDiagnostics {
                     md.update(buf, 0, r)
                 }
             }
-            md.digest().joinToString("") { "%02x".format(it) }
+            md.digest().toHex()
         }.getOrDefault("تعذر الحساب")
     }
 

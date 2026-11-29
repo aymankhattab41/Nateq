@@ -201,7 +201,10 @@ object TtsSettingsAutomation {
         val labels = mutableListOf<String>()
         labels.add(targetPackage)
 
-        // 1. TextToSpeech EngineInfo label
+        // 1. TextToSpeech EngineInfo label.
+        // نسخة مستقلة مقصودة: هذا الاستعلام يُعدّد محركات النظام ثم يُغلق في
+        // نفس الاستدعاء، فلا تُشارك في المجمع الدافئ كي لا تُغلق مثيلاً
+        // تستخدمه شاشة أخرى ولا تُغيّر لغته.
         try {
             val tts = TextToSpeech(context, null)
             for (info in tts.engines) {

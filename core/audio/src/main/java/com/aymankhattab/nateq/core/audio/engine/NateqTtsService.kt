@@ -66,6 +66,7 @@ import com.aymankhattab.nateq.engine.PronunciationDictionary
 import com.aymankhattab.nateq.engine.TextProcessor
 import com.aymankhattab.nateq.util.LanguageCode
 import com.aymankhattab.nateq.util.LocaleUtils
+import com.aymankhattab.nateq.util.TextLogFingerprint
 import com.aymankhattab.nateq.util.VoiceIdContract
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -1177,7 +1178,8 @@ class NateqTtsService : TextToSpeechService() {
                         }
                     }
                 }
-                Log.d(TAG, "[DICT] Service before: $processedText")
+                // سطر واحد بدل سطرين، وبصمتين بلا نص: قبل/بعد التجهيز.
+                val beforeRaw = processedText
                 val semanticText = SpeechEntryPoints.prepare(
                     processedText,
                     SpeechEntryPoints.Source.SCREEN_READER,
@@ -1186,7 +1188,15 @@ class NateqTtsService : TextToSpeechService() {
                 processedText = semanticText
                 val endPreprocess = SystemClock.uptimeMillis()
                 preprocessDurationMs.set(endPreprocess - startPreprocess)
-                Log.d(TAG, "[DICT] Service after: $processedText")
+                val diagnostics = settings.isLanguageDiagnosticsEnabled()
+                Log.d(
+                    TAG,
+                    "[DICT] Service before=${TextLogFingerprint.describe(
+                        beforeRaw, includeFull = diagnostics
+                    )} after=${TextLogFingerprint.describe(
+                        semanticText, includeFull = diagnostics
+                    )}"
+                )
                 // ع٤١-ب4: سجلّ «ما قيل» لمسار قارئ الشاشة (TalkBack) بعد
                 // تجهيز النص النهائي وقبل أي معالجة خاصة بالمحرك.
                 val cleanForHistory = semanticText
@@ -1716,7 +1726,8 @@ class NateqTtsService : TextToSpeechService() {
         )
         Log.i(
             TAG,
-            "[SpeechRouting] نطق مفرد: النص='$speechText', " +
+            "[SpeechRouting] نطق مفرد: النص=" +
+                "${TextLogFingerprint.describe(speechText)}, " +
                 "اللغة='$languageTag', " +
                 "المحرك='${finalEngine ?: "default"}', " +
                 "الصوت='${finalVoiceName ?: voice.id}'"
@@ -1726,9 +1737,11 @@ class NateqTtsService : TextToSpeechService() {
         }.getOrDefault(false)) {
             Log.d(
                 "NateqLang",
-                "[TTS-SINGLE] text='$speechText', role=$role, " +
-                    "tag='$languageTag', engine='$finalEngine', " +
-                    "voice='$finalVoiceName'"
+                "[TTS-SINGLE] " +
+                    "text=${TextLogFingerprint.describe(
+                        speechText, includeFull = true
+                    )}, role=$role, tag='$languageTag', " +
+                    "engine='$finalEngine', voice='$finalVoiceName'"
             )
         }
 
@@ -2629,9 +2642,11 @@ class NateqTtsService : TextToSpeechService() {
         }.getOrDefault(false)) {
             Log.d(
                 "NateqLang",
-                "[TTS-SEG] text='$speechText', role=${segment.role}, " +
-                    "tag='$segTag', engine='$finalUsedEngine', " +
-                    "voice='$finalUsedVoiceName', " +
+                "[TTS-SEG] " +
+                    "text=${TextLogFingerprint.describe(
+                        speechText, includeFull = true
+                    )}, role=${segment.role}, tag='$segTag', " +
+                    "engine='$finalUsedEngine', voice='$finalUsedVoiceName', " +
                     "source='${resolvedSegment.source}'"
             )
         }
@@ -3001,7 +3016,7 @@ class NateqTtsService : TextToSpeechService() {
             Log.i(
                 TAG,
                 "[SpeechRouting] تبديل المحرك/اللغة: " +
-                    "النص='${segment.text}', " +
+                    "النص=${TextLogFingerprint.describe(segment.text)}, " +
                     "اللغة='${segment.languageTag}', " +
                     "المحرك='${params.engine ?: "default"}', " +
                     "الصوت='${params.voiceName ?: params.voice.id}'"

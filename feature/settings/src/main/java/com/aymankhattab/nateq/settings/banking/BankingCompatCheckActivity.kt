@@ -15,6 +15,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.aymankhattab.nateq.core.audio.accessibility.ProtectedAppManager
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.accessibility.RestoreDiagnosticsTracker
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -99,7 +100,7 @@ class BankingCompatCheckActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        tts?.shutdown()
+        SharedTtsClient.release(tts)
         tts = null
         super.onDestroy()
     }
@@ -180,9 +181,9 @@ class BankingCompatCheckActivity : AppCompatActivity() {
 
     private fun initSpeaker() {
         runCatching {
-            tts = TextToSpeech(this) { status ->
+            tts = SharedTtsClient.acquire(this) { status ->
                 if (status != TextToSpeech.SUCCESS) {
-                    tts?.shutdown()
+                    SharedTtsClient.release(tts)
                     tts = null
                 }
             }
