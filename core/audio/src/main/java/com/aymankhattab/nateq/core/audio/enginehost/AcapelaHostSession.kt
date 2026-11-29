@@ -944,6 +944,19 @@ internal class AcapelaHostSession(
         }
     }
 
+    /**
+     * بند (ج): تحرير خدمة محاولة فاشلة تماماً كما في مسار الفشل النهائي:
+     * markPoisoned ← safeRelease (يفرّغ مخزن PCM) ← تصفير أي مرجع نشط
+     * إليها. لا تلمس خدمة الفائز عند النجاح البديل.
+     */
+    private fun releaseFailedTrialService(managed: ManagedExtendedService?) {
+        if (managed == null) return
+        managed.markPoisoned("فشل تجربة تحميل أو نطق بديلة")
+        managed.safeRelease()
+        if (extendedService === managed.service) extendedService = null
+        if (activeManagedService === managed) activeManagedService = null
+    }
+
     /** إغلاق المحرك الممتد الحالي (إن وُجد) وتصفير مفتاحه بأمان. */
     private fun closeExtended() {
         activeManagedService?.safeRelease()
@@ -3971,14 +3984,12 @@ internal class AcapelaHostSession(
             )
             appendAcapelaFullDiagnostic(verification.report)
 
-            if (!verification.ok || verification.voiceDir == null) {
+            if (!verification.ok) {
                 val trial = failedTrialBeforeInit(
                     label = "AuthenticVoice (فشل التحقق قبل nInit)",
                     runId = runId,
                     startedAtMs = startedAtMs,
-                    path = directoryArgument(
-                        verification.voiceDir ?: voice.dir
-                    ),
+                    path = directoryArgument(verification.voiceDir),
                     report = verification.report
                 )
                 recordTrialFailure(voice, runId, trial)
@@ -3989,7 +4000,7 @@ internal class AcapelaHostSession(
                 )
             }
 
-            val verifiedDir = verification.voiceDir!!
+            val verifiedDir = verification.voiceDir
             val verifiedIni = verification.iniFile
 
             // التحقق من تطابق ملف ini مع هوية المتحدث
@@ -4318,18 +4329,25 @@ internal class AcapelaHostSession(
                         .matches(it.name)
                 }
             }
+            // بند 1.6.188: سجّل فقط الملفات التي نُسخت أثناء التجربة، ولا
+            // تُلمس الملفات التي كانت موجودة قبلها.
+            val addedAltHexFiles = mutableListOf<
+                AcapelaAltHexTrialCleanup.AddedFile
+            >()
+            var winningAltName: String? = null
             if (!isEffectiveSuccessful && altCandidates.size > 1) {
                 val maxAttempts = minOf(altCandidates.size, 3)
                 val deadlineMs = SystemClock.elapsedRealtime() + 3500L
                 for (idx in 1 until maxAttempts) {
                     if (SystemClock.elapsedRealtime() >= deadlineMs) break
                     val altHex = altCandidates[idx]
-                    val targetHex = File(verifiedDir, altHex.name)
-                    if (!targetHex.exists()) {
-                        runCatching {
-                            altHex.copyTo(targetHex, overwrite = true)
-                        }
-                    }
+                    val addedForThisAttempt = mutableListOf<
+                        AcapelaAltHexTrialCleanup.AddedFile
+                    >()
+                    AcapelaAltHexTrialCleanup.copyCandidate(
+                        verifiedDir, altHex, addedForThisAttempt
+                    )
+                    addedAltHexFiles.addAll(addedForThisAttempt)
                     val altTrial = executeVoiceLoadTrial(
                         label = "AuthenticVoice (مرشح سداسي بديل ${idx + 1})",
                         runId = runId,
@@ -4350,11 +4368,27 @@ internal class AcapelaHostSession(
                     if (altTrial.isSuccess && altSynthOk) {
                         effectiveTrial = altTrial
                         isEffectiveSuccessful = true
+                        winningAltName = altHex.name
+                        // بند (ج): خدمة التجربة الأولى الفاشلة تُعامل كما
+                        // تُعامل في مسار الفشل تماماً قبل تجربة بديل آخر.
+                        releaseFailedTrialService(trial.managedService)
                         break
                     } else {
-                        altTrial.managedService?.safeRelease()
+                        releaseFailedTrialService(altTrial.managedService)
+                        // لا تُترك نسخة مرشح فاشل في مجلد الصوت أثناء
+                        // المحاولة التالية حتى لا يعود التعدد للظهور.
+                        AcapelaAltHexTrialCleanup.restoreAll(
+                            addedForThisAttempt
+                        )
                     }
                 }
+            }
+            if (isEffectiveSuccessful && winningAltName != null) {
+                AcapelaAltHexTrialCleanup.keepWinner(
+                    winningAltName!!, addedAltHexFiles
+                )
+            } else if (!isEffectiveSuccessful) {
+                AcapelaAltHexTrialCleanup.restoreAll(addedAltHexFiles)
             }
 
             lastTrialSucceeded.set(isEffectiveSuccessful)

@@ -752,6 +752,10 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.188
+• Fixed alternative hex candidate trials: track only license files copied during the trial, drop each failed candidate copy immediately, keep only the winner on success or restore the original when all candidates fail, without touching pre-existing files, preventing later MULTIPLE_CANDIDATES rejection.
+• Released the failed first-trial service when an alternative wins, exactly like the failure path: markPoisoned, safeRelease, PCM drain and reference clearing, plus releasing each failed attempt before the next, with JVM tests for both cases.
+• Removed a redundant null check on a non-null voice directory in AcapelaHostSession and its compiler warning.
 1.6.187
 • Unified manual call recording check: added CallRecordManager.isManualRecordMode helper to unify manual recording state and tab visibility across LordInCallActivity and LordPhoneActivity with unit test coverage.
 • Removed dead VocalizerDebugWavSaver class in enginehost package with zero usages across main and live paths.
