@@ -12,6 +12,7 @@ import com.acapelagroup.android.tts.acattsandroid
 import com.aymankhattab.nateq.core.audio.engine.AcapelaPerformanceCounters
 import com.aymankhattab.nateq.core.audio.engine.SalmaSpeechTracker
 import com.aymankhattab.nateq.core.audio.engine.SpeechFallbackTracker
+import com.aymankhattab.nateq.core.audio.engine.SpeechRatePolicy
 import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaLicense
@@ -384,8 +385,12 @@ internal class AcapelaHostSession(
             val value: String
         )
 
+        /**
+         * تحويل السرعة النهائية إلى نسبة مئوية بلا قصّ إضافي: القصّ
+         * الوحيد يجري في [SpeechRatePolicy] قبل الوصول إلى هنا.
+         */
         internal fun calculateSpeedPercent(rate: Float): Int =
-            (rate * 100f).roundToInt().coerceIn(30, 400)
+            SpeechRatePolicy.percentOf(rate)
 
         internal fun calculatePitchPercent(pitch: Float): Int =
             (pitch * 100f).roundToInt().coerceIn(50, 200)
@@ -1651,6 +1656,12 @@ internal class AcapelaHostSession(
         pitch: Float
     ) {
         val speed = AcapelaParameters.sdkRate(calculateSpeedPercent(rate))
+        SpeechRatePolicy.noteSentToEngine(
+            engine = "Acapela classic",
+            finalRate = rate,
+            unit = "%",
+            sentValue = speed.toString()
+        )
         val shape = AcapelaParameters.sdkPitch(calculatePitchPercent(pitch))
         val rateCode = runCatching {
             inst.nSetSpeechRate(speed.toFloat())
@@ -1781,6 +1792,12 @@ internal class AcapelaHostSession(
         firstAudioChunkLogged.set(false)
 
         val speed = calculateSpeedPercent(rate)
+        SpeechRatePolicy.noteSentToEngine(
+            engine = "Acapela extended",
+            finalRate = rate,
+            unit = "%",
+            sentValue = AcapelaParameters.sdkRate(speed).toString()
+        )
         val pitchPercent = calculatePitchPercent(pitch)
         val paramCode = AcapelaParameters.applyRegistered(
             speed,

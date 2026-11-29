@@ -1,5 +1,7 @@
 package com.aymankhattab.nateq.core.audio.announcement
 
+import android.util.Log
+import com.aymankhattab.nateq.core.audio.engine.SpeechRatePolicy
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -14,6 +16,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 object EventVoiceTrace {
 
     private const val MAX_ENTRIES = 50
+    private const val TAG = "EventVoiceTrace"
 
     data class TraceEntry(
         val timestampMs: Long,
@@ -23,7 +26,14 @@ object EventVoiceTrace {
         val dispatchedVoiceId: String?,
         val executingProvider: String?,
         val fallbackReason: String?,
-        val textSnippet: String
+        val textSnippet: String,
+        val categoryRate: Float? = null,
+        val resolvedVoiceRate: Float? = null,
+        val boost: Float = 1f,
+        val afterBoostRate: Float? = null,
+        val finalRate: Float? = null,
+        val sentToEngine: String? = null,
+        val textLength: Int = 0
     ) {
         fun formatLine(): String {
             val sdf = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -39,6 +49,26 @@ object EventVoiceTrace {
                 "$dispStr | محرك: $engStr | مزود: $provStr" +
                 "$fallStr | \"$textSnippet\""
         }
+
+        /** سطر السرعة: بلا أي نص منطوق ولا جزء منه. */
+        fun formatRateLine(): String {
+            val rate = formatRate(finalRate)
+            val sent = sentToEngine ?: "لم يُرسل بعد"
+            return "category=$category " +
+                "categoryRate=${formatRate(categoryRate)} " +
+                "resolvedVoiceRate=${formatRate(resolvedVoiceRate)} " +
+                "boost=${fixed3(boost)}x " +
+                "afterBoost=${formatRate(afterBoostRate)} " +
+                "final=$rate engine=${resolvedEngine ?: "تلقائي"} " +
+                "voice=${dispatchedVoiceId ?: "افتراضي"} " +
+                "textLength=$textLength sentToEngine=$sent"
+        }
+
+        private fun formatRate(value: Float?): String =
+            if (value == null) "غير مقيس" else "${fixed3(value)}x"
+
+        private fun fixed3(value: Float): String =
+            String.format(Locale.US, "%.3f", value)
     }
 
     private val entries = ConcurrentLinkedQueue<TraceEntry>()
@@ -68,7 +98,13 @@ object EventVoiceTrace {
         dispatchedVoiceId: String?,
         executingProvider: String? = null,
         fallbackReason: String? = null,
-        textSnippet: String = ""
+        textSnippet: String = "",
+        categoryRate: Float? = null,
+        resolvedVoiceRate: Float? = null,
+        boost: Float = 1f,
+        afterBoostRate: Float? = null,
+        finalRate: Float? = null,
+        textLength: Int = 0
     ) {
         val snippet = textSnippet.take(120).replace('\n', ' ')
         val entry = TraceEntry(
@@ -79,12 +115,40 @@ object EventVoiceTrace {
             dispatchedVoiceId = dispatchedVoiceId,
             executingProvider = executingProvider,
             fallbackReason = fallbackReason,
-            textSnippet = snippet
+            textSnippet = snippet,
+            categoryRate = categoryRate,
+            resolvedVoiceRate = resolvedVoiceRate,
+            boost = boost,
+            afterBoostRate = afterBoostRate,
+            finalRate = finalRate,
+            textLength = textLength
         )
         entries.add(entry)
         while (entries.size > MAX_ENTRIES) {
             entries.poll()
         }
+        // سطر واحد لكل نطق بمستوى I — بلا أي نص منطوق أو جزء منه.
+        Log.i(TAG, entry.formatRateLine())
+    }
+
+    /** يكمل سطر النطق بما أُرسل للمحرك فعلاً بوحدته. */
+    fun noteSentToEngine(
+        finalRate: Float,
+        unit: String,
+        sentValue: String
+    ) {
+        val last = entries.lastOrNull() ?: return
+        // سطر واحد لكل نطق: أول إرسال فعلي فقط يُسجَّل ويُحدَّث.
+        if (last.sentToEngine != null) return
+        entries.remove(last)
+        val updated = last.copy(sentToEngine = "$sentValue $unit")
+        entries.add(updated)
+        SpeechRatePolicy.noteSentToEngine(
+            engine = updated.resolvedEngine,
+            finalRate = finalRate,
+            unit = unit,
+            sentValue = sentValue
+        )
     }
 
     fun updateExecutingProvider(

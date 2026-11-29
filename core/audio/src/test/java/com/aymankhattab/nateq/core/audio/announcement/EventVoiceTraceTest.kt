@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /**
  * اختبارات الجولة 52 — الأمر 3:
@@ -28,6 +29,7 @@ class EventVoiceTraceTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         EventVoiceTrace.clear()
+        ShadowLog.clear()
     }
 
     @Test
@@ -54,6 +56,70 @@ class EventVoiceTraceTest {
         assertEquals("lord_system", entry.category)
         assertEquals("custom_voice", entry.savedVoiceId)
         assertEquals("Engine unavailable", entry.fallbackReason)
+    }
+
+    @Test
+    fun rateLine_hasRateFields_butNeverPrintsSpokenText() {
+        val canary = "SECRET_SPOKEN_TEXT_XYZ999"
+        EventVoiceTrace.record(
+            category = "notifications",
+            savedVoiceId = "v1",
+            resolvedEngine = "engine",
+            dispatchedVoiceId = "voice_ar",
+            textSnippet = canary,
+            categoryRate = 1.0f,
+            resolvedVoiceRate = 1.4f,
+            boost = 1.2f,
+            afterBoostRate = 1.68f,
+            finalRate = 1.68f,
+            textLength = canary.length
+        )
+
+        val entry = EventVoiceTrace.getRecent().first()
+        val line = entry.formatRateLine()
+        assertFalse(line.contains(canary))
+        assertTrue(line.contains("category=notifications"))
+        assertTrue(line.contains("categoryRate=1.000x"))
+        assertTrue(line.contains("resolvedVoiceRate=1.400x"))
+        assertTrue(line.contains("boost=1.200x"))
+        assertTrue(line.contains("afterBoost=1.680x"))
+        assertTrue(line.contains("final=1.680x"))
+        assertTrue(line.contains("voice=voice_ar"))
+        assertTrue(line.contains("textLength=${canary.length}"))
+
+        val rateLogs = ShadowLog.getLogs().filter {
+            it.tag == "EventVoiceTrace"
+        }
+        assertEquals(1, rateLogs.size)
+        assertEquals(
+            android.util.Log.INFO,
+            rateLogs.first().type
+        )
+        assertFalse(rateLogs.first().msg!!.contains(canary))
+    }
+
+    @Test
+    fun noteSentToEngine_logsOnce_andUpdatesEntry() {
+        EventVoiceTrace.record(
+            category = "time",
+            savedVoiceId = null,
+            resolvedEngine = "engine",
+            dispatchedVoiceId = "voice"
+        )
+        EventVoiceTrace.noteSentToEngine(1.25f, "x", "1.250")
+        EventVoiceTrace.noteSentToEngine(1.25f, "x", "1.250")
+
+        assertEquals(
+            "1.250 x",
+            EventVoiceTrace.getRecent().first().sentToEngine
+        )
+        assertEquals(
+            1,
+            ShadowLog.getLogs().count {
+                it.tag == "SpeechRatePolicy" &&
+                    it.msg?.contains("[SentToEngine]") == true
+            }
+        )
     }
 
     @Test

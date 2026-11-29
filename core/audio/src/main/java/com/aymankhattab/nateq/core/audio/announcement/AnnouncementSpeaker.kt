@@ -28,6 +28,7 @@ import com.aymankhattab.nateq.core.audio.engine.AudioEffectManager
 import com.aymankhattab.nateq.core.audio.engine.LastSpokenTextsTracker
 import com.aymankhattab.nateq.core.audio.engine.SalmaSpeechTracker
 import com.aymankhattab.nateq.core.audio.engine.SpeechEntryPoints
+import com.aymankhattab.nateq.core.audio.engine.SpeechRatePolicy
 import com.aymankhattab.nateq.core.audio.engine.SpeechChunker
 import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.engine.UnifiedSpeechTracker
@@ -164,6 +165,22 @@ class AnnouncementSpeaker(
     private var voiceId: String? = null
 ) {
 
+    /** سرعة الفئة كما طُلبت قبل أي استبدال بصوت محلول. */
+    @Volatile
+    private var categorySpeechRate: Float? = null
+
+    /** سرعة الصوت المحلول إن وُجدت (قد تتجاوز سرعة الفئة). */
+    @Volatile
+    private var resolvedVoiceRate: Float? = null
+
+    /** السرعة المحسومة لهذه الدورة بعد القصّ الوحيد. */
+    @Volatile
+    private var currentRateOutcome: SpeechRatePolicy.Outcome? = null
+
+    /** معامل السرعة المقروء مرة واحدة لكل دورة نطق. */
+    @Volatile
+    private var currentRateBoost: Float = 1f
+
     companion object {
         private const val TAG = "NATEQ_TTS"
 
@@ -172,19 +189,13 @@ class AnnouncementSpeaker(
         // قيم قديمة/خاطئة مخزنة من قبل.
         private const val MIN_RATE_OR_PITCH = 0.25f
 
-        // سقف آمن أعلى لسرعة النطق: بعض محركات سامسونج/Vocalizer فوق 2.5
-        // تصمت بلا onDone ولا onError (بند 2.4). الواجهة تقتصِر أصلاً على
-        // 2.0، ويبقى السقف هنا وقائياً على حدود المحرك مهما كان مصدر القيمة.
-        private const val MAX_SPEECH_RATE = 2.5f
-
         /** زمن آخر نغمة خطأ NO_ENGINE (للتخفيف من التكرار). */
         @Volatile
         var lastNoEngineCueTime: Long = 0
 
-        /** تثبيت سرعة النطق ضمن المدى الآمن للمحرك وقائياً (بند 2.4):
-         *  حدٌّ أدنى فلا يتعطل المحرك، وحدٌّ أعلى فلا يعلّق صامتاً. */
+        /** تفويض القصّ إلى مصدر الحقيقة الوحيد [SpeechRatePolicy]. */
         fun clampedSpeechRate(rate: Float): Float =
-            rate.coerceIn(MIN_RATE_OR_PITCH, MAX_SPEECH_RATE)
+            SpeechRatePolicy.clamp(rate)
 
         /** منفّذ تسلسلي لمعالجة نصوص الإعلانات الثقيلة خارج خيط الواجهة؛
          *  خيطه وصّي (daemon) فلا يحجب عمليات الإنصات، ويمنع تزاحمَ
@@ -1513,6 +1524,34 @@ class AnnouncementSpeaker(
         mainHandler.postDelayed(timeoutRunnable, INIT_TIMEOUT_MS)
     }
 
+    /** معامل السرعة يُقرأ مرة واحدة لكل دورة نطق. */
+    private fun readSpeechBoost(): Float {
+        if (isEmergencySpeechActive) return 1.0f
+        return settings?.let { s ->
+            if (runCatching { s.isSpeechBoostEnabled() }
+                    .getOrDefault(false)
+            ) {
+                runCatching { s.getSpeechBoostValue() }
+                    .getOrDefault(1.0f)
+            } else {
+                1.0f
+            }
+        } ?: 1.0f
+    }
+
+    /** السرعة النهائية لوحدة واحدة: تُعيد نتيجة الدورة كما هي، وتحسم
+     *  وحدات الإيموجي المستقلة بنفس المعامل بلا تجاوز صوت محلول. */
+    private fun effectiveRateForUnit(unitRate: Float): Float {
+        val outcome = currentRateOutcome
+        return if (outcome != null && unitRate == outcome.categoryRate) {
+            outcome.finalRate
+        } else {
+            SpeechRatePolicy.resolve(
+                unitRate, null, currentRateBoost
+            ).finalRate
+        }
+    }
+
     /**
      * ينطق نصاً (يدفع طابور نطق جديد).
      * @param text النص المراد نطقه
@@ -1520,6 +1559,8 @@ class AnnouncementSpeaker(
      * @param speechRate سرعة النطق (1.0 = طبيعي)
      * @param pitch النبرة (1.0 = طبيعي)
      * @param volume مستوى الصوت (0.0..1.0) — يُطبّق عبر معامل الصوت إن أمكن
+     * @param categorySpeechRate سرعة الفئة قبل أي استبدال بصوت محلول
+     * @param resolvedVoiceRate سرعة الصوت المحلول إن وُجدت
      *
      * عند تفعيل «نطق الإيموجي» يُقسَّم النص تلقائياً إلى مقاطع، ويُنطق كل اسم
      * إيموجي بإعدادات فئة «نطق الإيموجي» المستقلة (صوت/سرعة/نبرة/مستوى صوت)
@@ -1536,8 +1577,12 @@ class AnnouncementSpeaker(
         category: String? = null,
         source: SpeechEntryPoints.Source? = null,
         isPrepared: Boolean = false,
-        isSensitive: Boolean = false
+        isSensitive: Boolean = false,
+        categorySpeechRate: Float? = null,
+        resolvedVoiceRate: Float? = null
     ) {
+        this.categorySpeechRate = categorySpeechRate
+        this.resolvedVoiceRate = resolvedVoiceRate
         val effectiveSource = source ?: when (category) {
             SettingsRepository.ANNOUNCE_CATEGORY_CALLER ->
                 SpeechEntryPoints.Source.CALLER
@@ -1668,6 +1713,17 @@ class AnnouncementSpeaker(
             effVolume = volume
         }
 
+        // حسمُ السرعة مرةً واحدة هنا: نفس القيمة تصل إلى كل المزوّدين،
+        // والقصّ يتم في SpeechRatePolicy وحده قبل أي إرسال للمحرك.
+        val boost = readSpeechBoost()
+        val rateOutcome = SpeechRatePolicy.resolve(
+            categoryRate = effRate,
+            resolvedVoiceRate = if (isEmergency) null else resolvedVoiceRate,
+            boost = boost
+        )
+        currentRateBoost = boost
+        currentRateOutcome = rateOutcome
+
         val snippet = if (
             category == SettingsRepository.VOICE_CATEGORY_TIME
         ) {
@@ -1681,7 +1737,13 @@ class AnnouncementSpeaker(
             resolvedEngine = effEngine,
             dispatchedVoiceId = voiceId ?: categoryVoice,
             fallbackReason = fallbackVoiceReason,
-            textSnippet = snippet
+            textSnippet = snippet,
+            categoryRate = rateOutcome.categoryRate,
+            resolvedVoiceRate = rateOutcome.resolvedVoiceRate,
+            boost = rateOutcome.boost,
+            afterBoostRate = rateOutcome.afterBoostRate,
+            finalRate = rateOutcome.finalRate,
+            textLength = dictText.length
         )
 
         // نُفوض النطق دائماً لمحركٍ مثبّت (منهج MultiTTS):
@@ -2633,16 +2695,8 @@ speechCycle.incrementAndGet()
                 else ->
                     EmbeddedProviders.vocalizer(appContext)
             }
-            val boost = settings?.let { s ->
-                if (runCatching { s.isSpeechBoostEnabled() }
-                        .getOrDefault(false)
-                ) {
-                    runCatching { s.getSpeechBoostValue() }
-                        .getOrDefault(1.0f)
-                } else {
-                    1.0f
-                }
-            } ?: 1.0f
+            // نفس معامل الدورة المحسوم في speak() — لا قراءة ثانية للإعداد.
+            val boost = currentRateBoost
             val volumeBoost = settings?.let { s ->
                 if (runCatching { s.isVolumeBoostEnabled() }
                         .getOrDefault(false)
@@ -2683,7 +2737,7 @@ speechCycle.incrementAndGet()
                         continue
                     }
 
-                    val effectiveRate = clampedSpeechRate(unit.rate * boost)
+                    val effectiveRate = effectiveRateForUnit(unit.rate)
                     val effectiveVolume = (
                         (if (unit.volume <= 0f) 0.05f else unit.volume) *
                             volumeBoost
@@ -2783,6 +2837,11 @@ speechCycle.incrementAndGet()
                         voiceLocale = unit.locale,
                         desiredVoiceName = rawVoice,
                         category = currentCategory
+                    )
+                    EventVoiceTrace.noteSentToEngine(
+                        finalRate = effectiveRate,
+                        unit = "x",
+                        sentValue = "%.3f".format(effectiveRate)
                     )
 
                     val activeTrack = track
@@ -3158,26 +3217,17 @@ speechCycle.incrementAndGet()
             currentCategory = null
             return
         }
-        // مضاعف السرعة العام (إن فعّله المستخدم): يُضرب بالسرعة النهائية
-        // قبل قصّها على الحد الآمن — كل الإعلانات (وقت/أرقام/بطارية/متصل/
-        // رسائل/إشعارات) تمر من هنا فيُطبَّق تناسقياً على النطق كله.
-        val boost = if (isEmergencySpeechActive) {
-            1.0f
-        } else {
-            settings?.let { s ->
-                if (runCatching { s.isSpeechBoostEnabled() }
-                        .getOrDefault(false)
-                ) {
-                    runCatching { s.getSpeechBoostValue() }
-                        .getOrDefault(1.0f)
-                } else {
-                    1.0f
-                }
-            } ?: 1.0f
-        }
-        val finalSpeechRate = clampedSpeechRate(speechRate * boost)
+        // السرعة النهائية محسومة مرةً واحدة في speak() وتمرّ كما هي؛
+        // القصّ يتم في SpeechRatePolicy وحده قبل هذا الإرسال.
+        val boost = currentRateBoost
+        val finalSpeechRate = effectiveRateForUnit(speechRate)
         val finalPitch = pitch.coerceAtLeast(MIN_RATE_OR_PITCH)
         tts.setSpeechRate(finalSpeechRate)
+        EventVoiceTrace.noteSentToEngine(
+            finalRate = finalSpeechRate,
+            unit = "x",
+            sentValue = "%.3f".format(finalSpeechRate)
+        )
         // مضاعف الصوت العام (إن فعّله المستخدم): يُضرب بمستوى الصوت
         // النهائي (يأتي من تفضيل الفئة أو الإعداد العام) قبل قصّه على
         // النطاق الكامل (0..1) — أعلى مستوى متاح للنظام بلا تشويه.

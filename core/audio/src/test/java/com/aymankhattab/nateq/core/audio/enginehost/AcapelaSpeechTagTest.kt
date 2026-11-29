@@ -19,13 +19,14 @@ class AcapelaSpeechTagTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun calculateSpeedPercent_convertsRateProperly() {
+    fun calculateSpeedPercent_convertsRateWithoutExtraClamp() {
         assertEquals(100, AcapelaHostSession.calculateSpeedPercent(1.0f))
         assertEquals(150, AcapelaHostSession.calculateSpeedPercent(1.5f))
         assertEquals(200, AcapelaHostSession.calculateSpeedPercent(2.0f))
         assertEquals(50, AcapelaHostSession.calculateSpeedPercent(0.5f))
-        assertEquals(30, AcapelaHostSession.calculateSpeedPercent(0.1f))
-        assertEquals(400, AcapelaHostSession.calculateSpeedPercent(5.0f))
+        // القصّ يتم مرة واحدة في SpeechRatePolicy قبل هذه الطبقة.
+        assertEquals(10, AcapelaHostSession.calculateSpeedPercent(0.1f))
+        assertEquals(500, AcapelaHostSession.calculateSpeedPercent(5.0f))
     }
 
     @Test

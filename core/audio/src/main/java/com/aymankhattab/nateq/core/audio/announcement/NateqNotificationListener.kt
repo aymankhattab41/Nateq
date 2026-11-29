@@ -859,7 +859,9 @@ class NateqNotificationListener : NotificationListenerService() {
                 speechText, locale, speechRate, pitch, volume,
                 engineOverride = finalEngine,
                 category = SettingsRepository.VOICE_CATEGORY_NOTIFICATIONS,
-                isSensitive = isOtp
+                isSensitive = isOtp,
+                categorySpeechRate = baseRate,
+                resolvedVoiceRate = resolvedVoice?.speechRate
             )
             Log.i(
                 TAG,
@@ -1494,7 +1496,9 @@ class NateqNotificationListener : NotificationListenerService() {
             text, locale, finalRate, finalPitch, finalVolume,
             engineOverride = finalEngine,
             category = SettingsRepository.ANNOUNCE_CATEGORY_SMS,
-            isSensitive = isOtp
+            isSensitive = isOtp,
+            categorySpeechRate = speechRate,
+            resolvedVoiceRate = resolvedVoice?.speechRate
         )
         Log.i(
             TAG,

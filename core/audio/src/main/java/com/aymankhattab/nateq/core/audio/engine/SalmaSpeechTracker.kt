@@ -1,8 +1,11 @@
 package com.aymankhattab.nateq.core.audio.engine
 
 import android.os.SystemClock
+import android.util.Log
 import java.util.Collections
+import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 
 /**
  * متتبع شامل ودقيق لزمن استجابة نطق سلمى من لحظة طلب المستخدم حتى أول صوت
@@ -19,6 +22,8 @@ import java.util.UUID
  *  6. متوافق ومدمج مع [UnifiedSpeechTracker].
  */
 object SalmaSpeechTracker {
+
+    private const val TAG = "SalmaSpeechTracker"
 
     enum class Category {
         COLD,
@@ -59,7 +64,19 @@ object SalmaSpeechTracker {
         val maxGapOffsetMs: Long = 0L,
         val underrunCount: Int = 0,
         val writeWaitMs: Long = 0L,
-        val failureReason: String? = null
+        val failureReason: String? = null,
+        val nominalSampleRateHz: Int = 0,
+        val pcmChunkCount: Int = 0,
+        val totalPcmSamples: Long = 0L,
+        val samplesPerSecond: Double = -1.0,
+        val driftPercent: Double = -1.0,
+        val requestedRate: Float = 1f,
+        val internalRateChangeCount: Int = 0,
+        val internalRateChangeOffsetMs: Long = -1L,
+        val internalRateChangeFromSps: Double = -1.0,
+        val internalRateChangeToSps: Double = -1.0,
+        val internalRateChangeChunkBytesA: Int = 0,
+        val internalRateChangeChunkBytesB: Int = 0
     )
 
     class ActiveRequest internal constructor(
@@ -171,8 +188,47 @@ object SalmaSpeechTracker {
         var underrunCount: Int = 0
         var writeWaitMs: Long = 0L
 
+        var nominalSampleRateHz: Int = 0
+            private set
+        var channelCount: Int = 1
+            private set
+        var requestedRate: Float = 1f
+            private set
+        var pcmChunkCount: Int = 0
+            private set
+        var totalPcmSamples: Long = 0L
+            private set
+        var samplesPerSecond: Double = -1.0
+            private set
+        var driftPercent: Double = -1.0
+            private set
+        var internalRateChangeCount: Int = 0
+            private set
+        var internalRateChangeOffsetMs: Long = -1L
+            private set
+        var internalRateChangeFromSps: Double = -1.0
+            private set
+        var internalRateChangeToSps: Double = -1.0
+            private set
+        var internalRateChangeChunkBytesA: Int = 0
+            private set
+        var internalRateChangeChunkBytesB: Int = 0
+            private set
+
         private var lastPcmUptimeMs: Long = -1L
-        private var pcmChunkCount: Int = 0
+        private var firstPcmUptimeMs: Long = -1L
+        private var lastChunkBytes: Int = 0
+        private var lastChunkSps: Double = -1.0
+
+        /** يأتي من onFormatInfo في المزوّد قبل أول شريحة PCM. */
+        fun notePcmFormat(sampleRateHz: Int, channels: Int) {
+            if (sampleRateHz > 0) nominalSampleRateHz = sampleRateHz
+            if (channels in 1..2) channelCount = channels
+        }
+
+        fun noteRequestedRate(rate: Float) {
+            if (rate > 0f) requestedRate = rate
+        }
 
         fun onPcmChunkReceived(validLength: Int = 0) {
             val nowUptime = SystemClock.uptimeMillis()
@@ -180,7 +236,11 @@ object SalmaSpeechTracker {
             if (firstPcmMs < 0L) {
                 firstPcmMs = nowRealtime - requestStartRealtimeMs
             }
+            if (firstPcmUptimeMs < 0L) firstPcmUptimeMs = nowUptime
             pcmChunkCount++
+            val samples = validLength / (2 * channelCount)
+            if (samples > 0) totalPcmSamples += samples.toLong()
+
             if (lastPcmUptimeMs > 0L) {
                 val gap = nowUptime - lastPcmUptimeMs
                 if (gap > maxGapMs) {
@@ -190,6 +250,34 @@ object SalmaSpeechTracker {
                 if (gap >= GAP_THRESHOLD_MS) {
                     gapCountOverThreshold++
                 }
+                if (samples > 0 && gap > 0L) {
+                    val sps = samples * 1000.0 / gap.toDouble()
+                    if (isInternalRateChange(lastChunkSps, sps)) {
+                        if (internalRateChangeCount == 0) {
+                            internalRateChangeOffsetMs =
+                                nowRealtime - requestStartRealtimeMs
+                            internalRateChangeFromSps = lastChunkSps
+                            internalRateChangeToSps = sps
+                            internalRateChangeChunkBytesA = lastChunkBytes
+                            internalRateChangeChunkBytesB = validLength
+                        }
+                        internalRateChangeCount++
+                        Log.i(
+                            TAG,
+                            "[RateChangeInsideUtterance] " +
+                                "at=+${internalRateChangeOffsetMs}ms " +
+                                "samplesPerSecond=" +
+                                "${formatRate(lastChunkSps)}->" +
+                                "${formatRate(sps)} " +
+                                "chunks=${lastChunkBytes}B->" +
+                                "${validLength}B"
+                        )
+                    }
+                    lastChunkSps = sps
+                    lastChunkBytes = validLength
+                }
+            } else if (samples > 0) {
+                lastChunkBytes = validLength
             }
             lastPcmUptimeMs = nowUptime
         }
@@ -234,6 +322,22 @@ object SalmaSpeechTracker {
             } else {
                 status
             }
+            val lastChunkDurationMs =
+                if (nominalSampleRateHz > 0 && lastChunkBytes > 0) {
+                    (lastChunkBytes / (2 * channelCount)) * 1000.0 /
+                        nominalSampleRateHz.toDouble()
+                } else 0.0
+            val pcmWindowMs = if (lastPcmUptimeMs > firstPcmUptimeMs &&
+                firstPcmUptimeMs >= 0L
+            ) {
+                (lastPcmUptimeMs - firstPcmUptimeMs).toDouble() +
+                    lastChunkDurationMs
+            } else 0.0
+            samplesPerSecond =
+                computeSamplesPerSecond(totalPcmSamples, pcmWindowMs)
+            driftPercent = computeDriftPercent(
+                samplesPerSecond, nominalSampleRateHz, requestedRate
+            )
             val record = Record(
                 correlationId = correlationId,
                 requestStartTimeMs = requestStartRealtimeMs,
@@ -258,7 +362,19 @@ object SalmaSpeechTracker {
                 maxGapOffsetMs = maxGapOffsetMs,
                 underrunCount = underrunCount,
                 writeWaitMs = writeWaitMs,
-                failureReason = reason
+                failureReason = reason,
+                nominalSampleRateHz = nominalSampleRateHz,
+                pcmChunkCount = pcmChunkCount,
+                totalPcmSamples = totalPcmSamples,
+                samplesPerSecond = samplesPerSecond,
+                driftPercent = driftPercent,
+                requestedRate = requestedRate,
+                internalRateChangeCount = internalRateChangeCount,
+                internalRateChangeOffsetMs = internalRateChangeOffsetMs,
+                internalRateChangeFromSps = internalRateChangeFromSps,
+                internalRateChangeToSps = internalRateChangeToSps,
+                internalRateChangeChunkBytesA = internalRateChangeChunkBytesA,
+                internalRateChangeChunkBytesB = internalRateChangeChunkBytesB
             )
             recordCall(record)
             mirrorToUnifiedTracker(record)
@@ -321,6 +437,46 @@ object SalmaSpeechTracker {
             digest.take(4).joinToString("") { "%02x".format(it) }
         }.getOrDefault("00000000")
     }
+
+    /** إجمالي العينات مقسوماً على زمن التشغيل الفعلي للPCM. */
+    fun computeSamplesPerSecond(
+        totalSamples: Long,
+        durationMs: Double
+    ): Double = if (totalSamples <= 0L || durationMs <= 0.0) {
+        -1.0
+    } else {
+        totalSamples.toDouble() * 1000.0 / durationMs
+    }
+
+    /**
+     * الانحراف مقابل السرعة المطلوبة: صفر يعني أن المحرك أنتج عدد
+     * العينات المتوقع تماماً عند هذه السرعة.
+     */
+    fun computeDriftPercent(
+        samplesPerSecond: Double,
+        nominalSampleRateHz: Int,
+        requestedRate: Float
+    ): Double = if (samplesPerSecond <= 0.0 ||
+        nominalSampleRateHz <= 0 || requestedRate <= 0f
+    ) {
+        -1.0
+    } else {
+        (samplesPerSecond /
+            (nominalSampleRateHz.toDouble() * requestedRate.toDouble())
+            - 1.0) * 100.0
+    }
+
+    /** تغيّر فعلي داخل العبارة:فرق معدل العينات بين شريحتين > 10%. */
+    fun isInternalRateChange(
+        previousSps: Double,
+        currentSps: Double,
+        thresholdPercent: Double = 10.0
+    ): Boolean = previousSps > 0.0 && currentSps > 0.0 &&
+        abs(currentSps - previousSps) / previousSps * 100.0 >
+            thresholdPercent
+
+    private fun formatRate(value: Double): String =
+        String.format(Locale.US, "%.1f", value)
 
     fun startRequest(
         correlationId: String? = null,
@@ -597,6 +753,12 @@ object SalmaSpeechTracker {
         return sorted[idx]
     }
 
+    fun percentile(sorted: List<Double>, pct: Double): Double {
+        if (sorted.isEmpty()) return -1.0
+        val idx = (pct * (sorted.size - 1)).toInt()
+        return sorted[idx]
+    }
+
     private fun formatMs(v: Double): String =
         if (v < 0.0) "غير مقاس" else "${"%.1f".format(v)}ms"
 
@@ -609,7 +771,9 @@ object SalmaSpeechTracker {
         if (records.isEmpty()) {
             return buildString {
                 appendLine("=== ملخص زمن استجابة وفجوات نطق Acapela ===")
-                append("لا عبارات مسجلة بعد")
+                appendLine("لا عبارات مسجلة بعد")
+                appendLine("")
+                append(formatSpeechRateStability(emptyList()))
             }
         }
         val sb = StringBuilder()
@@ -725,6 +889,50 @@ object SalmaSpeechTracker {
                 )
             }
         }
+        sb.appendLine("")
+        sb.append(formatSpeechRateStability(records))
+        return sb.toString().trimEnd()
+    }
+
+    /** قسم «استقرار سرعة النطق» في تقرير Acapela. */
+    fun formatSpeechRateStability(
+        records: List<Record> = getAllRecords()
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("=== استقرار سرعة النطق ===")
+        val measured = records.map { it.driftPercent }.filter { it >= 0.0 }
+        if (measured.isEmpty()) {
+            sb.appendLine(
+                "• غير مقيس — لا توجد عينات PCM مقيسة " +
+                    "تحسب معدل العينات في هذه العبارات"
+            )
+            return sb.toString().trimEnd()
+        }
+        val sorted = measured.sorted()
+        val avg = measured.average()
+        val median = percentile(sorted, 0.50)
+        val p95 = percentile(sorted, 0.95)
+        sb.appendLine(
+            "• انحراف السرعة: متوسط=${formatRate(avg)} | " +
+                "وسيط=${formatRate(median)} | p95=${formatRate(p95)}"
+        )
+        val worst = records.filter { it.driftPercent >= 0.0 }
+            .maxByOrNull { it.driftPercent }
+        if (worst != null) {
+            sb.appendLine(
+                "• أكبر انحراف: ${formatRate(worst.driftPercent)} | " +
+                    "معرّف الطلب: ${worst.correlationId}"
+            )
+        }
+        sb.appendLine(
+            "• عبارات تغيّر معدلها داخلياً: " +
+                "${records.count { it.internalRateChangeCount > 0 }}"
+        )
+        sb.appendLine(
+            "• عدد القصّ: ${SpeechRatePolicy.clampEventCount} | " +
+                "عدد تجاوز سرعة الصوت: " +
+                "${SpeechRatePolicy.overrideEventCount}"
+        )
         return sb.toString().trimEnd()
     }
 

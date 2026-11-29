@@ -1,0 +1,149 @@
+package com.aymankhattab.nateq.core.audio.engine
+
+import android.util.Log
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * مصدر الحقيقة الوحيد لسرعة النطق.
+ *
+ * قصٌّ واحد في هذا المكان قبل الإرسال إلى المحرك، ثم تُمرَّر النتيجة
+ * كما هي إلى كل المزوّدين (Acapela مدمج/كلاسيكي، Microsoft، Vocalizer،
+ * النظام). لا يوجد أي قصّ آخر في طبقة المزوّدين أو في بروتوكول المحرك.
+ *
+ * كذلك يُسجِّل هذا الكائن:
+ *  - إشعاراً واضحاً مرة واحدة عند تغيّر القيمة فقط (لا في كل نطق)
+ *    عند تجاوز سرعة الصوت المحلول لسرعة الفئة، وعند القصّ؛
+ *  - ما أُرسل للمحرك فعلاً بوحدته (x أو %) عند نقطة الإرسال.
+ */
+object SpeechRatePolicy {
+
+    /** الحدّان الآمنان لسرعة النطق في وحدة المحرك (1.0 = طبيعي). */
+    const val MIN_RATE = 0.25f
+    const val MAX_RATE = 2.5f
+
+    private const val TAG = "SpeechRatePolicy"
+    private const val EPSILON = 0.0001f
+
+    /** نتيجة حساب السرعة النهائية لمرة نطق واحدة. */
+    data class Outcome(
+        val categoryRate: Float,
+        val resolvedVoiceRate: Float?,
+        val boost: Float,
+        val afterBoostRate: Float,
+        val finalRate: Float,
+        val clamped: Boolean,
+        val overridden: Boolean
+    )
+
+    private data class Notice(
+        val requested: Float,
+        val applied: Float,
+        val reason: String
+    )
+
+    private val lastOverride = AtomicReference<Notice?>(null)
+    private val lastClamp = AtomicReference<Notice?>(null)
+    private val overrideEvents = AtomicInteger(0)
+    private val clampEvents = AtomicInteger(0)
+
+    /** القصّ الوحيد لسرعة النطق. */
+    fun clamp(rate: Float): Float = rate.coerceIn(MIN_RATE, MAX_RATE)
+
+    /** تحويل السرعة النهائية إلى نسبة مئوية بلا أي قصّ إضافي. */
+    fun percentOf(rate: Float): Int = (rate * 100f).roundToInt()
+
+    /**
+     * يحسم السرعة النهائية: سرعة الصوت المحلول إن تجاوزت سرعة الفئة،
+     * ثم معامل boost، ثم القصّ الوحيد. يُسجِّل الإشعارات عند التغيّر.
+     */
+    fun resolve(
+        categoryRate: Float,
+        resolvedVoiceRate: Float?,
+        boost: Float
+    ): Outcome {
+        val overridden = resolvedVoiceRate != null &&
+            resolvedVoiceRate > categoryRate + EPSILON
+        val base = if (overridden) resolvedVoiceRate!! else categoryRate
+        val boosted = base * boost
+        val final = clamp(boosted)
+        val clamped = abs(final - boosted) > EPSILON
+
+        if (overridden) {
+            overrideEvents.incrementAndGet()
+            noteOnce(
+                ref = lastOverride,
+                requested = categoryRate,
+                applied = base,
+                reason = "سرعة الصوت المحلول تتجاوز سرعة الفئة",
+                label = "VoiceRateOverride"
+            )
+        }
+        if (clamped) {
+            clampEvents.incrementAndGet()
+            noteOnce(
+                ref = lastClamp,
+                requested = boosted,
+                applied = final,
+                reason = "قصّ على الحد الآمن $MIN_RATE..$MAX_RATE",
+                label = "SpeechRateClamp"
+            )
+        }
+        return Outcome(
+            categoryRate = categoryRate,
+            resolvedVoiceRate = resolvedVoiceRate,
+            boost = boost,
+            afterBoostRate = boosted,
+            finalRate = final,
+            clamped = clamped,
+            overridden = overridden
+        )
+    }
+
+    /** تسجيل ما أُرسل للمحرك فعلاً بوحدته، عند نقطة الإرسال. */
+    fun noteSentToEngine(
+        engine: String?,
+        finalRate: Float,
+        unit: String,
+        sentValue: String
+    ) {
+        Log.i(
+            TAG,
+            "[SentToEngine] engine=${engine ?: "unknown"} " +
+                "rate=${formatRate(finalRate)}x sent=$sentValue $unit"
+        )
+    }
+
+    val clampEventCount: Int get() = clampEvents.get()
+    val overrideEventCount: Int get() = overrideEvents.get()
+
+    fun resetForTest() {
+        lastOverride.set(null)
+        lastClamp.set(null)
+        overrideEvents.set(0)
+        clampEvents.set(0)
+    }
+
+    private fun noteOnce(
+        ref: AtomicReference<Notice?>,
+        requested: Float,
+        applied: Float,
+        reason: String,
+        label: String
+    ) {
+        val next = Notice(requested, applied, reason)
+        if (ref.getAndSet(next) != next) {
+            Log.i(
+                TAG,
+                "[$label] requested=${formatRate(requested)}x " +
+                    "applied=${formatRate(applied)}x reason=$reason"
+            )
+        }
+    }
+
+    private fun formatRate(rate: Float): String =
+        String.format(Locale.US, "%.3f", rate)
+}

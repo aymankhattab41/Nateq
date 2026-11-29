@@ -752,6 +752,10 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.189 — قياس استقرار سرعة النطق وكشف سبب تغيّرها
+• One level-I trace line per utterance: category, category rate, resolved voice rate, boost, post-boost rate, final rate, engine, voice id and text length — with no spoken text.
+• A single clamp in SpeechRatePolicy passed unchanged to every provider, with notices emitted only when the clamped or overridden value changes, plus a log of the value actually sent to the engine and its unit.
+• Measured samplesPerSecond and drift from PCM with the longest gap and chunk count, detection of intra-utterance rate shifts above 10% with position and both chunk sizes, and a "Speech-rate stability" report section with mean, median, p95, largest drift and request id, clamp and override counts, and "not measured" when no samples exist.
 1.6.190 — Removed Acapela diagnostic deprecation warnings and corrected the ini guard
 • Replaced the deprecated value and constant in AcapelaVoiceDiagnostics with explicit non-deprecated equivalents and removed fixed-size claims from reports; the pre-nInit guard rejects every size as a validity proof, including an empty file, and its stale documentation was corrected.
 • Removed the deprecation marker from writeIniTargets, which writes no files at all, and added a test rejecting an empty ini and any expected-size claim; the Release build now compiles without Kotlin warnings.

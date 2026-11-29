@@ -285,6 +285,12 @@ class AcapelaEmbeddedVoiceProvider(
                 textLength = text.length,
                 textHash = SalmaSpeechTracker.computeTextHash(text)
             )
+            tracker.noteRequestedRate(speechRate)
+            // معدل العينات الاسمي يلزم لحساب الانحراف الفعلي من PCM.
+            val trackingFormatInfo: (Int, Int) -> Unit = { rate, channels ->
+                tracker.notePcmFormat(rate, channels)
+                onFormatInfo(rate, channels)
+            }
 
             try {
                 tracker.markQueueWaitStart()
@@ -354,7 +360,7 @@ class AcapelaEmbeddedVoiceProvider(
                     rate = speechRate,
                     pitch = pitch,
                     volume = volume,
-                    onFormatInfo = onFormatInfo,
+                    onFormatInfo = trackingFormatInfo,
                     onAudioChunk = chunkConsumer
                 )
                 tracker.markSpeakCallEnd()
