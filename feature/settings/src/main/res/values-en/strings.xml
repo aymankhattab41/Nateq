@@ -752,6 +752,11 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.189 — Guaranteed extended Acapela library load and symbol check before nInit
+• Unified process-wide guard for libttsacattsandroidextended.so: a single attempt, a flag set only on success, and an explicit result carrying the exception text; invoked before every check in openExtendedEngine and before creating an nInit service, returning NATIVE_LOAD_ERROR with no service and no native call on failure.
+• Distinguished UnsatisfiedLinkError at the first nInit and returned NATIVE_SYMBOL_MISSING with the class and method names logged at level E; the provider no longer replaces either code with VOICE_LOAD_FAILED, while "nSpeak was not called" stays informational rather than causal.
+• Unified the registered decision between init and trials through a hex license file or registration data, added a "Native libraries loaded" report section (maps, nativeLibraryDir, APK entries, load result and symbol check), and corrected log-line headings to name the actual path.
+• Added unit tests for a missing library, a missing symbol, original-code inheritance in the provider, and agreement between hasRegistered and the extended path, plus removal of a redundant condition that raised a compiler warning in the importer.
 1.6.188
 • Fixed alternative hex candidate trials: track only license files copied during the trial, drop each failed candidate copy immediately, keep only the winner on success or restore the original when all candidates fail, without touching pre-existing files, preventing later MULTIPLE_CANDIDATES rejection.
 • Released the failed first-trial service when an alternative wins, exactly like the failure path: markPoisoned, safeRelease, PCM drain and reference clearing, plus releasing each failed attempt before the next, with JVM tests for both cases.
@@ -855,58 +860,24 @@
 - Hardened Voice Import &amp; Re-verification: Copies only the matching license file alongside the voice during package unpacking, and enables seamless re-verification for previously imported voices (Leila, Mehdi, and WillSad) without requiring re-import.
 
 1.6.175
-• Removed Acapela folder import (SAF) entirely in favor of zip packages, and fixed rollback:
-- Removed folder import (SAF): removed folder import launcher, buttons, and SAF logic, keeping only zip package and MultiTTS archive imports.
-- Fixed rollback in zip path: invalidated manifest cache upon restoring files, bumped storage version, updated engine picker, and aligned engine status with remaining files.
-
-• Fixes for Acapela extended and MultiTTS voice package discovery and folder scanning:
-- Content-based voice discovery: corrected directory filtering to exclude only hidden directories and userdicos, detecting voices in voice and voice/acapela at any depth by .inf identity without duplicates.
-- Cache invalidation and engine status update: invalidated directory and voice caches after imports to update EnginePicker and transition state to VOICES_PRESENT or ready.
-- Diagnostics cleanup: removed fallback chain creating phantom voices, reporting accurate candidate folder evaluations.
-- Hardened SAF tree import: added atomic transaction journaling and acapela_backups isolation with safe rollback and pinpoint missing file reporting.
-
-• Fixes for Acapela extended HD voice imports, UI text encoding integrity, and activity result callbacks:
-- Acapela Extended HD Voice Import: Supported leila22k_hq extended packages in verbatim copy path with config.yaml, param and registration scanning, staging resolution, transaction journaling, and safe backups.
-- UI Text Encoding Safety: Decoded and restored double-UTF-8 mojibake strings across settings and contracts with a dedicated guard test.
-- Activity Result Callback Safeguards: Wrapped registerForActivityResult callbacks in explicit try-catch blocks with defensive null checks.
-
-• Comprehensive fixes for Acapela Arabic voices, licensing, diagnostics &amp; fallbacks:
-- Voice Import &amp; Licensing: Integrated strict config.yaml validation verifying non-empty content with a valid speaker-matching param line, safe file copy, and automated startup verification and restoration of lost/empty config.yaml files.
-- Loading &amp; Speech Session: Automated re-registration retry upon nLoadVoice failure, detailed candidate return codes in VOICE_LOAD_FAILED messages, explicit identification of unregistered HD packages, and decoupled per-voice status in EngineStatusRegistry.
-- Diagnostics &amp; Shared Reports: Dynamic per-voice diagnostic inspection, expanded shared report limit to 60,000 characters with duplicate middle trimming, selective native license line redaction, and active timestamp resets.
-- Fallback &amp; Companion Voices: Visual and spoken session notifications upon voice substitution with configurable toggle, excluding failed voices from numbers speech fallback, and mapping companion voice aaron to nearest registered English voice.
-
-• TTS Engine Switching, Accessibility &amp; Thread Safety Enhancements: Unified engine resolution, package synonyms, permission guides, non-cancellable commits, and privacy logs.
-
-• Diagnostic error report sharing via WhatsApp: direct JID dispatch with redacted log file verified against installed packages, safe fallback to wa.me with generic greeting only without encoding log text, user notice on unattached file saved to cache, graceful chooser fallback when number is unconfigured, and untracked local property configuration to safeguard developer privacy.
-
-• Engine probe and language discovery improvements: differentiated definitive failure from slow engines with extended retry and short 10-minute slow marking, preserved last known voices on disk for slow engines, throttled repeated system queries, and cancelled active discovery immediately upon real speech requests.
-
-• Stale speech lock recovery and audio focus timeout optimization: heartbeat timestamps with short expiration for stale speaking flags, reduced deferred focus timeouts for urgent events, and immediate playback upon focus grant via OnAudioFocusChangeListener.
-
-• Announcement latency optimization: pooled warm announcement engines, eliminated fixed post-assignment delay, and refined engine readiness timeouts during synthesis.
-
-• Acapela &amp; diagnostics fixes: Escaped changelog format, redacted licenses, diagnostic failure headers, Heather retry limits, binary registration fallback, and unlinked binder death recipients.
-
-• Accessibility performance: Cached foreground package resolution, SafeNodeWalker bounds, and skipped bridge calls when features disabled.
-• Screen services, keyboard, battery, OTP, and currency fixes: Refined element states, command guards, stabilized Bluetooth and battery announcements, and OTP privacy.
-• Comprehensive fixes for text/number transform, audio streaming, gestures, chat summaries, contact voices, and cross-process storage sync (Orders 1 to 6, Items 1-29):
-- Text &amp; Numbers: Multi-segment version speech (e.g. 1.6.164, 10.20.300) without breaking decimals, thousand separators, or IP addresses; strict time pattern boundaries avoiding sub-matches in longer tokens; seconds support in 12/24h formats; rigorous leap year and calendar date validation; accurate Roman numeral parsing; and precise bit/byte unit distinction.
-- Audio Streaming: Decoupled transfer chunk boundaries from actual audio segments in ChunkCrossfader and NateqTtsService eliminating sample loss, and seamless phase-continuous audio resampling in PcmResampler.
-- Keys &amp; Typing Echo: Reliable double/triple volume key gesture discrimination in ShortcutGestureDetector without spurious cancellation; single long-press trigger; robust KeyShortcutRouter and CallKeyDetector; and privacy-aware typing echo filtering.
-- Chat Summaries &amp; Readers: Stable conversation identifiers in ChatSummaryHandler preventing cross-chat fingerprint mixing; correct seen/commit ordering; deduplication in ChatLiveReader; and atomic pronunciation dictionary transactions, export, and import.
-- Contact Voices: Strict suffix matching in ContactVoiceLookup restricted to valid phone numbers without name distortion; safe cross-process index synchronization in ContactVoiceStore; and stable LordPhoneActivity and CallRecordManager handling.
-- Storage Sync, Features &amp; Backup: Cross-process UnlabeledElementStore synchronization with focus snapshot TTL and self-exclusion; milestone and regression progress monitoring; smart pause for calls and games with manual pause precedence; full backup/restore for Speed Dial and custom element labels; and resilient DownloadHttpHelper 206 resume with clean fallback.
-• Comprehensive Nateq fixes for voice import safety, engine readiness, Read Later durability, speed metric honesty, and support relay delivery:
-- Voice Import Safety: Pre-verification in staging for Acapela and Vocalizer packages, ini files, and hdrs; atomic copy with instant rollback journal on failure without touching live data.
-- Engine Readiness: Cross-process readiness registry (HostWarmStatusRegistry) tracking warmth over IPC without false caches; resolved single-flight race via CompletableDeferred; service generation and speech flag tracking during settings updates; preserved Microsoft session and models with native SSML cleanup.
-- Read Later &amp; Backup: Atomic full-text persistence in dedicated files without blocking main thread, orphaned file cleanup, 10MB backup/restore expansion, and explicit null representation across IPC in SettingsAuthority and SnapshotPrefs.
-- Speed Metric Honesty: Excluded unmeasured values (-1) from average, median, and p95 in UnifiedSpeechTracker and SalmaSpeechTracker; restricted firstTrackWrite to actual AudioTrack writes; request correlation tracking with finally block error/cancellation capture.
-- Support Relay Worker: Explicit processing states (processing, delivered, failed_permanent), bounded retries (5) for transient errors, multipart partial delivery tracking, and strict media and document delivery verification before confirming success.
-• First-speech latency optimization across embedded engines via VoiceReadinessCoordinator and session reuse…
-• Fix Nateq responsiveness and Salma speech startup latency by eliminating subprocess execution and tracking TTFB…
-• Acapela main-thread performance optimization and AppIntegrity overhaul: In-memory snapshot repository, IO-only discovery, warm verification reuse, and refined module inspection.
-• Fixed release readiness checking in UpdateChecker and hardened release script: distinguished releases in preparation (ReleaseNotReady) due to missing or starter assets from architectural incompatibility (NoCompatibleVersion), prevented caching negative/in-progress states with unconditional cache bypass on manual check, and hardened the release script (scripts/release.ps1) with proactive APK structure and JNI verification, draft release staging, and mandatory pre-publication SHA-256 validation.
+• Removed Acapela folder import (SAF) entirely in favor of zip packages,…
+• Fixes for Acapela extended and MultiTTS voice package discovery and fo…
+• Fixes for Acapela extended HD voice imports, UI text encoding integrit…
+• Comprehensive fixes for Acapela Arabic voices, licensing, diagnostics …
+• TTS Engine Switching, Accessibility &amp; Thread Safety Enhancements: …
+• Diagnostic error report sharing via WhatsApp: direct JID dispatch with…
+• Engine probe and language discovery improvements: differentiated defin…
+• Stale speech lock recovery and audio focus timeout optimization: heart…
+• Announcement latency optimization: pooled warm announcement engines, e…
+• Acapela &amp; diagnostics fixes: Escaped changelog format, redacted li…
+• Accessibility performance: Cached foreground package resolution, SafeN…
+• Screen services, keyboard, battery, OTP, and currency fixes: Refined e…
+• Comprehensive fixes for text/number transform, audio streaming, gestur…
+• Comprehensive Nateq fixes for voice import safety, engine readiness, R…
+• First-speech latency optimization across embedded engines via VoiceRea…
+• Fix Nateq responsiveness and Salma speech startup latency by eliminati…
+• Acapela main-thread performance optimization and AppIntegrity overhaul…
+• Fixed release readiness checking in UpdateChecker and hardened release…
 • Fixed caller announcement with screen locked and normalized numbers.
 • Fixed Acapela native NLP initialization regression (eb=-27).
 • Package-scoped Acapela voice resolver (AcapelaPackageResolver).
@@ -916,7 +887,7 @@
 • Proven Acapela initialization and licensing contract via disassembly.
 • Captured Acapela initialization evidence with three-state model.
 • Unified Acapela configuration via ResolvedVerifiedPackage.
-• Bound Acapela init to completed subfolder and managed service lifecycle.
+• Bound Acapela init to completed subfolder and managed service lifecycl…
 • Stopped reconnect loop in EngineHostClient.
 • Direct Acapela initialization strictly to the verified package.
 • Permanently eliminate Acapela cache staging and load directly from…
@@ -1105,9 +1076,7 @@
 • Added option to show se…
 • Applied engine filterin…
 • Added Emergency Voice f…
-• Protected number catego…
-    
-    </string>
+• Protected number catego…</string>
     <string name="diagnostics_title">Diagnostics Info</string>
     <string name="diagnostics_desc">Information about app state and TTS engines to help troubleshoot issues.</string>
     <string name="diagnostics_copy">Copy</string>

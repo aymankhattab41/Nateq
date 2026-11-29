@@ -147,6 +147,144 @@ internal class AcapelaHostSession(
             }
         }
 
+        /** نتيجة تحميل مكتبة Acapela الممتدة على مستوى العملية. */
+        internal data class ExtendedLibraryLoadResult(
+            val ok: Boolean,
+            val detail: String
+        )
+
+        @Volatile
+        private var extendedLibraryLoaded = false
+
+        @Volatile
+        private var extendedLibraryAttempted = false
+
+        @Volatile
+        private var extendedLibraryFailure: String? = null
+
+        @Volatile
+        private var libraryLoaderForTests: ((String) -> Unit)? = null
+
+        @Volatile
+        internal var lastNativeSymbolCheck: String =
+            "لم يُجرَّ استدعاء nInit بعد"
+
+        /** إعادة ضبط حالة التحميل للاختبارات فقط. */
+        internal fun installLibraryLoaderForTests(
+            loader: ((String) -> Unit)?
+        ) {
+            libraryLoaderForTests = loader
+            extendedLibraryLoaded = false
+            extendedLibraryAttempted = false
+            extendedLibraryFailure = null
+            lastNativeSymbolCheck = "لم يُجرَّ استدعاء nInit بعد"
+        }
+
+        internal fun isExtendedLibraryLoadedForTests(): Boolean =
+            extendedLibraryLoaded
+
+        /**
+         * تحميل مكتبة Acapela الممتدة مرة واحدة في العملية، مع نتيجة
+         * صريحة تحمل نص الاستثناء. العلم يُضبط عند النجاح فقط، وفشل
+         * المحاولة الأولى يُحفظ حتى لا تتكرر المحاولة بلا تشخيص.
+         */
+        internal fun ensureExtendedLibraryLoaded():
+            ExtendedLibraryLoadResult {
+            if (extendedLibraryLoaded) {
+                return ExtendedLibraryLoadResult(
+                    ok = true,
+                    detail = "محمّلة مسبقاً في هذه العملية"
+                )
+            }
+            val cached = extendedLibraryFailure
+            if (extendedLibraryAttempted && cached != null) {
+                return ExtendedLibraryLoadResult(ok = false, detail = cached)
+            }
+            return synchronized(this) {
+                if (extendedLibraryLoaded) {
+                    ExtendedLibraryLoadResult(
+                        ok = true,
+                        detail = "محمّلة مسبقاً في هذه العملية"
+                    )
+                } else {
+                    val retry = extendedLibraryFailure
+                    if (extendedLibraryAttempted && retry != null) {
+                        ExtendedLibraryLoadResult(
+                            ok = false,
+                            detail = retry
+                        )
+                    } else {
+                        performExtendedLibraryLoad()
+                    }
+                }
+            }
+        }
+
+        private fun performExtendedLibraryLoad():
+            ExtendedLibraryLoadResult {
+            val loader = libraryLoaderForTests ?: { name: String ->
+                System.loadLibrary(name)
+            }
+            val result = runCatching {
+                loader("ttsacattsandroidextended")
+            }
+            extendedLibraryAttempted = true
+            return result.fold(
+                onSuccess = {
+                    extendedLibraryLoaded = true
+                    extendedLibraryFailure = null
+                    ExtendedLibraryLoadResult(
+                        ok = true,
+                        detail = "libttsacattsandroidextended.so محمّلة"
+                    )
+                },
+                onFailure = { t ->
+                    val detail = buildString {
+                        append("فشل تحميل libttsacattsandroidextended.so: ")
+                        append(t.javaClass.name)
+                        append(" — ")
+                        append(t.message ?: "بدون رسالة")
+                    }
+                    extendedLibraryLoaded = false
+                    extendedLibraryFailure = detail
+                    Log.e(TAG, detail, t)
+                    ExtendedLibraryLoadResult(ok = false, detail = detail)
+                }
+            )
+        }
+
+        /**
+         * قرار المسار الممتد الموحد: وجود بيانات تسجيل أو ملف ترخيص
+         * سداسي، وهو نفس المعيار الذي يستخدمه كلٌّ من init والتجربة.
+         */
+        internal fun voiceUsesExtendedEngine(
+            voice: AcapelaVoiceManifest.VoiceInfo
+        ): Boolean =
+            voice.registration.isNotEmpty() ||
+                AcapelaVoiceManifest.findHexRegistrationFile(
+                    voice.dir
+                ) != null
+
+        internal fun hasRegisteredVoices(
+            voices: List<AcapelaVoiceManifest.VoiceInfo>
+        ): Boolean = voices.any { voiceUsesExtendedEngine(it) }
+
+        /**
+         * تمييز غياب رمز JNI عن باقي الأخطاء عند أول استدعاء nInit.
+         */
+        internal fun nativeInitFailure(
+            t: Throwable
+        ): Pair<String, String>? {
+            if (t !is UnsatisfiedLinkError) return null
+            val message = buildString {
+                append("تعذّر استدعاء ")
+                append(AcattsandroidService::class.java.name)
+                append(".nInit(String): ")
+                append(t.message ?: "بدون رسالة")
+            }
+            return "NATIVE_SYMBOL_MISSING" to message
+        }
+
         /** الحد الأقصى لمرات الفشل المتتالية قبل تثبيت قفل الجلسة. */
         private const val MAX_CONSECUTIVE_FAILURES = 3
         private const val MAX_POISON_RETRIES = 2
@@ -593,23 +731,15 @@ internal class AcapelaHostSession(
             )
         }
 
-        val hasRegistered = voices.any { it.registration.isNotEmpty() }
+        val hasRegistered = hasRegisteredVoices(voices)
         releaseEngine()
 
         if (hasRegistered) {
-            // تحميل حصري للمحرك الممتد فقط (ttsacattsandroidextended)
-            // ولا يتم إطلاقاً تحميل acattsandroid لمنع تضارب الرموز الأصلية.
-            try {
-                System.loadLibrary("ttsacattsandroidextended")
-            } catch (t: Throwable) {
-                Log.e(
-                    TAG,
-                    "فشل تحميل libttsacattsandroidextended.so: ${t.message}"
-                )
-                return HostResult.failure(
-                    "NATIVE_LOAD_ERROR",
-                    "تعذر تحميل مكتبة Acapela الممتدة: ${t.message}"
-                )
+            // تحميل حصري للمحرك الممتد عبر الحارس الموحد، ولا يُحمَّل
+            // acattsandroid إطلاقاً لمنع تضارب الرموز الأصلية.
+            val load = ensureExtendedLibraryLoaded()
+            if (!load.ok) {
+                return HostResult.failure("NATIVE_LOAD_ERROR", load.detail)
             }
             acatts = null
             currentVoiceId = null
@@ -621,16 +751,12 @@ internal class AcapelaHostSession(
                     "أصوات القرص=${voices.size}"
             )
             val candidateVoice = voices.firstOrNull { v ->
-                val hasReg = v.registration.isNotEmpty() ||
-                    AcapelaVoiceManifest.findHexRegistrationFile(v.dir) != null
-                hasReg && AcapelaVoiceDiagnostics.verifyAuthenticVoicePackage(
-                    voiceDir = v.dir,
-                    expectedSpeakerHint = v.rawSpeaker ?: v.voiceName
-                ).ok
-            } ?: voices.firstOrNull { it.registration.isNotEmpty() }
-              ?: voices.firstOrNull {
-                  AcapelaVoiceManifest.findHexRegistrationFile(it.dir) != null
-              }
+                voiceUsesExtendedEngine(v) &&
+                    AcapelaVoiceDiagnostics.verifyAuthenticVoicePackage(
+                        voiceDir = v.dir,
+                        expectedSpeakerHint = v.rawSpeaker ?: v.voiceName
+                    ).ok
+            } ?: voices.firstOrNull { voiceUsesExtendedEngine(it) }
 
             if (candidateVoice == null) {
                 return HostResult.failure(
@@ -687,7 +813,7 @@ internal class AcapelaHostSession(
                     }
                 }
                 if (!successfulWarmup) {
-                    if (voices.any { it.registration.isNotEmpty() }) {
+                    if (hasRegisteredVoices(voices)) {
                         Log.w(
                             TAG,
                             "لم تنجح الحزمة الأولى، المحرك يبقى متاحاً " +
@@ -1923,7 +2049,7 @@ internal class AcapelaHostSession(
             )
             appendLine()
             appendLine(
-                "--- أسطر المكتبة الأصلية (acattsandroid) " +
+                "--- أسطر المكتبة الأصلية (المسار: $path) " +
                     "(${nativeLines.size} سطر) ---"
             )
             if (nativeLines.isEmpty()) {
@@ -2116,7 +2242,7 @@ internal class AcapelaHostSession(
             )
             appendLine()
             appendLine(
-                "--- أسطر المكتبة الأصلية (acattsandroid) " +
+                "--- أسطر المكتبة الأصلية (المسار: ${trial.method}) " +
                     "(${trial.nativeLines.size} سطر) ---"
             )
             if (trial.nativeLines.isEmpty()) {
@@ -2217,6 +2343,11 @@ internal class AcapelaHostSession(
         sink: PcmSink,
         cancelled: AtomicBoolean
     ): HostResult? {
+        // لا يُفحص أي شيء قبل التأكد من تحميل المكتبة الممتدة ورموزها.
+        val load = ensureExtendedLibraryLoaded()
+        if (!load.ok) {
+            return HostResult.failure("NATIVE_LOAD_ERROR", load.detail)
+        }
         if (voice.sampleRate != 22050) {
             return HostResult.failure(
                 "INVALID_SAMPLE_RATE",
@@ -2647,7 +2778,9 @@ internal class AcapelaHostSession(
         val evidenceSource: String = "none",
         val missingEvidenceElements: List<String> = emptyList(),
         val firstFailedResource: String = "غير محدد",
-        val probeText: String = ""
+        val probeText: String = "",
+        val failureCode: String? = null,
+        val failureMessage: String? = null
     ) {
         val isSuccess: Boolean
             get() = speakInvoked && (speakCode == 0) &&
@@ -2836,6 +2969,19 @@ internal class AcapelaHostSession(
         allowRetry: Boolean = false,
         probeFiles: Boolean = false
     ): VoiceLoadTrialResult {
+        // الفحص الأول قبل إنشاء أي خدمة أصلية أو استدعاء nInit.
+        val load = ensureExtendedLibraryLoaded()
+        if (!load.ok) {
+            return failedTrialBeforeInit(
+                label = label,
+                runId = runId,
+                startedAtMs = startedAtMs,
+                path = directoryArgument(resolvedPackage.voiceDir),
+                report = load.detail,
+                failureCode = "NATIVE_LOAD_ERROR",
+                failureMessage = load.detail
+            )
+        }
         val trialDir = resolvedPackage.voiceDir
         val speaker = resolvedPackage.speaker
         val stagePath = directoryArgument(trialDir)
@@ -3036,7 +3182,28 @@ internal class AcapelaHostSession(
         try {
             AcapelaPerformanceCounters.recordEngineInit()
             initRes = srv.nInit(stagePath)
+            lastNativeSymbolCheck =
+                "رمز nInit متاح (كود الرجوع=$initRes)"
         } catch (t: Throwable) {
+            // UnsatisfiedLinkError يعني غياب الرمز الأصلي، لا فشل صوت.
+            val nativeFailure = nativeInitFailure(t)
+            if (nativeFailure != null) {
+                lastNativeSymbolCheck = nativeFailure.second
+                Log.e(TAG, "[$label] ${nativeFailure.second}", t)
+                managed.markPoisoned(nativeFailure.second)
+                releaseFailedTrialService(managed)
+                return failedTrialBeforeInit(
+                    label = label,
+                    runId = runId,
+                    startedAtMs = startedAtMs,
+                    path = stagePath,
+                    report = nativeFailure.second,
+                    failureCode = nativeFailure.first,
+                    failureMessage = nativeFailure.second
+                )
+            }
+            lastNativeSymbolCheck =
+                "استثناء غير مرتبط بالرمز: ${t.javaClass.name}"
             Log.e(TAG, "[$label] استثناء أثناء nInit", t)
             initRes = null
             managed.markPoisoned("استثناء nInit: ${t.message}")
@@ -3876,7 +4043,9 @@ internal class AcapelaHostSession(
         runId: String,
         startedAtMs: Long,
         path: String,
-        report: String
+        report: String,
+        failureCode: String? = null,
+        failureMessage: String? = null
     ): VoiceLoadTrialResult {
         val audioHandler = TrialAudio { _, _ -> }
         audioHandler.probeOnly = true
@@ -3927,7 +4096,9 @@ internal class AcapelaHostSession(
                     .EVIDENCE_UNAVAILABLE,
             evidenceSource = "none",
             missingEvidenceElements = listOf("before_init"),
-            firstFailedResource = "فشل التحقق قبل nInit"
+            firstFailedResource = "فشل التحقق قبل nInit",
+            failureCode = failureCode,
+            failureMessage = failureMessage
         )
     }
 
@@ -4468,7 +4639,9 @@ internal class AcapelaHostSession(
                     "nSetVoiceMode: " +
                         fmtInv(t.modeInvoked, t.modeCode)
                 )
-                appendLine("nSetLanguage: ${fmtInv(t.langInvoked, t.langCode)}")
+                appendLine(
+                    "nSetLanguage: " + fmtInv(t.langInvoked, t.langCode)
+                )
                 appendLine(
                     "nSetCurrentVoice: " +
                         fmtInv(t.voiceInvoked, t.voiceCode)
@@ -4499,6 +4672,16 @@ internal class AcapelaHostSession(
             appendAcapelaFullDiagnostic(summary)
 
             if (!isEffectiveSuccessful) {
+                val nativeCode = effectiveTrial.failureCode
+                if (nativeCode == "NATIVE_LOAD_ERROR" ||
+                    nativeCode == "NATIVE_SYMBOL_MISSING"
+                ) {
+                    val nativeMsg = effectiveTrial.failureMessage
+                        ?: "فشل أصلي في مكتبة Acapela"
+                    recordTrialFailure(voice, runId, effectiveTrial)
+                    Log.e(TAG, "$nativeCode: $nativeMsg")
+                    return HostResult.failure(nativeCode, nativeMsg)
+                }
                 logVoiceDiagnostics(
                     voice,
                     "فشل تجربة runId=$runId: ${effectiveTrial.method}"

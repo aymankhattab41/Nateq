@@ -47,6 +47,7 @@ object AcapelaVoiceImporter {
      */
     private val UNVERIFIABLE_CODES = setOf(
         "NATIVE_LOAD_ERROR",
+        "NATIVE_SYMBOL_MISSING",
         "HOST_UNAVAILABLE",
         "HOST_EOF",
         "HOST_ERROR",
@@ -56,6 +57,18 @@ object AcapelaVoiceImporter {
         "NOT_INITIALIZED",
         "CRASHED_LAST_RUN"
     )
+
+    /**
+     * سبب الفشل البيئي كما يصل إلى المزوّد: يُبقى الرمز الأصلي ونصّه،
+     * ولا يُستبدل برمز عام مثل VOICE_LOAD_FAILED.
+     */
+    internal fun nativeVerificationReason(
+        code: String,
+        message: String?
+    ): String = "$code: ${message?.takeIf { it.isNotBlank() } ?: "بدون رسالة"}"
+
+    internal fun isUnverifiableCode(code: String): Boolean =
+        code in UNVERIFIABLE_CODES
 
     data class ImportResult(
         val success: Boolean,
@@ -570,18 +583,19 @@ object AcapelaVoiceImporter {
 
             // مسار MultiTTS الحرفي: فحص اكتمال الملفات قبل لمس الحي
             val verbatimRoot = findVerbatimVoiceRoot(tempUnpack)
-            val isVerbatimValid = verbatimRoot != null &&
-                verbatimRoot.walkTopDown().any { f ->
-                    f.isFile && (
-                        f.extension.lowercase(Locale.ROOT) in
-                            AcapelaVoiceManifest.DATA_EXTENSIONS ||
-                        f.extension.lowercase(Locale.ROOT) in
-                            AcapelaVoiceManifest.CONFIG_EXTENSIONS ||
-                        f.name.equals("voicelist", ignoreCase = true)
-                    )
+                ?.takeIf { root ->
+                    root.walkTopDown().any { f ->
+                        f.isFile && (
+                            f.extension.lowercase(Locale.ROOT) in
+                                AcapelaVoiceManifest.DATA_EXTENSIONS ||
+                            f.extension.lowercase(Locale.ROOT) in
+                                AcapelaVoiceManifest.CONFIG_EXTENSIONS ||
+                            f.name.equals("voicelist", ignoreCase = true)
+                        )
+                    }
                 }
 
-            if (isVerbatimValid && verbatimRoot != null) {
+            if (verbatimRoot != null) {
                 if (backupDir.exists()) backupDir.deleteRecursively()
                 backupDir.mkdirs()
                 val targetVoiceDir = File(baseDir, "voice")
@@ -1100,6 +1114,13 @@ object AcapelaVoiceImporter {
         }
         if (!init.ok) {
             val code = init.code.orEmpty()
+            if (code == "NATIVE_LOAD_ERROR" ||
+                code == "NATIVE_SYMBOL_MISSING"
+            ) {
+                return NativeVerification.Unavailable(
+                    nativeVerificationReason(code, init.message)
+                )
+            }
             if (code in UNVERIFIABLE_CODES || code.isBlank()) {
                 return NativeVerification.Unavailable(
                     code.ifBlank { "HOST_UNAVAILABLE" }

@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.util.Log
 import com.aymankhattab.nateq.core.audio.engine.AcapelaPerformanceCounters
 import com.aymankhattab.nateq.core.audio.engine.SalmaSpeechTracker
+import com.aymankhattab.nateq.core.audio.enginehost.AcapelaHostSession
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.audio.enginehost.HostCrashDiagnostics
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
@@ -28,6 +29,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipFile
 
 /**
  * تشخيص فشل تحميل صوت Acapela من ملفات القرص (قراءة خالصة).
@@ -1422,8 +1424,12 @@ object AcapelaVoiceDiagnostics {
                 """sigabrt|sigbus|sigill|crash|tombstone|backtrace|abort|""" +
                 """debug(?:gerd)?|linker|native)\b[^:=]{0,160}$"""
         ),
-        Regex("""(?i)\b(nSpeak\s*[:=]?\s*-?\d+|samples?\s*[:=]?\s*\d+|""" +
-            """sample\s*rate\s*[:=]?\s*\d+|pcm\s*[:=]?\s*\d+)\b[^:=]{0,80}$"""),
+        Regex(
+            """(?i)\b(nSpeak\s*[:=]?\s*-?\d+|""" +
+                """samples?\s*[:=]?\s*\d+|""" +
+                """sample\s*rate\s*[:=]?\s*\d+|""" +
+                """pcm\s*[:=]?\s*\d+)\b[^:=]{0,80}$"""
+        ),
         Regex("""(?i)^(===|---|\[).{0,160}$""")
     )
 
@@ -2873,6 +2879,85 @@ object AcapelaVoiceDiagnostics {
         return sb.toString().trimEnd()
     }
 
+    /** أسطر الذاكرة التي تخص مكتبات Acapela واعتماداتها الأصلية. */
+    private fun acapelaMapLines(): List<String> {
+        val maps = runCatching {
+            val f = File("/proc/self/maps")
+            if (f.exists()) f.readLines() else emptyList()
+        }.getOrDefault(emptyList())
+        val tokens = listOf("acatts", "alclog", "c++_shared")
+        return maps.filter { line ->
+            tokens.any { line.contains(it, ignoreCase = true) }
+        }
+    }
+
+    /**
+     * قسم «المكتبات الأصلية المحمّلة» في تقرير Acapela: أدلة التحميل
+     * من الذاكرة ومن الـAPK، ونتيجة حارس التحميل وفحص رمز nInit.
+     */
+    fun nativeLibrariesSection(context: Context?): String {
+        val sb = StringBuilder()
+        sb.appendLine("=== [المكتبات الأصلية المحمّلة] ===")
+        val mapLines = acapelaMapLines()
+        sb.appendLine("- أسطر /proc/self/maps: ${mapLines.size}")
+        if (mapLines.isEmpty()) {
+            sb.appendLine("  (لا acatts ولا alclog ولا c++_shared)")
+        } else {
+            mapLines.distinctBy { it.substringAfterLast('/') }
+                .take(20).forEach { sb.appendLine("  $it") }
+        }
+        val nativeDir = context?.applicationInfo?.nativeLibraryDir
+        sb.appendLine(
+            "- nativeLibraryDir: ${nativeDir ?: "غير متاح"}"
+        )
+        val diskEntries = nativeDir?.let { p ->
+            runCatching {
+                File(p).listFiles()?.map { it.name }
+            }.getOrNull().orEmpty()
+        }.orEmpty()
+        sb.appendLine(
+            "- محتويات lib/<abi>: ${diskEntries.sorted().joinToString()}"
+        )
+        val apkPaths = listOfNotNull(
+            context?.applicationInfo?.sourceDir,
+            *(context?.applicationInfo?.splitSourceDirs ?: emptyArray())
+        ).distinct()
+        val apkLibEntries = apkPaths.flatMap { path ->
+            runCatching {
+                ZipFile(path).use { zip ->
+                    zip.entries().toList()
+                        .filter { it.name.startsWith("lib/") }
+                        .map { it.name }
+                }
+            }.getOrDefault(emptyList())
+        }.distinct().filter { name ->
+            name.contains("acatts", ignoreCase = true) ||
+                name.contains("alclog", ignoreCase = true) ||
+                name.contains("c++_shared", ignoreCase = true)
+        }
+        sb.appendLine(
+            "- مدخلات lib/<abi> في الـAPK: " +
+                apkLibEntries.sorted().joinToString()
+        )
+        val load = AcapelaHostSession.ensureExtendedLibraryLoaded()
+        sb.appendLine(
+            "- نتيجة ensureExtendedLibraryLoaded: " +
+                "${if (load.ok) "نجاح" else "فشل"} — ${load.detail}"
+        )
+        val reflected = runCatching {
+            Class.forName(
+                "com.acapelagroup.android.tts.AcattsandroidService"
+            ).getDeclaredMethod("nInit", String::class.java)
+            "موجود في الكلاس (توقيع String)"
+        }.getOrElse { "غير موجود: ${it.javaClass.simpleName}" }
+        sb.appendLine("- فحص رمز nInit بالانعكاس: $reflected")
+        sb.appendLine(
+            "- نتيجة فحص الرمز أثناء التشغيل: " +
+                AcapelaHostSession.lastNativeSymbolCheck
+        )
+        return sb.toString().trimEnd()
+    }
+
     /**
      * البحث عن ملف بأي موضع تحت مجلدات التطبيق.
      */
@@ -3029,7 +3114,9 @@ object AcapelaVoiceDiagnostics {
                                 dir.walkTopDown().maxDepth(4).filter {
                                     it.isDirectory &&
                                         !AcapelaVoiceManifest
-                                            .isIgnoredOrNonVoiceDirectory(it) &&
+                                            .isIgnoredOrNonVoiceDirectory(
+                                                it
+                                            ) &&
                                         (it.listFiles { f ->
                                             f.isFile && (
                                                 f.extension.equals(
@@ -3055,7 +3142,8 @@ object AcapelaVoiceDiagnostics {
                         .distinctBy { it.absolutePath }
                     if (candidates.isEmpty()) {
                         appendLine(
-                            "السبب: لا توجد مجلدات أصوات مثبتة في مسارات البحث."
+                            "السبب: لا توجد مجلدات أصوات مثبتة " +
+                                "في مسارات البحث."
                         )
                     } else {
                         appendLine("تفصيل الأصوات/المجلدات المرشحة:")
@@ -3175,6 +3263,8 @@ object AcapelaVoiceDiagnostics {
             val reportSb = StringBuilder()
             reportSb.appendLine("=== [تقرير تشخيص ومعاينة أصوات Acapela] ===")
             reportSb.appendLine("عدد الأصوات المفحوصة: ${voicesToProbe.size}")
+            reportSb.appendLine("")
+            reportSb.appendLine(nativeLibrariesSection(context))
             reportSb.appendLine("")
 
             var anySuccess = false
@@ -4245,7 +4335,7 @@ object AcapelaVoiceDiagnostics {
         if (currentAttemptLines.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine(
-                "--- أسطر المكتبة الأصلية (acattsandroid) " +
+                "--- أسطر المكتبة الأصلية (المرحلة: ${record.stage}) " +
                     "(${currentAttemptLines.size} سطر) ---"
             )
             sanitizeNativeReportLines(currentAttemptLines).forEach { line ->
