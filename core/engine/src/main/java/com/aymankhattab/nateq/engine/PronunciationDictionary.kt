@@ -1077,24 +1077,6 @@ open class PronunciationDictionary(private val context: Context) {
         }
     }
 
-    fun exportModesToJson(): String = NateqJson.toJson(matchModes)
-
-    fun importModesFromJson(json: String): Boolean {
-        if (json.length > MAX_IMPORT_BYTES) return false
-        val parsed = parseEntries(json)
-        val candidate = synchronized(this) {
-            val nextModes = LinkedHashMap(matchModes)
-            nextModes.putAll(parsed)
-            CandidateState(entries, langEntries, nextModes, valueLangs)
-        }
-        return commitTransaction(
-            candidate.entries,
-            candidate.scopes,
-            candidate.modes,
-            candidate.vLangs
-        )
-    }
-
     private data class LoadedData(
         val global: Map<String, String>,
         val scopes: Map<String, Map<String, String>>,

@@ -41,13 +41,13 @@ class ScreenServicesCardControllerTest {
         val store = A11yStateStore.getInstance(context)
         assertNotNull(store)
 
-        controller.resumeService()
+        store?.setPaused(false, 0L, 1)
         assertFalse(controller.isServicePaused())
 
         store?.setPaused(true, 0L, 1)
         assertTrue(controller.isServicePaused())
 
-        controller.resumeService()
+        store?.setPaused(false, 0L, 1)
         assertFalse(controller.isServicePaused())
     }
 

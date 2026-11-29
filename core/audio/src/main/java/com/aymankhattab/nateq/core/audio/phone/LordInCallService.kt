@@ -350,47 +350,40 @@ class LordInCallService : InCallService(), SensorEventListener {
 
                 acquireProximityWakeLock()
 
-                // التحقق من التسجيل التلقائي عبر PhoneLookup خارج main
+                // التحقق من التسجيل التلقائي عبر CallRecordManager خارج main
                 val handle = call.details?.handle?.schemeSpecificPart ?: ""
                 val networkName = call.details?.callerDisplayName ?: ""
-                val mode = settingsRepo.getPhoneRecordMode()
-                val isRecordEnabled = settingsRepo.isPhoneRecordEnabled()
 
-                if (isRecordEnabled &&
-                    mode != SettingsRepository.PHONE_RECORD_MODE_MANUAL
-                ) {
-                    CoroutineScope(Dispatchers.IO).launch {
-                        val lookup = checkContactStatus(
-                            applicationContext,
-                            handle
-                        )
-                        val shouldRecord = when (mode) {
-                            SettingsRepository.PHONE_RECORD_MODE_AUTO_ALL ->
-                                true
-                            SettingsRepository.PHONE_RECORD_MODE_AUTO_UNSAVED ->
-                                lookup is ContactLookupResult.Unsaved
-                            else -> false
-                        }
-                        if (shouldRecord) {
-                            withContext(Dispatchers.Main) {
-                                if (call.state == Call.STATE_ACTIVE &&
-                                    trackedCalls.contains(call)
-                                ) {
-                                    val name = when (lookup) {
-                                        is ContactLookupResult.Known ->
-                                            lookup.name
-                                        else -> networkName
-                                    }
-                                    val started =
-                                        CallRecordManager.startRecording(
-                                            this@LordInCallService,
-                                            handle,
-                                            name,
-                                            call
-                                        )
-                                    if (started) {
-                                        enableSpeakerForRecording()
-                                    }
+                CoroutineScope(Dispatchers.IO).launch {
+                    val lookup = checkContactStatus(
+                        applicationContext,
+                        handle
+                    )
+                    val isKnown = lookup is ContactLookupResult.Known
+                    val shouldRecord = CallRecordManager.shouldAutoRecord(
+                        context = applicationContext,
+                        phoneNumber = handle,
+                        isKnownContact = isKnown
+                    )
+                    if (shouldRecord) {
+                        withContext(Dispatchers.Main) {
+                            if (call.state == Call.STATE_ACTIVE &&
+                                trackedCalls.contains(call)
+                            ) {
+                                val name = when (lookup) {
+                                    is ContactLookupResult.Known ->
+                                        lookup.name
+                                    else -> networkName
+                                }
+                                val started =
+                                    CallRecordManager.startRecording(
+                                        this@LordInCallService,
+                                        handle,
+                                        name,
+                                        call
+                                    )
+                                if (started) {
+                                    enableSpeakerForRecording()
                                 }
                             }
                         }

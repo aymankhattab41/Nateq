@@ -190,6 +190,15 @@ object XiaomiHyperOsGuidance {
             context,
             "تعذر فتح الشاشة المباشرة، تم فتح إعدادات التطبيق"
         )
+        runCatching {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(
+                    context,
+                    "تعذر فتح الشاشة المباشرة، تم الانتقال إلى معلومات التطبيق",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
         val intent = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:${context.packageName}")

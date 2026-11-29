@@ -450,10 +450,6 @@ internal object WhatsAppDiagnosticsSharing {
         return if (digits.length in 8..15) digits else ""
     }
 
-    fun isNumberConfigured(number: String?): Boolean {
-        return normalizeNumber(number).isNotEmpty()
-    }
-
     /**
      * استخراج رقم واتساب المعتمد:
      * يستعمل overrideNumber إن كان صالحاً بعد التطبيع، وإلا الثابت الافتراضي.

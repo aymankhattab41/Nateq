@@ -833,11 +833,6 @@ object CallRecordManager {
         return list
     }
 
-    fun deleteRecording(context: Context, id: String): Boolean {
-        return deleteRecordingWithResult(context, id) ==
-            DeleteRecordResult.Success
-    }
-
     /**
      * حذف التسجيل والتحقق من النتيجة الفعلية لحذف الملف من وسيط التخزين
      * قبل مسح القيد من الفهرس، والتعامل مع طلب الموافقة من المزود.

@@ -840,30 +840,6 @@ class CallerAnnouncementReceiver : BroadcastReceiver() {
             return completed
         }
 
-        /** جدول إطلاق تكرارات النطق (بعد النطق الأول): كل [intervalMs]
-         *  حتى بلوغ [windowMs] — لا يُجدوَل أي تكرارٍ على حافةِ السقف أو
-         *  خارجه حتى لا تبلغ عمليةُ البثِ مهلة النظام.
-         *  خالصٌ قابلٌ للاختبار. */
-        internal fun repeatSchedule(
-            repeat: Int,
-            intervalMs: Long,
-            windowMs: Long
-        ): List<Long> {
-            val count = (repeat - 1).coerceAtLeast(0)
-            if (count == 0) return emptyList()
-            val launches = mutableListOf<Long>()
-            var cursor = 0L
-            var index = 0
-            while (index < count) {
-                index++
-                val next = cursor + intervalMs
-                if (next >= windowMs) break
-                launches += next
-                cursor = next
-            }
-            return launches
-        }
-
 
         internal fun callSessionScope(context: Context): CoroutineScope =
             (context.applicationContext as? AnnouncementAppContext)
@@ -1176,21 +1152,7 @@ class CallerAnnouncementReceiver : BroadcastReceiver() {
                 }
             }
 
-            fun logSummary(tag: String, prefix: String = "curr") {
-                val dur = SystemClock.elapsedRealtime() - tReceiveMs
-                Log.w(
-                    tag,
-                    "[CallDiag:$prefix:$correlationId] dur=${dur}ms " +
-                        "digits=${numDigits ?: 0} name=$hasContactName " +
-                        "interactive=$isScreenInteractive " +
-                        "keyguard=$isKeyguardLocked idle=$isDeviceIdle " +
-                        "powerSave=$isPowerSave " +
-                        "engine=${resolvedEngine ?: "none"} " +
-                        "fallback=$fallbackApplied " +
-                        "focus=${audioFocusOutcome ?: "ok"} " +
-                        "cancel=${cancellationReason ?: "none"}"
-                )
-            }
+
         }
     }
 
@@ -1968,109 +1930,6 @@ class CallerAnnouncementReceiver : BroadcastReceiver() {
                 finish = { finishOnce() }
             )
         }
-    }
-
-    /**
-     * معالجة بث المكالمة الواردة ونطق اسم المتصل: مُستخرجة لتيسير
-     * الاختبار الآلي المباشر بلا حاجة لتطبيق Hilt كامل، ولاختبار
-     * تزامن التدفئة المسبقة والنطق الفعلي.
-     */
-    internal fun announceIncomingCall(
-        context: Context,
-        settings: SettingsRepository,
-        incomingNumber: String?,
-        previousState: String? = null,
-        callActive: Boolean = false
-    ): Boolean {
-        if (!settings.isCallerAnnouncementEnabled()) return false
-        if (!settings.isAllAnnouncementsEnabled()) return false
-
-        val waitingCall = isWaitingCall(previousState, callActive)
-        if (waitingCall &&
-            !settings.isCallerAnnouncementDuringCallEnabled()
-        ) {
-            return false
-        }
-
-        val customName = resolveCustomName(settings, incomingNumber)
-        val contactName = customName ?: resolveContactName(
-            context,
-            number = incomingNumber,
-            hasReadContacts = hasPermission(
-                context, Manifest.permission.READ_CONTACTS
-            ),
-            hasReadCallLog = hasPermission(
-                context, Manifest.permission.READ_CALL_LOG
-            )
-        )
-        Log.w(TAG, "[CallerDiag] resolvedName='${contactName ?: "null"}'")
-        Log.w(
-            TAG,
-            "[CallerDiag] hasSpeakableIdentity=" +
-                "${hasSpeakableIdentity(incomingNumber, contactName)}"
-        )
-
-        val privacyLocked = settings.isCallerLockScreenPrivacyEnabled() &&
-            settings.isDeviceScreenLocked()
-
-        // **بلا هوية: لا نطق.** المسار المُختبَر يُستدعى مباشرةً وقد
-        // يُمرَّر له رقمٌ فارغ، فلا يجوز أن ينطق عبارةً عامة. المسار
-        // الحقيقي يحرس نفسه قبل الوصول (`playUnidentifiedCallAlert`)،
-        // وهذا الحارسُ يجعل العقدَ محفوظاً في المسارِ المُختبَر أيضاً.
-        if (!hasSpeakableIdentity(incomingNumber, contactName)) return false
-
-        val text = buildAnnouncementText(
-            context,
-            number = incomingNumber,
-            contactName = contactName,
-            settings = settings,
-            privacyLocked = privacyLocked,
-            numberReadingMode = settings.getNumberReadingMode()
-        )
-
-        val speechRate = settings.getCallerAnnouncementRate()
-        val volume = settings.getCallerAnnouncementVolume()
-        val hasArabic = callerSpeechLanguage(
-            contactName, incomingNumber
-        ) == LanguageCode.AR.tag
-        val locale = if (hasArabic) {
-            Locale.forLanguageTag(LanguageCode.AR.tag)
-        } else {
-            Locale.forLanguageTag(LanguageCode.EN.tag)
-        }
-
-        // **ع٤١-ب10**: صوتُ جهة الاتصال يتقدّم على إعدادات الفئة.
-        val contactVoice = callerContactVoice(
-            context, settings, incomingNumber
-        )
-        val effectiveRate = contactVoice?.speechRate ?: speechRate
-        val effectiveVolume = contactVoice?.volume ?: volume
-
-        val speaker = AnnouncementSpeaker.getInstance(context)
-        val requestedVoice = contactVoice?.voiceId
-            ?: callerVoice(settings, hasArabic)
-        val requestedEngine = contactVoice?.engine
-            ?: callerSpeechEngine(settings, locale.language)
-        val safe = applySafeCallerVoiceSelection(
-            settings = settings,
-            requestedEngine = requestedEngine,
-            requestedVoice = requestedVoice,
-            isArabic = hasArabic,
-            languageTag = locale.language,
-            text = text
-        )
-        speaker.resetVoice(safe.voiceId)
-
-        val pitch = contactVoice?.pitch
-            ?: settings.getCallerAnnouncementPitchOrDefault(locale.language)
-        speaker.speak(
-            text, locale, effectiveRate, pitch, effectiveVolume,
-            engineOverride = safe.engine,
-            category = SettingsRepository.ANNOUNCE_CATEGORY_CALLER
-        )
-        ringingAnnounced = true
-        lastAnnouncedHadName = !contactName.isNullOrBlank()
-        return true
     }
 
     /**

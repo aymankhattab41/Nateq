@@ -2436,12 +2436,6 @@ class SystemVoiceProvider(
             ?.takeIf { it.isFinite() }
             ?.coerceIn(MIN_RMS_GAIN, MAX_RMS_GAIN)
 
-    /** مسح معايرة محرك لإعادة معايرتها من الصفر (ذاكرةً وقرصاً). */
-    fun clearEngineCalibration(enginePackage: String) {
-        rmsCalibrators.remove(enginePackage)
-        injectedSettings?.clearEngineRmsCalibration(enginePackage)
-    }
-
     private val pcmEqualizer = PcmEqualizer()
 
     /**

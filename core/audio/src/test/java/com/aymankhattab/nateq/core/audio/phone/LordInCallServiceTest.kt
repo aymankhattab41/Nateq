@@ -379,4 +379,46 @@ class LordInCallServiceTest {
 
         controller.destroy()
     }
+
+    @Test
+    fun autoRecordDecision_honorsCallRecordManagerUnifiedContract() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SettingsRepository.create(context)
+
+        // 1. معطل
+        repo.setPhoneRecordEnabled(false)
+        assertFalse(
+            CallRecordManager.shouldAutoRecord(context, "01011112222", false)
+        )
+
+        // 2. يدوي
+        repo.setPhoneRecordEnabled(true)
+        repo.setPhoneRecordMode(SettingsRepository.PHONE_RECORD_MODE_MANUAL)
+        assertFalse(
+            CallRecordManager.shouldAutoRecord(context, "01011112222", false)
+        )
+        assertFalse(
+            CallRecordManager.shouldAutoRecord(context, "01011112222", true)
+        )
+
+        // 3. AUTO_ALL
+        repo.setPhoneRecordMode(SettingsRepository.PHONE_RECORD_MODE_AUTO_ALL)
+        assertTrue(
+            CallRecordManager.shouldAutoRecord(context, "01011112222", false)
+        )
+        assertTrue(
+            CallRecordManager.shouldAutoRecord(context, "01011112222", true)
+        )
+
+        // 4. AUTO_UNSAVED
+        repo.setPhoneRecordMode(
+            SettingsRepository.PHONE_RECORD_MODE_AUTO_UNSAVED
+        )
+        assertTrue(
+            CallRecordManager.shouldAutoRecord(context, "01011112222", false)
+        )
+        assertFalse(
+            CallRecordManager.shouldAutoRecord(context, "01011112222", true)
+        )
+    }
 }

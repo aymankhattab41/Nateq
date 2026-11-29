@@ -83,6 +83,48 @@ internal class OemGuidanceController(
             }
         }
 
+        val btnXiaomiExactAlarm: MaterialButton? =
+            view.findViewById(R.id.btn_xiaomi_exact_alarm)
+        val btnXiaomiNotification: MaterialButton? =
+            view.findViewById(R.id.btn_xiaomi_notification_access)
+        val btnXiaomiBatteryOpt: MaterialButton? =
+            view.findViewById(R.id.btn_xiaomi_battery_optimization)
+
+        if (vendor == OemVendor.XIAOMI) {
+            btnXiaomiExactAlarm?.visibility = View.VISIBLE
+            btnXiaomiNotification?.visibility = View.VISIBLE
+            btnXiaomiBatteryOpt?.visibility = View.VISIBLE
+
+            btnXiaomiExactAlarm?.setOnClickListener {
+                val ok = XiaomiHyperOsGuidance.openScheduleExactAlarm(
+                    fragment.requireContext()
+                )
+                if (!ok) {
+                    showFallbackMessage(fragment.requireContext())
+                }
+            }
+            btnXiaomiNotification?.setOnClickListener {
+                val ok = XiaomiHyperOsGuidance.openNotificationListener(
+                    fragment.requireContext()
+                )
+                if (!ok) {
+                    showFallbackMessage(fragment.requireContext())
+                }
+            }
+            btnXiaomiBatteryOpt?.setOnClickListener {
+                val ok = XiaomiHyperOsGuidance.openBatteryOptimization(
+                    fragment.requireContext()
+                )
+                if (!ok) {
+                    showFallbackMessage(fragment.requireContext())
+                }
+            }
+        } else {
+            btnXiaomiExactAlarm?.visibility = View.GONE
+            btnXiaomiNotification?.visibility = View.GONE
+            btnXiaomiBatteryOpt?.visibility = View.GONE
+        }
+
         // فحص توافق التطبيقات المصرفية (إنستاباي): مكانه هنا لأنّه دليلُ
         // توثيقٍ لتشخيص الجهاز لا خيارَ إعدادٍ — يُفتح شاشةً كاملةً
         // تعرض كل قدرةٍ بحالتها ومعالجاً يعزل السبب خطوةً خطوةً.
@@ -234,6 +276,14 @@ internal class OemGuidanceController(
 
     private fun openAutostartSettings(context: Context, vendor: OemVendor) {
         Companion.openAutostartSettings(context, vendor)
+    }
+
+    private fun showFallbackMessage(context: Context) {
+        Toast.makeText(
+            context,
+            R.string.oem_screen_fallback_app_details,
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     companion object {

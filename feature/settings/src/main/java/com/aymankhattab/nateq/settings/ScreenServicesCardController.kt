@@ -484,13 +484,6 @@ class ScreenServicesCardController(
             .show()
     }
 
-    fun resumeService() {
-        stateStore?.setPaused(false, 0L, 1)
-        A11yPauseScheduler.cancelResumeAlarm(context)
-        updateUiState()
-        onStatusChanged()
-    }
-
     /**
      * عرض حوار اختيار سياسة التطبيقات المسموحة (ع٢٧-9).
      */

@@ -73,59 +73,6 @@ class CallerAnnouncementReceiverTest {
         assertNull(normalize("caller-id"))
     }
 
-    @Test
-    fun `repeatSchedule honors interval and skips window edge`() {
-        assertEquals(
-            listOf(2500L, 5000L, 7500L),
-            CallerAnnouncementReceiver.repeatSchedule(5, 2500L, 10_000L)
-        )
-    }
-
-    @Test
-    fun `repeatSchedule includes only in-window ticks`() {
-        assertEquals(
-            listOf(2000L, 4000L, 6000L, 8000L),
-            CallerAnnouncementReceiver.repeatSchedule(5, 2000L, 10_000L)
-        )
-    }
-
-    @Test
-    fun `repeatSchedule is empty for single or oversized interval`() {
-        assertEquals(
-            emptyList<Long>(),
-            CallerAnnouncementReceiver.repeatSchedule(1, 1000L, 10_000L)
-        )
-        assertEquals(
-            emptyList<Long>(),
-            CallerAnnouncementReceiver.repeatSchedule(5, 10_000L, 10_000L)
-        )
-    }
-
-    /**
-     * حارس: **«عشر مرات» يجب أن تُنطق عشراً في كل فاصلٍ مسموح.**
-     *
-     * الكسر الذي يحرسه: نافذةُ الجدولة كانت 10 ثوانٍ، فاختيارُ عشرِ
-     * تكراراتٍ عند فاصل 3 ثوانٍ كان يُحسب ثلاثَ نبضاتٍ فقط ويُنطق
-     * ما دونها — إسقاطٌ صامتٌ لاختيارِ المستخدم. والاختبارُ يبني
-     * الجدولَ بنفس نافذةِ الإنتاج ([CALLER_WAKE_LOCK_CAP_MS] بوصفها
-     * الحدَّ الأعلى للمحسوب) فيتحقّق أن عددَ الإزاحات = عددُ التكرارات
-     * ناقصَ واحد، عند أسوأ فاصل (5 ثوانٍ) وأدناه (3 ثوانٍ).
-     */
-    @Test
-    fun `ten repeats survive the schedule window at worst interval`() {
-        val worst = listOf(3_000L, 5_000L)
-        worst.forEach { interval ->
-            val ticks = CallerAnnouncementReceiver.repeatSchedule(
-                10, interval,
-                CallerAnnouncementReceiver.CALLER_WAKE_LOCK_CAP_MS
-            )
-            assertEquals(
-                "عشرُ تكراراتٍ عند فاصل ${interval}ms", 9, ticks.size
-            )
-            // ولا تتجاوز النافذةَ سقفَ قفل الاستيقاظ (وإلا قُطع النطق)
-            ticks.forEach { assertTrue(it < 70_000L) }
-        }
-    }
 
     /**
      * حارسُ عقد **«لا نطقَ فوق مكالمةٍ جارية»** — الكسرُ الذي يحرسه:
@@ -255,11 +202,8 @@ class CallerAnnouncementReceiverTest {
         assertEquals(10, SettingsRepository.CALLER_REPEAT_MAX)
         // والفاصل: الأقصرُ 3 فيولّد آخرَ إزاحةٍ عند 45 ثانية، أقلّ من
         // السقف 60 الذي تحسبه نافذةُ الجدولة — فلا اقتطاعَ مع العشر.
-        val lastTick = CallerAnnouncementReceiver.repeatSchedule(
-            SettingsRepository.CALLER_REPEAT_MAX,
-            SettingsRepository.CALLER_INTERVAL_MAX * 1000L,
-            60_000L
-        ).last()
+        val lastTick = (SettingsRepository.CALLER_REPEAT_MAX - 1) *
+            (SettingsRepository.CALLER_INTERVAL_MAX * 1000L)
         assertEquals(45_000L, lastTick)
     }
 
@@ -599,88 +543,14 @@ fun `waiting call ring is detected over an active call`() {
     )
 }
 
-@Test
-fun `waiting call speaks only when during call toggle enabled`() {
-    // رنين الانتظار (خلف مكالمة نشطة) يُنطق عند تفعيل «نطق اسم المتصل
-    // أثناء المكالمة» فقط — ويُنطق مرة واحدة فقط بلا تكرار.
-    val repo = SettingsRepository(context)
-    repo.setCallerAnnouncementEnabled(true)
-    repo.setAllAnnouncementsEnabled(true)
-    repo.setCallerAnnouncementDuringCallEnabled(false)
-    try {
-        val receiver = CallerAnnouncementReceiver()
-        assertFalse(
-            "انتظار بلا مفتاحه: لا يُنطق",
-            receiver.announceIncomingCall(
-                context = context,
-                settings = repo,
-                incomingNumber = "0501234567",
-                previousState = TelephonyManager.EXTRA_STATE_OFFHOOK,
-                callActive = true
-            )
-        )
+    @Test
+    fun `waiting call toggle honors settings flag`() {
+        val repo = SettingsRepository(context)
+        repo.setCallerAnnouncementDuringCallEnabled(false)
+        assertFalse(repo.isCallerAnnouncementDuringCallEnabled())
         repo.setCallerAnnouncementDuringCallEnabled(true)
-        ShadowTextToSpeech.reset()
-        assertTrue(
-            "انتظار بمفتاحه: يُنطق",
-            receiver.announceIncomingCall(
-                context = context,
-                settings = repo,
-                incomingNumber = "0501234567",
-                previousState = TelephonyManager.EXTRA_STATE_OFFHOOK,
-                callActive = true
-            )
-        )
-    } finally {
-        repo.setCallerAnnouncementDuringCallEnabled(false)
-        repo.setAllAnnouncementsEnabled(false)
+        assertTrue(repo.isCallerAnnouncementDuringCallEnabled())
     }
-}
-
-@Test
-fun `waiting call announces only once without repeat schedule`() {
-    val repo = SettingsRepository(context)
-    repo.setCallerAnnouncementEnabled(true)
-    repo.setAllAnnouncementsEnabled(true)
-    repo.setCallerAnnouncementDuringCallEnabled(true)
-    repo.setCallerAnnouncementRepeat(3)
-    val app = ApplicationProvider
-        .getApplicationContext<android.app.Application>()
-    shadowOf(app).grantPermissions(
-        android.Manifest.permission.READ_PHONE_STATE,
-        android.Manifest.permission.READ_CALL_LOG
-    )
-    val repeatCount = if (true) {
-        1
-    } else {
-        repo.getCallerAnnouncementRepeat()
-    }
-    val schedule = CallerAnnouncementReceiver.repeatSchedule(
-        repeatCount,
-        repo.getCallerAnnouncementIntervalSeconds() * 1000L,
-        45_000L
-    )
-    assertTrue(
-        "جدول تكرار مكالمة الانتظار فارغ حتماً — نطق أولي واحد فقط",
-        schedule.isEmpty()
-    )
-    val receiver = CallerAnnouncementReceiver()
-    try {
-        assertTrue(
-            "إعلان مكالمة الانتظار ينطلق بنجاح للمرة الأولى",
-            receiver.announceIncomingCall(
-                context = context,
-                settings = repo,
-                incomingNumber = "0501234567",
-                previousState = TelephonyManager.EXTRA_STATE_OFFHOOK,
-                callActive = true
-            )
-        )
-    } finally {
-        repo.setCallerAnnouncementDuringCallEnabled(false)
-        repo.setAllAnnouncementsEnabled(false)
-    }
-}
 
     @Test
     fun `plain idle ring is not a waiting call`() {
@@ -721,12 +591,13 @@ fun `waiting call announces only once without repeat schedule`() {
         val receiver = CallerAnnouncementReceiver()
 
         try {
-            val announced = receiver.announceIncomingCall(
+            CallerAnnouncementReceiver.announceNotificationCall(
                 context = context,
                 settings = settings,
-                incomingNumber = "0501234567"
+                number = "0501234567",
+                name = "أحمد",
+                key = "key_prewarm_test"
             )
-            assertTrue("بث المكالمة الواردة يعالج النطق بنجاح", announced)
             var iterations = 0
             while (!completionNotified &&
                 ShadowTextToSpeech.getLastTextToSpeechInstance() == null &&

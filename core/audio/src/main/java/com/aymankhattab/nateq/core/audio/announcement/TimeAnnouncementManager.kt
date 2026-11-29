@@ -746,54 +746,6 @@ class TimeAnnouncementManager(
         }
     }
 
-    /** نطق رقم معين (للأرقام المنفصلة عن الوقت) */
-    fun speakNumber(number: Int) {
-        announceScope.launch {
-            // تُنطق الأرقام بنمط التجميع المُختار
-            // (مفردة/زوجي/ثلاثي..) وبلغة النطق المختارة
-            val isEnglish = effectiveNumberSpeechIsEnglish()
-            val text = formatNumberByMode(number)
-            val languageTag = if (isEnglish) {
-                ENGLISH_LANGUAGE_TAG
-            } else {
-                LanguageCode.AR.tag
-            }
-
-            val speechRate = requestHandler.getSpeechRateForCategory(
-                SettingsRepository.VOICE_CATEGORY_NUMBERS
-            )
-            val pitch = requestHandler.getPitchForCategory(
-                SettingsRepository.VOICE_CATEGORY_NUMBERS
-            )
-            val volume = requestHandler.getVolumeForCategory(
-                SettingsRepository.VOICE_CATEGORY_NUMBERS
-            )
-
-            // إعادة ضبط صوت فئة الأرقام قبل النطق (نفس نمط فئة الوقت بند
-            // [2]): الصوت كان يعلق على آخر فئة نطقت فيُقرأ الرقم بصوتها.
-            val numPref = settings.getPreferredVoiceIdForCategory(
-                SettingsRepository.VOICE_CATEGORY_NUMBERS
-            )
-            val speaker = AnnouncementSpeaker.getInstance(context)
-            speaker.resetVoice(numPref)
-            val prepared = SpeechEntryPoints.prepare(
-                text,
-                SpeechEntryPoints.Source.LORD_SYSTEM,
-                context
-            )
-            speaker.speak(
-                prepared, Locale.forLanguageTag(languageTag),
-                speechRate, pitch, volume,
-                engineOverride = settings.getEngineForCategory(
-                    SettingsRepository.VOICE_CATEGORY_NUMBERS
-                ),
-                category = SettingsRepository.VOICE_CATEGORY_NUMBERS,
-                source = SpeechEntryPoints.Source.LORD_SYSTEM,
-                isPrepared = true
-            )
-        }
-    }
-
     /** تنسيق رقم في مجموعات أرقام حسب طريقة النطق المختارة (1..8).
      *  1=مفردة (رقم رقم)، 2=زوجي (رقمين كرقم واحد)، 3..8=ثلاثي..ثماني. */
     fun formatNumberByMode(number: Int): String {

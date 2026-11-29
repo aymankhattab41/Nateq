@@ -564,16 +564,6 @@ if (!dirtyPanel) {
             .show()
     }
 
-    /** يردّ سبnner الفئة لموضع الفئة الحالية دون إطلاق المستمع. */
-    private fun restoreSelectorToCurrent() {
-        bindingInputs = true
-        try {
-            spinnerSelector?.setSelection(currentEntry.ordinal)
-        } finally {
-            bindingInputs = false
-        }
-    }
-
     /** يعرض الفئة المختارة: لوحة الفئة العامّة أو لوحة إعلان المتصل،
      *  ويربط قيم [CategoryPanelEntry] إلى تحكّم العرض. */
     private fun bindEntry(entry: CategoryPanelEntry) {
@@ -887,7 +877,8 @@ if (!dirtyPanel) {
             return
         }
 
-        // لا بديل واضح بالاسم/العائلة: جرّب تطابقاً قانونياً ثم تراجع لصوت صالح.
+        // لا بديل واضح بالاسم/العائلة: جرّب تطابقاً قانونياً
+        // ثم تراجع لصوت صالح.
         val canonicalSaved = VoiceIdContract.canonicalVoiceName(savedName)
         val canonicalMatch = available.firstOrNull {
             VoiceIdContract.sameVoiceName(it.name, canonicalSaved) ||
@@ -896,7 +887,8 @@ if (!dirtyPanel) {
         if (canonicalMatch != null) {
             Log.i(
                 TAG,
-                "Reconciling voice by canonical match: $savedName → ${canonicalMatch.name}"
+                "Reconciling voice by canonical match: " +
+                    "$savedName → ${canonicalMatch.name}"
             )
             settings.setPreferredVoiceIdForCategory(
                 categoryKey, canonicalMatch.name
@@ -918,7 +910,8 @@ if (!dirtyPanel) {
             runCatching {
                 ToastDebouncer.show(
                     fragment.requireContext(),
-                    "الصوت المحفوظ غير متاح ($savedName)، تم التراجع إلى ${fallback.name}"
+                    "الصوت المحفوظ غير متاح ($savedName)، " +
+                        "تم التراجع إلى ${fallback.name}"
                 )
             }
             return

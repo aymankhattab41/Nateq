@@ -655,6 +655,13 @@
 <string name="oem_guidance_samsung">Samsung device: enable the battery exemption, open the app settings, and keep Lord TTS out of "Sleeping apps" so background voice announcements keep working.</string>
 <string name="btn_open_battery_settings">Open battery settings</string>
 <string name="btn_open_autostart_settings">Open autostart management</string>
+<string name="btn_xiaomi_exact_alarm">Schedule exact alarms (Xiaomi)</string>
+<string name="desc_xiaomi_exact_alarm">Open exact alarm permission screen for precise scheduled announcements</string>
+<string name="btn_xiaomi_notification_access">Notification access (Xiaomi)</string>
+<string name="desc_xiaomi_notification_access">Open notification listener permission screen to read app notifications and calls</string>
+<string name="btn_xiaomi_battery_optimization">Battery optimization exemption (Xiaomi)</string>
+<string name="desc_xiaomi_battery_optimization">Open battery optimization exemption screen to keep app active in background</string>
+<string name="oem_screen_fallback_app_details">Unable to open direct screen, redirected to app details</string>
 <string name="oem_screen_open_failed">Could not open the requested screen on this device</string>
 <string name="auto_convert_auto_enabled">Automatic conversion was enabled for the chosen engine — you can turn it off from the engine screen</string>
 <string name="first_run_default_engine">Make Lord TTS the default engine</string>
@@ -745,6 +752,20 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.186
+• Xiaomi Guidance: Connected openScheduleExactAlarm, openNotificationListener, and openBatteryOptimization to accessible action buttons in Xiaomi OEM guidance card with safe fallback to app details on failure and complete unit test coverage.
+• Unified Call Auto-Record: Delegated auto-record decision in LordInCallService directly to CallRecordManager.shouldAutoRecord, eliminating redundant logic while strictly preserving behavior across all modes (manual, all, unsaved, disabled) with unit test verification.
+• Removed dead LongTextSpeedup implementations across core/audio dsp and engine packages along with their unit test suites.
+• Removed unused repeatSchedule and announceIncomingCall in CallerAnnouncementReceiver in favor of production repeat loop and onReceive.
+• Removed unused deleteRecording in CallRecordManager in favor of deleteRecordingWithResult.
+• Removed unused exportModesToJson and importModesFromJson in PronunciationDictionary.
+• Removed unused speakNumber in TimeAnnouncementManager.
+• Removed unused clearEngineCalibration in SystemVoiceProvider.
+• Removed unused resumeService in ScreenServicesCardController.
+• Removed unused restoreSelectorToCurrent in CategoryVoicePanelController.
+• Cleaned up diagnostic utilities in AcapelaVoiceDiagnostics: removed obsolete research methods (findSalmaBvcuFile, buildNestedDirectoryTree, extractLicenseFromInf, originalIniFallbackContent, getOriginalIniDump, getMultiTtsEmailHexCodeTrace, getDiskLicenseFileDisassemblyAnalysis, getMultiTtsLicenseAnalysis) while retaining error 27 catalog for regression tests.
+• Removed verified dead methods found via codebase scan: isNumberConfigured in ErrorDiagnostics and logSummary in CallerAnnouncementReceiver.
+
 1.6.185
 • Evaluated alternative candidate hex license files with authentic registration upon multiple license candidates, adopting first success with bounded attempts and timeout without disrupting warm service.
 • Preserved and passed all detected candidate hex files in resolved package metadata for resilient extended engine initialization.

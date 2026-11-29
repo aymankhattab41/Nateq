@@ -1439,6 +1439,42 @@
 
             <com.google.android.material.button.MaterialButton android:id="@+id/btn_open_autostart_settings" style="@style/Widget.MaterialComponents.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/btn_open_autostart_settings" android:importantForAccessibility="yes" />
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_xiaomi_exact_alarm"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="48dp"
+                android:visibility="gone"
+                android:text="@string/btn_xiaomi_exact_alarm"
+                android:contentDescription="@string/desc_xiaomi_exact_alarm"
+                android:importantForAccessibility="yes" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_xiaomi_notification_access"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="48dp"
+                android:visibility="gone"
+                android:text="@string/btn_xiaomi_notification_access"
+                android:contentDescription="@string/desc_xiaomi_notification_access"
+                android:importantForAccessibility="yes" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_xiaomi_battery_optimization"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="48dp"
+                android:visibility="gone"
+                android:text="@string/btn_xiaomi_battery_optimization"
+                android:contentDescription="@string/desc_xiaomi_battery_optimization"
+                android:importantForAccessibility="yes" />
+
             <com.google.android.material.button.MaterialButton android:id="@+id/btn_banking_compat_check" style="@style/Widget.MaterialComponents.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/btn_banking_compat_check" android:contentDescription="@string/btn_banking_compat_check" android:importantForAccessibility="yes" />
 
             
