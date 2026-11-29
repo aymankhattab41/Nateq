@@ -105,7 +105,7 @@ class UnlabeledElementStore private constructor(private val context: Context) {
             .putString(KEY_LAST_FOCUSED_PKG, packageName)
             .putString(KEY_LAST_FOCUSED_VIEW_ID, viewIdResourceName)
             .putLong(KEY_LAST_FOCUSED_TIME, now)
-            .commit()
+            .apply()
 
         notifyChange()
     }
@@ -168,7 +168,7 @@ class UnlabeledElementStore private constructor(private val context: Context) {
 
     private fun saveLabelsToPrefs() {
         val json = NateqJson.toJson(customLabels)
-        prefs.edit().putString(KEY_CUSTOM_LABELS, json).commit()
+        prefs.edit().putString(KEY_CUSTOM_LABELS, json).apply()
         notifyChange()
     }
 

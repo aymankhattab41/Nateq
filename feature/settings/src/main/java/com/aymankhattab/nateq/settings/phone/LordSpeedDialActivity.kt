@@ -93,7 +93,7 @@ class LordSpeedDialActivity : AppCompatActivity() {
     private fun initTts() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale("ar")
+                tts?.language = Locale.forLanguageTag("ar")
                 isTtsReady = true
             }
         }

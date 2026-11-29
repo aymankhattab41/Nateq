@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
 import android.os.UserManager
+import android.util.Log
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -22,7 +24,17 @@ data class SettingsTransaction(
 data class TransactionResult(
     val success: Boolean,
     val revision: Long,
-    val snapshot: Map<String, Any?>
+    val snapshot: Map<String, Any?>,
+    /** المفاتيح المتغيّرة فقط؛ null تعني حذف المفتاح. */
+    val changes: Map<String, Any?> = emptyMap(),
+    val cleared: Boolean = false
+)
+
+/** سجلّ تغيير جزئي واحد يُحتفظ به في العملية المالكة للمزوّد. */
+internal data class ChangeRecord(
+    val revision: Long,
+    val changes: Map<String, Any?>,
+    val cleared: Boolean
 )
 
 /**
@@ -34,6 +46,7 @@ object SettingsAuthority {
 
     const val METHOD_APPLY_CHANGES = "apply_changes"
     const val METHOD_GET_SNAPSHOT = "get_snapshot"
+    const val METHOD_GET_CHANGES = "get_changes"
 
     const val EXTRA_CLEAR = "extra_clear"
     const val EXTRA_REMOVALS = "extra_removals"
@@ -42,9 +55,16 @@ object SettingsAuthority {
     const val EXTRA_SUCCESS = "extra_success"
     const val EXTRA_REVISION = "extra_revision"
     const val EXTRA_SNAPSHOT = "extra_snapshot"
+    const val EXTRA_CHANGES = "extra_changes"
+    const val EXTRA_SINCE_REVISION = "extra_since_revision"
+    const val EXTRA_CLEAR_CHANGES = "extra_clear_changes"
+
+    private const val TAG = "SettingsAuthority"
+    private const val MAX_CHANGE_RECORDS = 128
 
     private val writeLock = Any()
     private val globalRevision = AtomicLong(1L)
+    private val changeLog = ConcurrentLinkedQueue<ChangeRecord>()
 
     @androidx.annotation.VisibleForTesting
     @Volatile
@@ -60,18 +80,12 @@ object SettingsAuthority {
     ): TransactionResult {
         val appCtx = context.applicationContext ?: context
         val bundle = transactionToBundle(tx)
+        val keyNames = changedKeyNames(tx)
 
+        // محاولة واحدة إضافية عند فشل IPC — الفشل يُسجَّل بمستوى W
+        // مع اسم المفتاح فقط (لا قيم)، فلا تُسقط الكتابة صامتةً.
         var resultBundle: Bundle? = null
-        try {
-            resultBundle = appCtx.contentResolver.call(
-                SettingsChangeProvider.uri(),
-                METHOD_APPLY_CHANGES,
-                null,
-                bundle
-            )
-        } catch (_: Exception) {
-            // محاولة تعافٍ سريعة عند إعادة تشغيل العملية
-            // المالكة لمزود الإعدادات
+        for (attempt in 1..2) {
             try {
                 resultBundle = appCtx.contentResolver.call(
                     SettingsChangeProvider.uri(),
@@ -79,8 +93,26 @@ object SettingsAuthority {
                     null,
                     bundle
                 )
-            } catch (_: Exception) {
+            } catch (t: Exception) {
+                Log.w(
+                    TAG,
+                    "[IpcWriteFailed] attempt=$attempt keys=$keyNames " +
+                        "error=${t.javaClass.simpleName}"
+                )
                 resultBundle = null
+            }
+            if (resultBundle != null &&
+                resultBundle.containsKey(EXTRA_SUCCESS) &&
+                resultBundle.getBoolean(EXTRA_SUCCESS, false)
+            ) {
+                break
+            }
+            if (attempt == 1) {
+                Log.w(
+                    TAG,
+                    "[IpcWriteFailed] attempt=1 keys=$keyNames " +
+                        "— إعادة محاولة واحدة"
+                )
             }
         }
 
@@ -88,11 +120,20 @@ object SettingsAuthority {
             resultBundle.containsKey(EXTRA_SUCCESS)
         ) {
             val success = resultBundle.getBoolean(EXTRA_SUCCESS, false)
-            val (rev, snap) = bundleToSnapshot(resultBundle)
+            val (rev, changes, cleared) = bundleToChanges(resultBundle)
+            if (!success) {
+                Log.w(
+                    TAG,
+                    "[IpcWriteFailed] attempt=2 keys=$keyNames " +
+                        "— فشل نهائي، الكتابة لم تُنفَّذ"
+                )
+            }
             return TransactionResult(
                 success = success,
                 revision = rev,
-                snapshot = snap
+                snapshot = emptyMap(),
+                changes = changes,
+                cleared = cleared
             )
         }
 
@@ -108,6 +149,29 @@ object SettingsAuthority {
 
         // مسار بديل محلي في العملية الموثوقة أو في الاختبارات
         return applyDirectly(appCtx, tx)
+    }
+
+    /**
+     * تسجيل كتابة محلية في العملية المالكة للمزوّد. المزوّد يعمل في
+     * العملية الرئيسية، لذا تُسجَّل هنا المراجعة والتغييرات الجزئية
+     * حتى يقرأها :tts عبر [getChanges] بدل تفكيك ملف XML كاملاً.
+     */
+    fun recordLocalChanges(tx: SettingsTransaction): Long {
+        val changes = LinkedHashMap<String, Any?>()
+        tx.removals.forEach { changes[it] = null }
+        for ((key, value) in tx.puts) {
+            changes[key] = value
+        }
+        if (tx.clearFirst) {
+            changes.clear()
+            changes.putAll(tx.puts.filterValues { it != null })
+        }
+        val rev = globalRevision.incrementAndGet()
+        changeLog.add(ChangeRecord(rev, HashMap(changes), tx.clearFirst))
+        while (changeLog.size > MAX_CHANGE_RECORDS) {
+            changeLog.poll()
+        }
+        return rev
     }
 
     /**
@@ -140,6 +204,53 @@ object SettingsAuthority {
     }
 
     /**
+     * التغييرات الجزئية منذ مراجعة معلومة — تُقرأ في :tts بدل تفكيك
+     * ملف XML كامل ومقارنة خريطتين كاملتين.
+     */
+    fun getChanges(
+        context: Context,
+        sinceRevision: Long
+    ): Triple<Long, Map<String, Any?>, Boolean> {
+        val appCtx = context.applicationContext ?: context
+        val args = Bundle().apply {
+            putLong(EXTRA_SINCE_REVISION, sinceRevision)
+        }
+        val b = runCatching {
+            appCtx.contentResolver.call(
+                SettingsChangeProvider.uri(),
+                METHOD_GET_CHANGES,
+                null,
+                args
+            )
+        }.getOrNull()
+        if (b != null && b.containsKey(EXTRA_SUCCESS)) {
+            return bundleToChanges(b)
+        }
+        return Triple(globalRevision.get(), emptyMap(), false)
+    }
+
+    fun getChangesBundle(sinceRevision: Long): Bundle {
+        val merged = LinkedHashMap<String, Any?>()
+        var latest = sinceRevision
+        var cleared = false
+        for (record in changeLog) {
+            if (record.revision <= sinceRevision) continue
+            if (record.cleared) {
+                merged.clear()
+                cleared = true
+            }
+            merged.putAll(record.changes)
+            latest = maxOf(latest, record.revision)
+        }
+        val b = Bundle()
+        b.putBoolean(EXTRA_SUCCESS, true)
+        b.putLong(EXTRA_REVISION, latest)
+        b.putBoolean(EXTRA_CLEAR_CHANGES, cleared)
+        putValues(b, EXTRA_CHANGES, merged)
+        return b
+    }
+
+    /**
      * معالجة نداء IPC من مزود الإعدادات.
      */
     fun applyFromIpc(
@@ -148,7 +259,7 @@ object SettingsAuthority {
     ): Bundle {
         val tx = bundleToTransaction(extras)
         val result = applyDirectly(context, tx)
-        return resultToBundle(result)
+        return resultChangesToBundle(result)
     }
 
     /**
@@ -171,75 +282,81 @@ object SettingsAuthority {
     fun applyDirectly(
         context: Context,
         tx: SettingsTransaction
-    ): TransactionResult = synchronized(writeLock) {
+    ): TransactionResult {
         val appCtx = context.applicationContext ?: context
-        val prefs = getAuthoritativePrefs(appCtx)
-        val currentAll = HashMap(prefs.all)
-
-        val editor = prefs.edit()
-        if (tx.clearFirst) {
-            editor.clear()
-            currentAll.clear()
-        }
-        for (key in tx.removals) {
-            editor.remove(key)
-            currentAll.remove(key)
-        }
-        for ((key, value) in tx.puts) {
-            when (value) {
-                null -> {
-                    editor.remove(key)
-                    currentAll.remove(key)
-                }
-                is String -> {
-                    editor.putString(key, value)
-                    currentAll[key] = value
-                }
-                is Int -> {
-                    editor.putInt(key, value)
-                    currentAll[key] = value
-                }
-                is Long -> {
-                    editor.putLong(key, value)
-                    currentAll[key] = value
-                }
-                is Float -> {
-                    editor.putFloat(key, value)
-                    currentAll[key] = value
-                }
-                is Boolean -> {
-                    editor.putBoolean(key, value)
-                    currentAll[key] = value
-                }
-                is Set<*> -> {
-                    @Suppress("UNCHECKED_CAST")
-                    val set = (value as Set<String>).toSet()
-                    editor.putStringSet(key, set)
-                    currentAll[key] = set
+        val changes = LinkedHashMap<String, Any?>()
+        val result = synchronized(writeLock) {
+            val prefs = getAuthoritativePrefs(appCtx)
+            val editor = prefs.edit()
+            if (tx.clearFirst) editor.clear()
+            for (key in tx.removals) {
+                editor.remove(key)
+                changes[key] = null
+            }
+            for ((key, value) in tx.puts) {
+                when (value) {
+                    null -> {
+                        editor.remove(key)
+                        changes[key] = null
+                    }
+                    is String -> {
+                        editor.putString(key, value)
+                        changes[key] = value
+                    }
+                    is Int -> {
+                        editor.putInt(key, value)
+                        changes[key] = value
+                    }
+                    is Long -> {
+                        editor.putLong(key, value)
+                        changes[key] = value
+                    }
+                    is Float -> {
+                        editor.putFloat(key, value)
+                        changes[key] = value
+                    }
+                    is Boolean -> {
+                        editor.putBoolean(key, value)
+                        changes[key] = value
+                    }
+                    is Set<*> -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val set = (value as Set<String>).toSet()
+                        editor.putStringSet(key, set)
+                        changes[key] = set
+                    }
                 }
             }
-        }
 
-        val ok = editor.commit()
-        val rev = if (ok) {
-            globalRevision.incrementAndGet()
-        } else {
-            globalRevision.get()
-        }
-
-        if (ok) {
-            runCatching {
-                appCtx.contentResolver.notifyChange(
-                    SettingsChangeProvider.uri(),
-                    null
-                )
+            // apply بدل commit: لا fsync على خيط الاستدعاء. الإشعار يُرسل
+            // بعد القفل حتى لا يجري IPC داخل synchronized.
+            editor.apply()
+            val rev = globalRevision.incrementAndGet()
+            if (tx.clearFirst) {
+                changes.clear()
+                changes.putAll(tx.puts.filterValues { it != null })
             }
+            changeLog.add(
+                ChangeRecord(rev, HashMap(changes), tx.clearFirst)
+            )
+            while (changeLog.size > MAX_CHANGE_RECORDS) {
+                changeLog.poll()
+            }
+            rev
         }
 
-        TransactionResult(
-            success = ok,
-            revision = rev,
-            snapshot = currentAll
+        runCatching {
+            appCtx.contentResolver.notifyChange(
+                SettingsChangeProvider.uri(),
+                null
+            )
+        }
+        return TransactionResult(
+            success = true,
+            revision = result,
+            snapshot = emptyMap(),
+            changes = changes,
+            cleared = tx.clearFirst
         )
     }
 
@@ -272,50 +389,26 @@ object SettingsAuthority {
         val b = Bundle()
         b.putBoolean(EXTRA_CLEAR, tx.clearFirst)
         val allRemovals = LinkedHashSet(tx.removals)
-        val putsBundle = Bundle()
-        val stringSetKeys = ArrayList<String>()
-
+        val puts = LinkedHashMap<String, Any?>()
         for ((key, value) in tx.puts) {
-            when (value) {
-                null -> allRemovals.add(key)
-                is String -> putsBundle.putString(key, value)
-                is Int -> putsBundle.putInt(key, value)
-                is Long -> putsBundle.putLong(key, value)
-                is Float -> putsBundle.putFloat(key, value)
-                is Boolean -> putsBundle.putBoolean(key, value)
-                is Set<*> -> {
-                    stringSetKeys.add(key)
-                    @Suppress("UNCHECKED_CAST")
-                    val list = ArrayList(value as Set<String>)
-                    putsBundle.putStringArrayList(key, list)
-                }
-            }
+            if (value == null) allRemovals.add(key) else puts[key] = value
         }
+        val (putsBundle, types) = typedValues(puts)
         b.putStringArrayList(EXTRA_REMOVALS, ArrayList(allRemovals))
         b.putBundle(EXTRA_PUTS, putsBundle)
-        b.putStringArrayList(EXTRA_STRING_SET_KEYS, stringSetKeys)
+        b.putStringArrayList(
+            EXTRA_STRING_SET_KEYS,
+            ArrayList(types.keySet().filter { types.getString(it) == TYPE_SET })
+        )
+        b.putBundle(EXTRA_PUTS + "_types", types)
         return b
     }
 
     fun bundleToTransaction(b: Bundle): SettingsTransaction {
         val clearFirst = b.getBoolean(EXTRA_CLEAR, false)
         val removals = b.getStringArrayList(EXTRA_REMOVALS) ?: emptyList()
-        val putsBundle = b.getBundle(EXTRA_PUTS)
-        val stringSetKeys = (b.getStringArrayList(
-            EXTRA_STRING_SET_KEYS
-        ) ?: emptyList()).toSet()
-        val puts = LinkedHashMap<String, Any?>()
-
-        if (putsBundle != null) {
-            for (key in putsBundle.keySet()) {
-                if (key in stringSetKeys) {
-                    val list = putsBundle.getStringArrayList(key)
-                    puts[key] = list?.toSet() ?: emptySet<String>()
-                } else {
-                    puts[key] = putsBundle.get(key)
-                }
-            }
-        }
+        val types = b.getBundle(EXTRA_PUTS + "_types")
+        val puts = readTyped(b.getBundle(EXTRA_PUTS), types)
         return SettingsTransaction(clearFirst, removals, puts)
     }
 
@@ -323,47 +416,156 @@ object SettingsAuthority {
         val b = Bundle()
         b.putBoolean(EXTRA_SUCCESS, result.success)
         b.putLong(EXTRA_REVISION, result.revision)
-        val snapBundle = Bundle()
-        val stringSetKeys = ArrayList<String>()
-
-        for ((key, value) in result.snapshot) {
-            when (value) {
-                is String -> snapBundle.putString(key, value)
-                is Int -> snapBundle.putInt(key, value)
-                is Long -> snapBundle.putLong(key, value)
-                is Float -> snapBundle.putFloat(key, value)
-                is Boolean -> snapBundle.putBoolean(key, value)
-                is Set<*> -> {
-                    stringSetKeys.add(key)
-                    @Suppress("UNCHECKED_CAST")
-                    val list = ArrayList(value as Set<String>)
-                    snapBundle.putStringArrayList(key, list)
-                }
-            }
-        }
+        val (snapBundle, types) = typedValues(result.snapshot)
         b.putBundle(EXTRA_SNAPSHOT, snapBundle)
-        b.putStringArrayList(EXTRA_STRING_SET_KEYS, stringSetKeys)
+        b.putStringArrayList(
+            EXTRA_STRING_SET_KEYS,
+            ArrayList(types.keySet().filter { types.getString(it) == TYPE_SET })
+        )
+        b.putBundle(EXTRA_SNAPSHOT + "_types", types)
         return b
     }
 
     fun bundleToSnapshot(b: Bundle): Pair<Long, Map<String, Any?>> {
         val rev = b.getLong(EXTRA_REVISION, 0L)
-        val snapBundle = b.getBundle(EXTRA_SNAPSHOT)
-        val stringSetKeys = (b.getStringArrayList(
-            EXTRA_STRING_SET_KEYS
-        ) ?: emptyList()).toSet()
-        val map = LinkedHashMap<String, Any?>()
+        return Pair(
+            rev,
+            readTyped(b.getBundle(EXTRA_SNAPSHOT), b.getBundle(
+                EXTRA_SNAPSHOT + "_types"
+            ))
+        )
+    }
 
-        if (snapBundle != null) {
-            for (key in snapBundle.keySet()) {
-                if (key in stringSetKeys) {
-                    val list = snapBundle.getStringArrayList(key)
-                    map[key] = list?.toSet() ?: emptySet<String>()
-                } else {
-                    map[key] = snapBundle.get(key)
+    /** أسماء المفاتيح المتغيّرة فقط — تُستخدم في السجلات بلا قيم. */
+    internal fun changedKeyNames(tx: SettingsTransaction): String {
+        val names = LinkedHashSet<String>()
+        names.addAll(tx.removals)
+        names.addAll(tx.puts.keys)
+        return names.joinToString(",")
+    }
+
+    private const val TYPE_STRING = "s"
+    private const val TYPE_INT = "i"
+    private const val TYPE_LONG = "l"
+    private const val TYPE_FLOAT = "f"
+    private const val TYPE_BOOL = "b"
+    private const val TYPE_SET = "set"
+
+    /** أنواع القيم تُخزَّن صراحةً لتُقرأ بلا Bundle.get المُهمَل. */
+    private fun typedValues(
+        values: Map<String, Any?>
+    ): Pair<Bundle, Bundle> {
+        val data = Bundle()
+        val types = Bundle()
+        for ((key, value) in values) {
+            when (value) {
+                is String -> {
+                    types.putString(key, TYPE_STRING)
+                    data.putString(key, value)
+                }
+                is Int -> {
+                    types.putString(key, TYPE_INT)
+                    data.putInt(key, value)
+                }
+                is Long -> {
+                    types.putString(key, TYPE_LONG)
+                    data.putLong(key, value)
+                }
+                is Float -> {
+                    types.putString(key, TYPE_FLOAT)
+                    data.putFloat(key, value)
+                }
+                is Boolean -> {
+                    types.putString(key, TYPE_BOOL)
+                    data.putBoolean(key, value)
+                }
+                is Set<*> -> {
+                    types.putString(key, TYPE_SET)
+                    @Suppress("UNCHECKED_CAST")
+                    data.putStringArrayList(
+                        key,
+                        ArrayList(value as Set<String>)
+                    )
                 }
             }
         }
-        return Pair(rev, map)
+        return Pair(data, types)
+    }
+
+    private fun readTyped(
+        data: Bundle?,
+        types: Bundle?
+    ): Map<String, Any?> {
+        val map = LinkedHashMap<String, Any?>()
+        if (data == null) return map
+        for (key in data.keySet()) {
+            map[key] = when (types?.getString(key)) {
+                TYPE_STRING -> data.getString(key)
+                TYPE_INT -> data.getInt(key)
+                TYPE_LONG -> data.getLong(key)
+                TYPE_FLOAT -> data.getFloat(key)
+                TYPE_BOOL -> data.getBoolean(key)
+                TYPE_SET -> data.getStringArrayList(key)?.toSet()
+                    ?: emptySet<String>()
+                else -> null
+            }
+        }
+        return map
+    }
+
+    /** إرسال القيم الجزئية فقط في حزمة IPC. */
+    internal fun putValues(
+        b: Bundle,
+        key: String,
+        values: Map<String, Any?>
+    ) {
+        val nonNull = LinkedHashMap<String, Any?>()
+        val removedKeys = ArrayList<String>()
+        for ((k, v) in values) {
+            if (v == null) removedKeys.add(k) else nonNull[k] = v
+        }
+        val (data, types) = typedValues(nonNull)
+        b.putBundle(key, data)
+        b.putBundle(key + "_types", types)
+        b.putStringArrayList(key + "_removed", removedKeys)
+    }
+
+    internal fun readValues(
+        b: Bundle?,
+        removedKeys: List<String> = emptyList(),
+        types: Bundle? = null
+    ): Map<String, Any?> {
+        val map = LinkedHashMap<String, Any?>()
+        removedKeys.forEach { map[it] = null }
+        map.putAll(readTyped(b, types))
+        return map
+    }
+
+    fun resultChangesToBundle(result: TransactionResult): Bundle {
+        val b = Bundle()
+        b.putBoolean(EXTRA_SUCCESS, result.success)
+        b.putLong(EXTRA_REVISION, result.revision)
+        b.putBoolean(EXTRA_CLEAR_CHANGES, result.cleared)
+        putValues(b, EXTRA_CHANGES, result.changes)
+        return b
+    }
+
+    fun bundleToChanges(
+        b: Bundle
+    ): Triple<Long, Map<String, Any?>, Boolean> {
+        val rev = b.getLong(EXTRA_REVISION, 0L)
+        val cleared = b.getBoolean(EXTRA_CLEAR_CHANGES, false)
+        val removed = b.getStringArrayList(
+            EXTRA_CHANGES + "_removed"
+        ) ?: emptyList()
+        return Triple(
+            rev,
+            readValues(
+                b.getBundle(EXTRA_CHANGES),
+                removed,
+                b.getBundle(EXTRA_CHANGES + "_types")
+            ),
+            cleared
+        )
     }
 }

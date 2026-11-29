@@ -140,6 +140,45 @@ class ReadLaterDelegateTest {
     }
 
     @Test
+    fun longDuplicateCheck_readsEachCandidateFileOnce() {
+        repo.setReadLaterLongTextPolicy(
+            SettingsRepository.READ_LATER_POLICY_SAVE_FULL
+        )
+        val delegate = SettingsReadLaterDelegate(repo)
+        val prefix = "أ".repeat(
+            SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+        )
+        val saved = (0 until 4).map { index ->
+            prefix + index.toString().padStart(3, '0')
+        }
+        for (text in saved) {
+            assertEquals(
+                SettingsRepository.ReadLaterSaveResult.SAVED,
+                delegate.saveReadLaterText(text)
+            )
+        }
+
+        delegate.resetDuplicateFileReadCount()
+        // نفس الطول والمعاينة تماماً لكن ذيل النص مختلف: ليس مكرراً،
+        // ويجب أن تُقرأ ملفات المرشحين الأربعة مرة واحدة لكلٍّ منها.
+        val novel = prefix + "999"
+        assertEquals(
+            SettingsRepository.ReadLaterSaveResult.SAVED,
+            delegate.saveReadLaterText(novel)
+        )
+        assertEquals(4, delegate.duplicateFileReadCount)
+
+        // أقدم نص مكرر في آخر القائمة: تُقرأ ملفات المرشحين الخمسة،
+        // مرة واحدة لكل عنصر، قبل إعلان التكرار.
+        assertEquals(
+            SettingsRepository.ReadLaterSaveResult.DUPLICATE,
+            delegate.saveReadLaterText(saved[0])
+        )
+        assertEquals(9, delegate.duplicateFileReadCount)
+        assertEquals(5, repo.getReadLaterItems().size)
+    }
+
+    @Test
     fun orderingAndCapping_maintainedAccurately() {
         for (i in 1..60) {
             repo.addReadLaterText("رسالة رقم $i")

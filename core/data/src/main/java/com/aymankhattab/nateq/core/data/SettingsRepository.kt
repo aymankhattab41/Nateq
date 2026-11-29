@@ -198,7 +198,7 @@ class SettingsRepository(context: Context) :
             "en", "fr", "de", "es"
         )
 
-        /** أقصى عدد يُقبل من أسماء المتصلين المخصصة (حماية من استيراد فائض). */
+        /** أقصى عدد يُقبل من أسماء المتصلين المخصصة. */
         private const val MAX_CALLER_ENTRIES = 2000
 
         /** قالب رقم هاتف مقبول في أسماء المتصلين (رمز + اختياري ثم 3..32
@@ -237,7 +237,8 @@ class SettingsRepository(context: Context) :
 
         /** وسم ترحيل سلوتات اللغة 1/2 القديمة إلى الخريطة
          *  الديناميكية (مرة واحدة). */
-        private const val KEY_CONVERT_SLOTS_MIGRATED = "_convert_slots_migrated"
+        private const val KEY_CONVERT_SLOTS_MIGRATED =
+            "_convert_slots_migrated"
 
         /** وسم نقل أصوات الفئات من المفتاح القديم `preferred_voice_<cat>`
          *  إلى مفتاح (المحرك، الفئة) مرة واحدة. */
@@ -303,6 +304,19 @@ class SettingsRepository(context: Context) :
             "phone_launcher_icon_enabled"
         const val KEY_SPEED_DIAL_LAUNCHER_ICON =
             "speed_dial_launcher_icon_enabled"
+
+        /** مفاتيح الاتصال السريع داخل المخزن الموحّد (بلا ملف منفصل). */
+        const val PREFIX_SPEED_DIAL = "speed_dial_"
+        const val KEY_SPEED_DIAL_SLOTS = "speed_dial_assigned_slots"
+        const val PREFIX_SPEED_DIAL_NAME = "speed_dial_name_"
+        const val PREFIX_SPEED_DIAL_PHONE = "speed_dial_phone_"
+        const val PREFIX_SPEED_DIAL_CONTACT_ID =
+            "speed_dial_contact_id_"
+        const val PREFIX_SPEED_DIAL_LOOKUP_KEY =
+            "speed_dial_lookup_key_"
+        const val PREFIX_SPEED_DIAL_ROW_ID = "speed_dial_row_id_"
+        const val KEY_SPEED_DIAL_MIGRATED = "_speed_dial_migrated"
+
         const val KEY_APP_PROFILES = "app_profiles"
         const val KEY_CONTACT_VOICES = "contact_voices"
         const val KEY_READ_LATER = "read_later_queue"
@@ -342,7 +356,8 @@ class SettingsRepository(context: Context) :
             "volume_",
             "engine_voice_",
             "language_for_",
-            "filter_"
+            "filter_",
+            PREFIX_SPEED_DIAL
         )
 
         internal fun isAllowedInBootMirror(key: String): Boolean {
@@ -450,6 +465,14 @@ class SettingsRepository(context: Context) :
             }
         }
 
+        /**
+         * المثيل الفعّال إن وُجد، وإلا يُنشأ. يضمن أن تكتب مكوّنات مثل
+         * الاتصال السريع في نفس اللقطة التي تقرأها النسخة الاحتياطية.
+         */
+        internal fun activeInstanceOrCreate(
+            context: Context
+        ): SettingsRepository = instance ?: create(context)
+
         @androidx.annotation.VisibleForTesting
         fun resetInstanceForTesting() {
             synchronized(SettingsRepository::class.java) {
@@ -526,7 +549,8 @@ class SettingsRepository(context: Context) :
     private val isReloadScheduled =
         java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** مراقب التغييرات بين العمليتين: يستيقظ عند إشعار [SettingsChangeProvider]
+    /** مراقب التغييرات بين العمليتين، يستيقظ عند إشعار
+     *  [SettingsChangeProvider]
      *  لتحديث اللقطة محلياً بتجميع المهام دون تراكم مهام نوم. */
     private val settingsObserver = object : ContentObserver(
         Handler(Looper.getMainLooper())
@@ -598,7 +622,7 @@ class SettingsRepository(context: Context) :
                 }
             }
         }
-        updateBootMirrorIfNeeded()
+        updateBootMirrorIfNeeded(fullBuild = true)
         VisibleLanguages.update(
             isLanguageFilterEnabled(),
             getLanguageFilterSet()
@@ -665,7 +689,8 @@ class SettingsRepository(context: Context) :
             android.os.Build.VERSION_CODES.N &&
             !isUserUnlocked()
         ) {
-            val deviceContext = appContext.createDeviceProtectedStorageContext()
+            val deviceContext =
+                appContext.createDeviceProtectedStorageContext()
             return deviceContext.getSharedPreferences(
                 BOOT_MIRROR_PREFS, Context.MODE_PRIVATE
             )
@@ -673,7 +698,16 @@ class SettingsRepository(context: Context) :
         return appContext.getSharedPreferences(NEW_PREFS, Context.MODE_PRIVATE)
     }
 
-    fun scheduleBootMirrorUpdate() {
+    /** مفاتيح تنتظر تحديث المرآة؛ تُجمَّع ثم تُكتب مرة واحدة بعد تأجيل. */
+    private val pendingBootMirrorKeys =
+        java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+
+    fun scheduleBootMirrorUpdate(keys: Collection<String> = emptyList()) {
+        if (keys.isNotEmpty()) {
+            synchronized(pendingBootMirrorKeys) {
+                pendingBootMirrorKeys.addAll(keys)
+            }
+        }
         val handler = bootMirrorHandler ?: Handler(
             Looper.getMainLooper()
         ).also { bootMirrorHandler = it }
@@ -681,42 +715,67 @@ class SettingsRepository(context: Context) :
         handler.postDelayed(bootMirrorRunnable, 500L)
     }
 
-    internal fun updateBootMirrorIfNeeded() {
+    private fun drainBootMirrorKeys(): Set<String> = synchronized(
+        pendingBootMirrorKeys
+    ) {
+        val drained = pendingBootMirrorKeys.toSet()
+        pendingBootMirrorKeys.clear()
+        drained
+    }
+
+    internal fun updateBootMirrorIfNeeded(fullBuild: Boolean = false) {
         if (android.os.Build.VERSION.SDK_INT <
             android.os.Build.VERSION_CODES.N
         ) return
         if (!isUserUnlocked()) return
         runCatching {
-            val deviceContext = appContext.createDeviceProtectedStorageContext()
+            val deviceContext =
+                appContext.createDeviceProtectedStorageContext()
             val mirror = deviceContext.getSharedPreferences(
                 BOOT_MIRROR_PREFS, Context.MODE_PRIVATE
             )
             val editor = mirror.edit()
-            val currentMirrorKeys = mirror.all.keys.toSet()
-            val allowedInMain = mutableSetOf<String>()
+            val changed = drainBootMirrorKeys()
+            val rebuildAll = fullBuild || changed.isEmpty()
+            // المسار التراكمي يقرأ المفاتيح المتغيّرة من اللقطة الذاكرة فقط؛
+            // المسح الكامل يبقى للتهيئة الأولى ولإعادة فتح القفل فقط.
+            val snapshot: Map<String, Any?> = if (rebuildAll) {
+                HashMap(prefs.all)
+            } else {
+                (prefs as? SnapshotPrefs)?.snapshotValues(changed)
+                    ?: changed.associateWith { prefs.all[it] }
+            }
 
-            for ((key, value) in prefs.all) {
-                if (isAllowedInBootMirror(key)) {
-                    allowedInMain.add(key)
-                    when (value) {
-                        is String -> editor.putString(key, value)
-                        is Float -> editor.putFloat(key, value)
-                        is Int -> editor.putInt(key, value)
-                        is Boolean -> editor.putBoolean(key, value)
-                        is Long -> editor.putLong(key, value)
-                        is Set<*> -> {
-                            @Suppress("UNCHECKED_CAST")
-                            editor.putStringSet(key, value as Set<String>)
-                        }
+            val keysToWrite = if (rebuildAll) {
+                snapshot.keys.filter { isAllowedInBootMirror(it) }.toSet()
+            } else {
+                changed
+            }
+            for (key in keysToWrite) {
+                if (!isAllowedInBootMirror(key)) {
+                    editor.remove(key)
+                    continue
+                }
+                when (val value = snapshot[key]) {
+                    null -> editor.remove(key)
+                    is String -> editor.putString(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Set<*> -> {
+                        @Suppress("UNCHECKED_CAST")
+                        editor.putStringSet(key, value as Set<String>)
                     }
                 }
             }
-
-            // ترحيل: حذف المفاتيح المستبعدة والمفاتيح المحذوفة من المرآة
-            for (oldKey in currentMirrorKeys) {
-                if (!allowedInMain.contains(oldKey)) {
-                    editor.remove(oldKey)
-                }
+            // المفاتيح المستبعدة تُطرد من المرآة في كل مسار، حتى في
+            // التحديث الجزئي، فلا تبقى قيم حساسة من إصدار سابق.
+            mirror.all.keys.forEach { oldKey ->
+                val forbidden = !isAllowedInBootMirror(oldKey)
+                val stale = rebuildAll &&
+                    !snapshot.containsKey(oldKey)
+                if (forbidden || stale) editor.remove(oldKey)
             }
             editor.apply()
         }
@@ -727,7 +786,7 @@ class SettingsRepository(context: Context) :
             NEW_PREFS, Context.MODE_PRIVATE
         )
         prefs.updateDelegate(normal)
-        updateBootMirrorIfNeeded()
+        updateBootMirrorIfNeeded(fullBuild = true)
         notifySettingsChanged()
     }
 
@@ -743,6 +802,30 @@ class SettingsRepository(context: Context) :
     fun reload(force: Boolean = false) {
         if (localWriteSeq.get() != flushedSeq.get()) return
         if (!force && !prefsFileChanged()) return
+
+        // المسار الجزئي: العملية الأخرى تُرسل المفاتيح المتغيّرة فقط،
+        // فلا يُفكّ ملف XML كامل ولا تُقارن خريطتان كاملتان.
+        val sinceRevision = prefs.getRevision()
+        val (newRevision, changes, cleared) = SettingsAuthority.getChanges(
+            appContext, sinceRevision
+        )
+        if (newRevision > sinceRevision &&
+            (changes.isNotEmpty() || cleared)
+        ) {
+            prefs.applyChangesFromIpc(changes, cleared, newRevision)
+            refreshPrefsStamp()
+            runCatching {
+                VisibleLanguages.update(
+                    isLanguageFilterEnabled(),
+                    getLanguageFilterSet()
+                )
+                VisibleEngines.update(
+                    isEngineFilterEnabled(),
+                    getEngineFilterSet()
+                )
+            }
+            return
+        }
 
         val stampAtEntry = prefsFileStamp()
         val diskFresh = runCatching {
@@ -794,7 +877,12 @@ class SettingsRepository(context: Context) :
      *  (ContentObserver) ويسترجع اللقطة فوراً بدل انتظار دورة
      *  reload التالية. */
     private fun notifySettingsChanged() {
-        scheduleBootMirrorUpdate()
+        // أثناء التهيئة الأولى قد تُستدعى هذه الدالة قبل اكتمال بناء prefs؛
+        // غياب اللقطة يعني بناءً كاملاً للمرآة لا قراءةً لحظية للمفاتيح.
+        val mirrorKeys = runCatching {
+            (prefs as? SnapshotPrefs)?.drainMirrorKeys()
+        }.getOrNull()
+        scheduleBootMirrorUpdate(mirrorKeys ?: emptyList())
         runCatching {
             VisibleLanguages.update(
                 isLanguageFilterEnabled(),
@@ -954,7 +1042,9 @@ class SettingsRepository(context: Context) :
                 "battery_announcement_voice", null
             )
             if (!v.isNullOrBlank() &&
-                !targetPrefs.contains("preferred_voice_$VOICE_CATEGORY_BATTERY")
+                !targetPrefs.contains(
+                    "preferred_voice_$VOICE_CATEGORY_BATTERY"
+                )
             ) {
                 edit.putString(
                     "preferred_voice_$VOICE_CATEGORY_BATTERY", v
@@ -1324,7 +1414,9 @@ class SettingsRepository(context: Context) :
      * التصدير يسبق المسح فيبدأ الملف المستوردُ به من جديد. الحذف يُنهي
      * وجوده نهائياً فلا يعود يظهر في أي نسخة.
      */
-    internal fun dropObsoleteCallerTemplateKey(targetPrefs: SharedPreferences) {
+    internal fun dropObsoleteCallerTemplateKey(
+        targetPrefs: SharedPreferences
+    ) {
         if (!targetPrefs.contains(KEY_CALLER_TEMPLATE_OBSOLETE)) return
         targetPrefs.edit().remove(KEY_CALLER_TEMPLATE_OBSOLETE).apply()
     }
@@ -1349,6 +1441,8 @@ class SettingsRepository(context: Context) :
                 changed = true
             }
             runCatching {
+                // ثبات فوري مبرَّر: يجب أن تُمسح بيانات الملف القديم قبل
+                // حذفه، وإلا عادت ظاهرةً عند إعادة إنشائه تلقائياً.
                 oldAppPrefs.edit().clear().commit()
                 appContext.deleteSharedPreferences("nateq_app_profiles")
             }
@@ -1364,13 +1458,14 @@ class SettingsRepository(context: Context) :
                 changed = true
             }
             runCatching {
+                // ثبات فوري مبرَّر: المسح يسبق حذف الملف القديم كما أعلاه.
                 oldContactPrefs.edit().clear().commit()
                 appContext.deleteSharedPreferences("nateq_contact_voices")
             }
         }
 
         if (changed) {
-            edit.commit()
+            edit.apply()
             notifySettingsChanged()
         }
     }
@@ -1397,7 +1492,8 @@ class SettingsRepository(context: Context) :
     override fun getAnnouncementSpeechLanguage(): String? =
         prefs.getString("announcement_speech_language", null)
     override fun setAnnouncementSpeechLanguage(language: String?) =
-        prefs.edit().putString("announcement_speech_language", language).apply()
+        prefs.edit()
+            .putString("announcement_speech_language", language).apply()
 
     /** لغة النطق الاحتياطية للنص اللاتيني القصير غير المتحسَّم (بند اللغة
      *  الثانية): تُمرَّر إلى [com.aymankhattab.nateq.core.audio.engine
@@ -1430,7 +1526,7 @@ class SettingsRepository(context: Context) :
 
     override fun setLanguageFilterEnabled(enabled: Boolean) {
         val p = runCatching { prefs }.getOrNull() ?: rawPrefs
-        p?.edit()?.putBoolean(KEY_FILTER_LANGUAGES_ENABLED, enabled)?.commit()
+        p?.edit()?.putBoolean(KEY_FILTER_LANGUAGES_ENABLED, enabled)?.apply()
         VisibleLanguages.update(enabled, getLanguageFilterSet())
         notifySettingsChanged()
     }
@@ -1444,7 +1540,7 @@ class SettingsRepository(context: Context) :
         val safe = languages.map { VisibleLanguages.normalize(it) }
             .filter { it.isNotBlank() }.toSet()
         val p = runCatching { prefs }.getOrNull() ?: rawPrefs
-        p?.edit()?.putStringSet(KEY_FILTER_LANGUAGES_SET, safe)?.commit()
+        p?.edit()?.putStringSet(KEY_FILTER_LANGUAGES_SET, safe)?.apply()
         VisibleLanguages.update(isLanguageFilterEnabled(), safe)
         notifySettingsChanged()
     }
@@ -1456,7 +1552,7 @@ class SettingsRepository(context: Context) :
 
     override fun setEngineFilterEnabled(enabled: Boolean) {
         val p = runCatching { prefs }.getOrNull() ?: rawPrefs
-        p?.edit()?.putBoolean(KEY_FILTER_ENGINES_ENABLED, enabled)?.commit()
+        p?.edit()?.putBoolean(KEY_FILTER_ENGINES_ENABLED, enabled)?.apply()
         VisibleEngines.update(enabled, getEngineFilterSet())
         notifySettingsChanged()
     }
@@ -1470,7 +1566,7 @@ class SettingsRepository(context: Context) :
         val safe = engines.map { it.trim() }
             .filter { it.isNotBlank() }.toSet()
         val p = runCatching { prefs }.getOrNull() ?: rawPrefs
-        p?.edit()?.putStringSet(KEY_FILTER_ENGINES_SET, safe)?.commit()
+        p?.edit()?.putStringSet(KEY_FILTER_ENGINES_SET, safe)?.apply()
         VisibleEngines.update(isEngineFilterEnabled(), safe)
         notifySettingsChanged()
     }
@@ -1652,7 +1748,9 @@ class SettingsRepository(context: Context) :
 
     /** نبرة مخزّنة صراحةً للغة (وسم كامل أو كود اللغة) — null إن لم تُعيّن. */
     override fun getPitchOrNull(languageTag: String): Float? =
-        languagePrefKey("pitch_", languageTag)?.let { prefs.getFloat(it, 1.0f) }
+        languagePrefKey("pitch_", languageTag)?.let {
+            prefs.getFloat(it, 1.0f)
+        }
 
     /** مستوى صوت مخزّن صراحةً للغة (وسم كامل أو كود اللغة) —
      *  null إن لم يُعيّن. */
@@ -1727,7 +1825,8 @@ class SettingsRepository(context: Context) :
 
     override fun setDictionaryStandaloneMaxLength(len: Int) {
         val safe = len.coerceIn(0, 3)
-        prefs.edit().putInt(KEY_DICTIONARY_STANDALONE_MAX_LENGTH, safe).commit()
+        prefs.edit()
+            .putInt(KEY_DICTIONARY_STANDALONE_MAX_LENGTH, safe).apply()
     }
 
     override fun isDictionaryCaseInsensitive(): Boolean =
@@ -1735,7 +1834,7 @@ class SettingsRepository(context: Context) :
 
     fun setDictionaryCaseInsensitive(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DICTIONARY_CASE_INSENSITIVE, enabled)
-            .commit()
+            .apply()
     }
 
     override fun getTimeSuffixMMode(): String =
@@ -1749,14 +1848,14 @@ class SettingsRepository(context: Context) :
                 TIME_SUFFIX_M_EVENING
             )
         ) mode else TIME_SUFFIX_M_CONTEXT
-        prefs.edit().putString(KEY_TIME_SUFFIX_M_MODE, safe).commit()
+        prefs.edit().putString(KEY_TIME_SUFFIX_M_MODE, safe).apply()
     }
 
     fun isPhoneRecordAutoSpeakerEnabled(): Boolean =
         prefs.getBoolean(KEY_PHONE_RECORD_AUTO_SPEAKER, false)
 
     fun setPhoneRecordAutoSpeakerEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_PHONE_RECORD_AUTO_SPEAKER, enabled).commit()
+        prefs.edit().putBoolean(KEY_PHONE_RECORD_AUTO_SPEAKER, enabled).apply()
     }
 
     override fun getEmojiPronunciationLanguage(): String {
@@ -2021,7 +2120,8 @@ class SettingsRepository(context: Context) :
                 .apply()
         } else {
             // عند فشل التخزين المشفّر (Keystore معطوب) لا نكتب أسماء المتصلين
-            // (PII) في تفضيلات نصية عادية أبداً — تُحفظ في الذاكرة لهذه الجلسة.
+            // (PII) في تفضيلات نصية عادية أبداً — تُحفظ في الذاكرة
+            // لهذه الجلسة.
             memoryCallerNames.clear()
             cleaned.forEach { (k, v) -> memoryCallerNames[k] = v }
         }
@@ -2580,7 +2680,8 @@ class SettingsRepository(context: Context) :
             "time_announcement_quiet_start",
             23
         ).coerceIn(0, 23)
-        val end = prefs.getInt("time_announcement_quiet_end", 7).coerceIn(0, 23)
+        val end = prefs.getInt("time_announcement_quiet_end", 7)
+            .coerceIn(0, 23)
         val edit = prefs.edit()
         for (day in 1..7) {
             edit.putInt(quietDayKey(day, true), start)
@@ -3244,7 +3345,8 @@ class SettingsRepository(context: Context) :
     override fun getSmsReadingRate(): Float =
         prefs.getFloat("sms_reading_rate", 1.0f)
     override fun setSmsReadingRate(rate: Float) =
-        prefs.edit().putFloat("sms_reading_rate", rate.coerceIn(0f, 2f)).apply()
+        prefs.edit()
+            .putFloat("sms_reading_rate", rate.coerceIn(0f, 2f)).apply()
 
     /** مستوى صوت قراءة الرسائل */
     override fun getSmsReadingVolume(): Float =
@@ -3351,13 +3453,13 @@ class SettingsRepository(context: Context) :
                 writtenKeys.add(primaryKey)
             }
 
-            val ok = editor.commit()
+            editor.apply()
             flushedSeq.set(seq)
 
             val readBack = getEnginePreferenceForLanguage(languageTag)
             Log.i(
                 TAG,
-                "[SettingsRepo] setLangPref tag=$languageTag, ok=$ok, " +
+                "[SettingsRepo] setLangPref tag=$languageTag, " +
                     "keys=$writtenKeys, readBack=$readBack"
             )
         }
@@ -3572,13 +3674,13 @@ class SettingsRepository(context: Context) :
             editor.putString(KEY_CONVERT_PREFS_JSON, json)
             writtenKeys.add(KEY_CONVERT_PREFS_JSON)
 
-            val ok = editor.commit()
+            editor.apply()
             flushedSeq.set(seq)
 
             Log.i(
                 TAG,
                 "[SettingsRepo] setEngineForAllLanguages engine=$engine, " +
-                    "ok=$ok, keysCount=${writtenKeys.size}"
+                    "keysCount=${writtenKeys.size}"
             )
         }
     }
@@ -3721,7 +3823,8 @@ class SettingsRepository(context: Context) :
         prefs.getBoolean("notification_reading_enabled", false)
 
     override fun setNotificationReadingEnabled(enabled: Boolean) =
-        prefs.edit().putBoolean("notification_reading_enabled", enabled).apply()
+        prefs.edit()
+            .putBoolean("notification_reading_enabled", enabled).apply()
 
     /** وضع قراءة الإشعارات: "full"=مفعّل، "off"=معطّل، "source"=مصدر فقط. */
     override fun getNotificationReadingMode(): String =
@@ -4156,14 +4259,14 @@ class SettingsRepository(context: Context) :
         prefs.edit()
             .putInt(KEY_PENDING_BOOSTED_STREAM, stream)
             .putInt(KEY_PENDING_BOOSTED_VOLUME, originalVolume)
-            .commit()
+            .apply()
     }
 
     override fun clearPendingBoost() {
         prefs.edit()
             .remove(KEY_PENDING_BOOSTED_STREAM)
             .remove(KEY_PENDING_BOOSTED_VOLUME)
-            .commit()
+            .apply()
     }
 
     override fun getPendingBoostStream(): Int =

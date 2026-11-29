@@ -5,18 +5,18 @@ import android.content.SharedPreferences
 
 /**
  * مدير الذاكرة للاتصال السريع (1 - 10000 موقع).
- * يحفظ لكل موقع اسماً ورقم هاتف وهوية جهة
- * الاتصال (CONTACT_ID وLOOKUP_KEY و_ID).
+ * يُخزَّن في مخزن الإعدادات الموحّد [SettingsRepository] حتى يمرّ
+ * عبر قناة المزامنة والنسخ الاحتياطي نفسها، بلا ملف تفضيلات منفصل.
  */
 object SpeedDialManager {
 
-    private const val PREFS_NAME = "lord_speed_dial_prefs"
-    private const val KEY_ASSIGNED_SLOTS = "assigned_slots"
-    private const val PREFIX_NAME = "slot_name_"
-    private const val PREFIX_PHONE = "slot_phone_"
-    private const val PREFIX_CONTACT_ID = "slot_contact_id_"
-    private const val PREFIX_LOOKUP_KEY = "slot_lookup_key_"
-    private const val PREFIX_PHONE_ROW_ID = "slot_phone_row_id_"
+    private const val LEGACY_PREFS = "lord_speed_dial_prefs"
+    private const val LEGACY_KEY_ASSIGNED = "assigned_slots"
+    private const val LEGACY_PREFIX_NAME = "slot_name_"
+    private const val LEGACY_PREFIX_PHONE = "slot_phone_"
+    private const val LEGACY_PREFIX_CONTACT_ID = "slot_contact_id_"
+    private const val LEGACY_PREFIX_LOOKUP_KEY = "slot_lookup_key_"
+    private const val LEGACY_PREFIX_ROW_ID = "slot_phone_row_id_"
 
     const val MIN_SLOT = 1
     const val MAX_SLOT = 10000
@@ -45,27 +45,96 @@ object SpeedDialManager {
         object NotFound : MigrationResult()
     }
 
-    private fun getPrefs(context: Context): SharedPreferences {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context): SharedPreferences {
+        val target = SettingsRepository.activeInstanceOrCreate(context).prefs
+        migrateLegacyOnce(context, target)
+        return target
+    }
+
+    /** ترحيل لمرة واحدة من ملف الاتصال السريع القديم إلى المخزن الموحّد. */
+    private fun migrateLegacyOnce(
+        context: Context,
+        target: SharedPreferences
+    ) {
+        if (target.contains(SettingsRepository.KEY_SPEED_DIAL_MIGRATED)) {
+            return
+        }
+        val old = context.getSharedPreferences(
+            LEGACY_PREFS, Context.MODE_PRIVATE
+        )
+        val oldValues = HashMap(old.all)
+        val editor = target.edit()
+        for ((key, value) in oldValues) {
+            val mapped = when {
+                key == LEGACY_KEY_ASSIGNED ->
+                    SettingsRepository.KEY_SPEED_DIAL_SLOTS
+                key.startsWith(LEGACY_PREFIX_NAME) ->
+                    SettingsRepository.PREFIX_SPEED_DIAL_NAME +
+                        key.removePrefix(LEGACY_PREFIX_NAME)
+                key.startsWith(LEGACY_PREFIX_ROW_ID) ->
+                    SettingsRepository.PREFIX_SPEED_DIAL_ROW_ID +
+                        key.removePrefix(LEGACY_PREFIX_ROW_ID)
+                key.startsWith(LEGACY_PREFIX_PHONE) ->
+                    SettingsRepository.PREFIX_SPEED_DIAL_PHONE +
+                        key.removePrefix(LEGACY_PREFIX_PHONE)
+                key.startsWith(LEGACY_PREFIX_CONTACT_ID) ->
+                    SettingsRepository.PREFIX_SPEED_DIAL_CONTACT_ID +
+                        key.removePrefix(LEGACY_PREFIX_CONTACT_ID)
+                key.startsWith(LEGACY_PREFIX_LOOKUP_KEY) ->
+                    SettingsRepository.PREFIX_SPEED_DIAL_LOOKUP_KEY +
+                        key.removePrefix(LEGACY_PREFIX_LOOKUP_KEY)
+                else -> continue
+            }
+            putValue(editor, mapped, value)
+        }
+        editor.putBoolean(
+            SettingsRepository.KEY_SPEED_DIAL_MIGRATED, true
+        ).apply()
+        if (oldValues.isNotEmpty()) old.edit().clear().apply()
+    }
+
+    private fun putValue(
+        editor: SharedPreferences.Editor,
+        key: String,
+        value: Any?
+    ) {
+        when (value) {
+            is String -> editor.putString(key, value)
+            is Int -> editor.putInt(key, value)
+            is Long -> editor.putLong(key, value)
+            is Float -> editor.putFloat(key, value)
+            is Boolean -> editor.putBoolean(key, value)
+            is Set<*> -> {
+                @Suppress("UNCHECKED_CAST")
+                editor.putStringSet(key, value as Set<String>)
+            }
+        }
     }
 
     fun isValidSlot(slot: Int): Boolean = slot in MIN_SLOT..MAX_SLOT
 
     fun getSlot(context: Context, slot: Int): SpeedDialEntry? {
         if (!isValidSlot(slot)) return null
-        val prefs = getPrefs(context)
-        val name = prefs.getString("$PREFIX_NAME$slot", null) ?: return null
-        val phone = prefs.getString("$PREFIX_PHONE$slot", null) ?: return null
+        val p = prefs(context)
+        val nameKey = SettingsRepository.PREFIX_SPEED_DIAL_NAME + slot
+        val phoneKey = SettingsRepository.PREFIX_SPEED_DIAL_PHONE + slot
+        val name = p.getString(nameKey, null) ?: return null
+        val phone = p.getString(phoneKey, null) ?: return null
 
-        val contactId = if (prefs.contains("$PREFIX_CONTACT_ID$slot")) {
-            val id = prefs.getLong("$PREFIX_CONTACT_ID$slot", 0L)
+        val idKey = SettingsRepository.PREFIX_SPEED_DIAL_CONTACT_ID + slot
+        val contactId = if (p.contains(idKey)) {
+            val id = p.getLong(idKey, 0L)
             if (id > 0L) id else null
         } else null
 
-        val lookupKey = prefs.getString("$PREFIX_LOOKUP_KEY$slot", null)
+        val lookupKey = p.getString(
+            SettingsRepository.PREFIX_SPEED_DIAL_LOOKUP_KEY + slot,
+            null
+        )
 
-        val phoneRowId = if (prefs.contains("$PREFIX_PHONE_ROW_ID$slot")) {
-            val rid = prefs.getLong("$PREFIX_PHONE_ROW_ID$slot", 0L)
+        val rowKey = SettingsRepository.PREFIX_SPEED_DIAL_ROW_ID + slot
+        val phoneRowId = if (p.contains(rowKey)) {
+            val rid = p.getLong(rowKey, 0L)
             if (rid > 0L) rid else null
         } else null
 
@@ -89,60 +158,82 @@ object SpeedDialManager {
         phoneRowId: Long? = null
     ): Boolean {
         if (!isValidSlot(slot)) return false
-        val prefs = getPrefs(context)
-        val currentSet = prefs.getStringSet(KEY_ASSIGNED_SLOTS, emptySet())
-            ?.toMutableSet() ?: mutableSetOf()
+        val p = prefs(context)
+        val currentSet = p.getStringSet(
+            SettingsRepository.KEY_SPEED_DIAL_SLOTS, emptySet()
+        )?.toMutableSet() ?: mutableSetOf()
         currentSet.add(slot.toString())
 
-        val editor = prefs.edit()
-            .putString("$PREFIX_NAME$slot", name.trim())
-            .putString("$PREFIX_PHONE$slot", phoneNumber.trim())
-            .putStringSet(KEY_ASSIGNED_SLOTS, currentSet)
+        val editor = p.edit()
+            .putString(
+                SettingsRepository.PREFIX_SPEED_DIAL_NAME + slot,
+                name.trim()
+            )
+            .putString(
+                SettingsRepository.PREFIX_SPEED_DIAL_PHONE + slot,
+                phoneNumber.trim()
+            )
+            .putStringSet(
+                SettingsRepository.KEY_SPEED_DIAL_SLOTS, currentSet
+            )
 
+        val idKey = SettingsRepository.PREFIX_SPEED_DIAL_CONTACT_ID + slot
         if (contactId != null && contactId > 0L) {
-            editor.putLong("$PREFIX_CONTACT_ID$slot", contactId)
+            editor.putLong(idKey, contactId)
         } else {
-            editor.remove("$PREFIX_CONTACT_ID$slot")
+            editor.remove(idKey)
         }
 
+        val lookup = SettingsRepository.PREFIX_SPEED_DIAL_LOOKUP_KEY + slot
         if (!lookupKey.isNullOrBlank()) {
-            editor.putString("$PREFIX_LOOKUP_KEY$slot", lookupKey.trim())
+            editor.putString(lookup, lookupKey.trim())
         } else {
-            editor.remove("$PREFIX_LOOKUP_KEY$slot")
+            editor.remove(lookup)
         }
 
+        val rowKey = SettingsRepository.PREFIX_SPEED_DIAL_ROW_ID + slot
         if (phoneRowId != null && phoneRowId > 0L) {
-            editor.putLong("$PREFIX_PHONE_ROW_ID$slot", phoneRowId)
+            editor.putLong(rowKey, phoneRowId)
         } else {
-            editor.remove("$PREFIX_PHONE_ROW_ID$slot")
+            editor.remove(rowKey)
         }
 
-        editor.commit()
+        editor.apply()
         return true
     }
 
     fun deleteSlot(context: Context, slot: Int): Boolean {
         if (!isValidSlot(slot)) return false
-        val prefs = getPrefs(context)
-        val currentSet = prefs.getStringSet(KEY_ASSIGNED_SLOTS, emptySet())
-            ?.toMutableSet() ?: mutableSetOf()
+        val p = prefs(context)
+        val currentSet = p.getStringSet(
+            SettingsRepository.KEY_SPEED_DIAL_SLOTS, emptySet()
+        )?.toMutableSet() ?: mutableSetOf()
         currentSet.remove(slot.toString())
 
-        prefs.edit()
-            .remove("$PREFIX_NAME$slot")
-            .remove("$PREFIX_PHONE$slot")
-            .remove("$PREFIX_CONTACT_ID$slot")
-            .remove("$PREFIX_LOOKUP_KEY$slot")
-            .remove("$PREFIX_PHONE_ROW_ID$slot")
-            .putStringSet(KEY_ASSIGNED_SLOTS, currentSet)
-            .commit()
+        p.edit()
+            .remove(SettingsRepository.PREFIX_SPEED_DIAL_NAME + slot)
+            .remove(SettingsRepository.PREFIX_SPEED_DIAL_PHONE + slot)
+            .remove(
+                SettingsRepository.PREFIX_SPEED_DIAL_CONTACT_ID + slot
+            )
+            .remove(
+                SettingsRepository.PREFIX_SPEED_DIAL_LOOKUP_KEY + slot
+            )
+            .remove(
+                SettingsRepository.PREFIX_SPEED_DIAL_ROW_ID + slot
+            )
+            .putStringSet(
+                SettingsRepository.KEY_SPEED_DIAL_SLOTS, currentSet
+            )
+            .apply()
         return true
     }
 
     fun getAllAssignedSlots(context: Context): List<SpeedDialEntry> {
-        val prefs = getPrefs(context)
-        val currentSet = prefs.getStringSet(KEY_ASSIGNED_SLOTS, emptySet())
-            ?: emptySet()
+        val p = prefs(context)
+        val currentSet = p.getStringSet(
+            SettingsRepository.KEY_SPEED_DIAL_SLOTS, emptySet()
+        ) ?: emptySet()
         val list = mutableListOf<SpeedDialEntry>()
         for (slotStr in currentSet) {
             val slot = slotStr.toIntOrNull() ?: continue
@@ -182,7 +273,21 @@ object SpeedDialManager {
         }
     }
 
+    /** لا يمسح بقية الإعدادات — فقط مفاتيح الاتصال السريع. */
     fun clearAll(context: Context) {
-        getPrefs(context).edit().clear().commit()
+        val p = prefs(context)
+        val editor = p.edit()
+        for (key in p.all.keys) {
+            if (key.startsWith(SettingsRepository.PREFIX_SPEED_DIAL) ||
+                key == SettingsRepository.KEY_SPEED_DIAL_SLOTS
+            ) {
+                editor.remove(key)
+            }
+        }
+        editor.apply()
+        val old = context.getSharedPreferences(
+            LEGACY_PREFS, Context.MODE_PRIVATE
+        )
+        if (old.all.isNotEmpty()) old.edit().clear().apply()
     }
 }

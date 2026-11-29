@@ -18,6 +18,87 @@ internal class SettingsReadLaterDelegate(
     private val repo: SettingsRepository
 ) {
 
+    private val writeGate = Any()
+    private val writeVersion = AtomicLong(0L)
+
+    // أحدث حالة جاهزة قبل أن يحدّث applyُ الـ prefs؛ تُقرأ تحت قفل repo.
+    private var pendingJson: String? = null
+
+    private data class PendingWrite(
+        val version: Long,
+        val json: String?
+    )
+
+    private data class ItemRead(
+        val items: List<SettingsRepository.ReadLaterItem>,
+        val pending: PendingWrite?
+    )
+
+    private data class FullTextRead(
+        val diskText: String?,
+        val items: List<SettingsRepository.ReadLaterItem>,
+        val pending: PendingWrite?
+    )
+
+    private data class SaveOutcome(
+        val result: SettingsRepository.ReadLaterSaveResult,
+        val pending: PendingWrite?,
+        val evicted: List<SettingsRepository.ReadLaterItem> =
+            emptyList()
+    )
+
+    private data class DuplicateKey(
+        val length: Int,
+        val preview: String
+    )
+
+    /**
+     * عدد قراءات ملفات النصوص الكاملة أثناء فحص التكرار —
+     * يُستخدم لضمان قراءة كل عنصر مرشح مرة واحدة لا أكثر.
+     */
+    internal var duplicateFileReadCount = 0
+        private set
+
+    internal fun resetDuplicateFileReadCount() {
+        duplicateFileReadCount = 0
+    }
+
+    private fun rawReadLaterLocked(): String? =
+        pendingJson ?: repo.prefs.getString(
+            SettingsRepository.KEY_READ_LATER, null
+        )
+
+    private fun stageWriteLocked(json: String?): PendingWrite {
+        val version = writeVersion.incrementAndGet()
+        pendingJson = json
+        return PendingWrite(version, json)
+    }
+
+    /**
+     * الكتابة الفعلية تتم هنا خارج synchronized(repo):
+     * apply يحدّث لقطة الذاكرة فوراً ويؤجّل fsync، فلا نحجز قفل
+     * القرّاء أثناء إعداد المحرّر. رقم الإصدار يمنع كتابةً قديمة
+     * من إحياء عنصرٍ حُذف أو إسقاط عنصرٍ أُضيف أثناء انتظار الدور.
+     */
+    private fun persistReadLater(pending: PendingWrite) {
+        synchronized(writeGate) {
+            if (pending.version != writeVersion.get()) return
+            val editor = repo.prefs.edit()
+            val json = pending.json
+            if (json == null) {
+                editor.remove(SettingsRepository.KEY_READ_LATER)
+            } else {
+                editor.putString(SettingsRepository.KEY_READ_LATER, json)
+            }
+            editor.apply()
+        }
+        synchronized(repo) {
+            if (pending.version == writeVersion.get()) {
+                pendingJson = null
+            }
+        }
+    }
+
     private fun parseExistingMaxId(raw: String?): Long {
         if (raw.isNullOrBlank()) return 0L
         return runCatching {
@@ -33,10 +114,7 @@ internal class SettingsReadLaterDelegate(
     }
 
     private val idCounter: AtomicLong by lazy {
-        val raw = repo.prefs.getString(
-            SettingsRepository.KEY_READ_LATER, null
-        )
-        val maxExisting = parseExistingMaxId(raw)
+        val maxExisting = parseExistingMaxId(rawReadLaterLocked())
         val initial = maxOf(
             System.currentTimeMillis() * 1000L,
             maxExisting + 1L
@@ -75,19 +153,17 @@ internal class SettingsReadLaterDelegate(
     }
 
     /**
-     * استرجاع عناصر اقرأ لاحقاً. افتراضياً لا يقرأ ملفات النصوص
-     * الكاملة من القرص تجنباً لتعطيل خيط الواجهة.
+     * قراءة الفهرس وترحيل المعرفات القديمة تحت قفل repo، دون لمس القرص
+     * للالتزام؛ المتصل هو من يُخرج الكتابة الناتجة من القفل.
      */
-    fun getReadLaterItems(
-        loadFullText: Boolean = false
-    ): List<SettingsRepository.ReadLaterItem> = synchronized(repo) {
-        val raw = repo.prefs.getString(
-            SettingsRepository.KEY_READ_LATER, null
-        ) ?: return emptyList()
-
-        runCatching {
+    private fun readItemsLocked(loadFullText: Boolean): ItemRead {
+        val raw = rawReadLaterLocked()
+            ?: return ItemRead(emptyList(), null)
+        return runCatching {
             val arr = JSONArray(raw)
-            val out = ArrayList<SettingsRepository.ReadLaterItem>(arr.length())
+            val out = ArrayList<SettingsRepository.ReadLaterItem>(
+                arr.length()
+            )
             val seenIds = mutableSetOf<Long>()
 
             var migrated = false
@@ -140,146 +216,215 @@ internal class SettingsReadLaterDelegate(
                     )
                 )
             }
-            if (migrated) {
-                saveReadLaterItems(out)
+            val pending = if (migrated) {
+                stageWriteLocked(serializeReadLaterItems(out))
+            } else {
+                null
             }
-            out
-        }.getOrDefault(emptyList())
+            ItemRead(out, pending)
+        }.getOrDefault(ItemRead(emptyList(), null))
+    }
+
+    /**
+     * استرجاع عناصر اقرأ لاحقاً. افتراضياً لا يقرأ ملفات النصوص
+     * الكاملة من القرص تجنباً لتعطيل خيط الواجهة.
+     */
+    fun getReadLaterItems(
+        loadFullText: Boolean = false
+    ): List<SettingsRepository.ReadLaterItem> {
+        val read = synchronized(repo) {
+            readItemsLocked(loadFullText)
+        }
+        read.pending?.let { persistReadLater(it) }
+        return read.items
     }
 
     /**
      * استرجاع النص الكامل لعنصر محدد، من القرص إن وجد أو من المعاينة.
      */
-    fun getReadLaterFullText(id: Long): String? = synchronized(repo) {
-        val file = File(storageDir, "text_$id.txt")
+    fun getReadLaterFullText(id: Long): String? {
+        val read = synchronized(repo) {
+            val file = File(storageDir, "text_$id.txt")
+            val diskText = if (file.exists()) {
+                runCatching {
+                    file.readText(StandardCharsets.UTF_8)
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (!diskText.isNullOrEmpty()) {
+                return@synchronized FullTextRead(diskText, emptyList(), null)
+            }
+            val parsed = readItemsLocked(loadFullText = false)
+            FullTextRead(null, parsed.items, parsed.pending)
+        }
+        if (!read.diskText.isNullOrEmpty()) return read.diskText
+        read.pending?.let { persistReadLater(it) }
+        return read.items.firstOrNull { it.id == id }?.text
+    }
+
+    /**
+     * قراءة النص الكامل لمرشح التكرار مرة واحدة؛ إن غاب الملف تُستعمل
+     * المعاينة المخزّنة تماماً كما يفعل getReadLaterFullText.
+     */
+    private fun fullTextForDuplicateCheck(
+        item: SettingsRepository.ReadLaterItem
+    ): String? {
+        val file = File(storageDir, "text_${item.id}.txt")
         if (file.exists()) {
+            duplicateFileReadCount++
             val text = runCatching {
                 file.readText(StandardCharsets.UTF_8)
             }.getOrNull()
             if (!text.isNullOrEmpty()) return text
         }
-        val items = getReadLaterItems(loadFullText = false)
-        return items.firstOrNull { it.id == id }?.text
+        return item.text
     }
 
     fun saveReadLaterText(
         text: String
-    ): SettingsRepository.ReadLaterSaveResult = synchronized(repo) {
-        val canonical = canonicalize(text)
-        if (canonical.isEmpty()) {
-            return SettingsRepository.ReadLaterSaveResult.EMPTY
-        }
-
-        val current = getReadLaterItems(loadFullText = false).toMutableList()
-        val canonTarget = canonical
-        val targetLen = canonical.length
-        val targetPreview = if (
-            targetLen > SettingsRepository.MAX_READ_LATER_TEXT_CHARS
-        ) {
-            canonical.take(SettingsRepository.MAX_READ_LATER_TEXT_CHARS)
-        } else {
-            canonical
-        }
-
-        // فحص التكرار الخفيف: مقارنة الطول والمعاينة أولاً بلا I/O
-        val isDuplicate = current.any { item ->
-            if (item.fullTextLength != targetLen) return@any false
-            if (item.text != targetPreview) return@any false
-            if (targetLen <= SettingsRepository.MAX_READ_LATER_TEXT_CHARS) {
-                true
-            } else {
-                val full = getReadLaterFullText(item.id)
-                full != null && canonicalize(full) == canonTarget
+    ): SettingsRepository.ReadLaterSaveResult {
+        val outcome = synchronized(repo) {
+            val canonical = canonicalize(text)
+            if (canonical.isEmpty()) {
+                return@synchronized SaveOutcome(
+                    SettingsRepository.ReadLaterSaveResult.EMPTY,
+                    null
+                )
             }
-        }
 
-        if (isDuplicate) {
-            return SettingsRepository.ReadLaterSaveResult.DUPLICATE
-        }
-
-        val now = System.currentTimeMillis()
-        val uniqueId = generateUniqueId()
-        val isLongText =
-            canonical.length > SettingsRepository.MAX_READ_LATER_TEXT_CHARS
-        val policy = repo.getReadLaterLongTextPolicy()
-
-        val itemText: String
-        val resultStatus: SettingsRepository.ReadLaterSaveResult
-        val hasFull: Boolean
-        val isTruncated: Boolean
-        val fullLen: Int
-
-        if (isLongText) {
-            if (policy == SettingsRepository.READ_LATER_POLICY_TRUNCATE) {
-                itemText = canonical.take(
-                    SettingsRepository.MAX_READ_LATER_TEXT_CHARS
-                )
-                resultStatus =
-                    SettingsRepository.ReadLaterSaveResult.SAVED_TRUNCATED
-                hasFull = false
-                isTruncated = true
-                fullLen = SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+            val read = readItemsLocked(loadFullText = false)
+            val current = read.items.toMutableList()
+            val canonTarget = canonical
+            val targetLen = canonical.length
+            val targetPreview = if (
+                targetLen > SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+            ) {
+                canonical.take(SettingsRepository.MAX_READ_LATER_TEXT_CHARS)
             } else {
-                // حفظ ذري للنص الكامل أولاً قبل تحديث الفهرس
-                val fileSaved = saveExternalTextAtomic(uniqueId, canonical)
-                if (!fileSaved) {
-                    return SettingsRepository.ReadLaterSaveResult.FAILED
+                canonical
+            }
+
+            // فهرس (الطول، المعاينة) يُبنى مرة واحدة، ثم فحص O(1) لكل عنصر.
+            val byKey = HashMap<
+                DuplicateKey,
+                MutableList<SettingsRepository.ReadLaterItem>
+            >()
+            for (item in current) {
+                val key = DuplicateKey(item.fullTextLength, item.text)
+                byKey.getOrPut(key) { ArrayList() }.add(item)
+            }
+            val targetKey = DuplicateKey(targetLen, targetPreview)
+            val candidates = byKey[targetKey].orEmpty()
+            val fullCache = HashMap<Long, String?>()
+            val isDuplicate = if (
+                targetLen <= SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+            ) {
+                candidates.isNotEmpty()
+            } else {
+                candidates.any { item ->
+                    val full = if (fullCache.containsKey(item.id)) {
+                        fullCache[item.id]
+                    } else {
+                        val value = fullTextForDuplicateCheck(item)
+                        fullCache[item.id] = value
+                        value
+                    }
+                    full != null && canonicalize(full) == canonTarget
                 }
-                itemText = canonical.take(
-                    SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+            }
+
+            if (isDuplicate) {
+                return@synchronized SaveOutcome(
+                    SettingsRepository.ReadLaterSaveResult.DUPLICATE,
+                    read.pending
                 )
+            }
+
+            val now = System.currentTimeMillis()
+            val uniqueId = generateUniqueId()
+            val isLongText =
+                canonical.length > SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+            val policy = repo.getReadLaterLongTextPolicy()
+
+            val itemText: String
+            val resultStatus: SettingsRepository.ReadLaterSaveResult
+            val hasFull: Boolean
+            val isTruncated: Boolean
+            val fullLen: Int
+
+            if (isLongText) {
+                if (policy == SettingsRepository.READ_LATER_POLICY_TRUNCATE) {
+                    itemText = canonical.take(
+                        SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+                    )
+                    resultStatus =
+                        SettingsRepository.ReadLaterSaveResult.SAVED_TRUNCATED
+                    hasFull = false
+                    isTruncated = true
+                    fullLen = SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+                } else {
+                    // حفظ ذري للنص الكامل أولاً قبل تحديث الفهرس
+                    val fileSaved = saveExternalTextAtomic(uniqueId, canonical)
+                    if (!fileSaved) {
+                        return@synchronized SaveOutcome(
+                            SettingsRepository.ReadLaterSaveResult.FAILED,
+                            read.pending
+                        )
+                    }
+                    itemText = canonical.take(
+                        SettingsRepository.MAX_READ_LATER_TEXT_CHARS
+                    )
+                    resultStatus =
+                        SettingsRepository.ReadLaterSaveResult.SAVED
+                    hasFull = true
+                    isTruncated = false
+                    fullLen = canonical.length
+                }
+            } else {
+                itemText = canonical
                 resultStatus = SettingsRepository.ReadLaterSaveResult.SAVED
-                hasFull = true
+                hasFull = false
                 isTruncated = false
                 fullLen = canonical.length
             }
-        } else {
-            itemText = canonical
-            resultStatus = SettingsRepository.ReadLaterSaveResult.SAVED
-            hasFull = false
-            isTruncated = false
-            fullLen = canonical.length
-        }
 
-        current.add(
-            0,
-            SettingsRepository.ReadLaterItem(
-                id = uniqueId,
-                text = itemText,
-                timestampMs = now,
-                isTruncated = isTruncated,
-                hasFullText = hasFull,
-                fullTextLength = fullLen
+            current.add(
+                0,
+                SettingsRepository.ReadLaterItem(
+                    id = uniqueId,
+                    text = itemText,
+                    timestampMs = now,
+                    isTruncated = isTruncated,
+                    hasFullText = hasFull,
+                    fullTextLength = fullLen
+                )
             )
-        )
 
-        val evictedItems = if (
-            current.size > SettingsRepository.MAX_READ_LATER_ITEMS
-        ) {
-            current.drop(SettingsRepository.MAX_READ_LATER_ITEMS)
-        } else {
-            emptyList()
+            val evictedItems = if (
+                current.size > SettingsRepository.MAX_READ_LATER_ITEMS
+            ) {
+                current.drop(SettingsRepository.MAX_READ_LATER_ITEMS)
+            } else {
+                emptyList()
+            }
+
+            val capped = current.take(SettingsRepository.MAX_READ_LATER_ITEMS)
+            SaveOutcome(
+                resultStatus,
+                stageWriteLocked(serializeReadLaterItems(capped)),
+                evictedItems
+            )
         }
-
-        val capped = current.take(SettingsRepository.MAX_READ_LATER_ITEMS)
-        val saved = saveReadLaterItems(capped)
-
-        return if (saved) {
-            if (evictedItems.isNotEmpty()) {
-                ioExecutor.execute {
-                    for (rem in evictedItems) {
-                        deleteExternalText(rem.id)
-                    }
+        outcome.pending?.let { persistReadLater(it) }
+        if (outcome.evicted.isNotEmpty()) {
+            ioExecutor.execute {
+                for (rem in outcome.evicted) {
+                    deleteExternalText(rem.id)
                 }
             }
-            resultStatus
-        } else {
-            // التراجع عند فشل حفظ الفهرس
-            if (hasFull) {
-                deleteExternalText(uniqueId)
-            }
-            SettingsRepository.ReadLaterSaveResult.FAILED
         }
+        return outcome.result
     }
 
     fun addReadLaterText(text: String): Boolean {
@@ -289,34 +434,30 @@ internal class SettingsReadLaterDelegate(
             res == SettingsRepository.ReadLaterSaveResult.DUPLICATE
     }
 
-    fun removeReadLaterItem(id: Long): Boolean = synchronized(repo) {
-        val current = getReadLaterItems(loadFullText = false)
-        val filtered = current.filterNot { it.id == id }
-        val saved = saveReadLaterItems(filtered)
-        if (saved) {
-            ioExecutor.execute {
-                deleteExternalText(id)
-            }
-            true
-        } else {
-            false
+    fun removeReadLaterItem(id: Long): Boolean {
+        val pending = synchronized(repo) {
+            val current = readItemsLocked(loadFullText = false).items
+            val filtered = current.filterNot { it.id == id }
+            stageWriteLocked(serializeReadLaterItems(filtered))
         }
+        persistReadLater(pending)
+        ioExecutor.execute {
+            deleteExternalText(id)
+        }
+        return true
     }
 
-    fun clearReadLater(): Boolean = synchronized(repo) {
-        val ok = repo.prefs.edit()
-            .remove(SettingsRepository.KEY_READ_LATER)
-            .commit()
-        if (ok) {
-            ioExecutor.execute {
-                runCatching {
-                    storageDir.listFiles()?.forEach { it.delete() }
-                }
-            }
-            true
-        } else {
-            false
+    fun clearReadLater(): Boolean {
+        val pending = synchronized(repo) {
+            stageWriteLocked(null)
         }
+        persistReadLater(pending)
+        ioExecutor.execute {
+            runCatching {
+                storageDir.listFiles()?.forEach { it.delete() }
+            }
+        }
+        return true
     }
 
     /**
@@ -385,9 +526,9 @@ internal class SettingsReadLaterDelegate(
         }
     }
 
-    private fun saveReadLaterItems(
+    private fun serializeReadLaterItems(
         items: List<SettingsRepository.ReadLaterItem>
-    ): Boolean {
+    ): String {
         val arr = JSONArray()
         for (item in items) {
             val obj = JSONObject()
@@ -406,8 +547,6 @@ internal class SettingsReadLaterDelegate(
             obj.put("len", item.fullTextLength)
             arr.put(obj)
         }
-        return repo.prefs.edit().putString(
-            SettingsRepository.KEY_READ_LATER, arr.toString()
-        ).commit()
+        return arr.toString()
     }
 }

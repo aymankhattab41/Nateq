@@ -18,6 +18,7 @@ import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.os.BundleCompat
 import com.aymankhattab.nateq.core.audio.R
 import com.aymankhattab.nateq.core.audio.accessibility.A11yVoiceResolver
 import com.aymankhattab.nateq.core.audio.accessibility.FeatureFlags
@@ -38,6 +39,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+/**
+ * حقل `sender` في MessagingStyle بديلٌ
+ * لإشعارات ما قبل API 28؛ لا يُقرأ إلا
+ * عند غياب `person`، فيُحفظ مسار التوافق
+ * مع الأجهزة والاختبارات القديمة
+ * من دون تغيير في السلوك.
+ */
+@Suppress("DEPRECATION")
+private fun legacyMessageSender(
+    msg: NotificationCompat.MessagingStyle.Message
+): String? = msg.sender?.toString()
 
 /**
  * خدمة الاستماع للإشعارات — تقرأ إشعارات التطبيقات المهمة
@@ -141,8 +154,10 @@ class NateqNotificationListener : NotificationListenerService() {
                 ?.takeIf { it.isNotEmpty() }?.let { list.add(it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 runCatching {
-                    val person = extras.getParcelable<android.app.Person>(
-                        Notification.EXTRA_CALL_PERSON
+                    val person = BundleCompat.getParcelable(
+                        extras,
+                        Notification.EXTRA_CALL_PERSON,
+                        android.app.Person::class.java
                     )
                     person?.name?.toString()?.trim()
                         ?.takeIf { it.isNotEmpty() }?.let { list.add(it) }
@@ -154,8 +169,10 @@ class NateqNotificationListener : NotificationListenerService() {
                     }
                 }
                 runCatching {
-                    extras.getParcelableArrayList<android.app.Person>(
-                        Notification.EXTRA_PEOPLE_LIST
+                    BundleCompat.getParcelableArrayList(
+                        extras,
+                        Notification.EXTRA_PEOPLE_LIST,
+                        android.app.Person::class.java
                     )?.forEach { person ->
                         person.name?.toString()?.trim()
                             ?.takeIf { it.isNotEmpty() }?.let { list.add(it) }
@@ -398,7 +415,7 @@ class NateqNotificationListener : NotificationListenerService() {
                 val text = msg.text?.toString()?.trim().orEmpty()
                 if (text.isEmpty()) continue
                 val sender = msg.person?.name?.toString()
-                    ?: msg.sender?.toString().orEmpty()
+                    ?: legacyMessageSender(msg).orEmpty()
                 val ts = msg.timestamp
                 val id = "$sender\u0000$ts\u0000$idx\u0000$text"
                 if (seen.add(id)) {
@@ -889,7 +906,7 @@ class NateqNotificationListener : NotificationListenerService() {
             if (lastMsg != null) {
                 val person = lastMsg.person
                 val name = person?.name?.toString()
-                    ?: lastMsg.sender?.toString()
+                    ?: legacyMessageSender(lastMsg)
                 val uri = person?.uri
                 val phone = if (uri != null && uri.startsWith("tel:")) {
                     uri.removePrefix("tel:")
@@ -908,8 +925,10 @@ class NateqNotificationListener : NotificationListenerService() {
 
         var phone: String? = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val person = extras.getParcelable<android.app.Person>(
-                Notification.EXTRA_MESSAGING_PERSON
+            val person = BundleCompat.getParcelable(
+                extras,
+                Notification.EXTRA_MESSAGING_PERSON,
+                android.app.Person::class.java
             )
             val uri = person?.uri
             if (uri != null && uri.startsWith("tel:")) {

@@ -752,7 +752,14 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
-1.6.189 — قياس استقرار سرعة النطق وكشف سبب تغيّرها
+1.6.192 — تسريع مسار كتابة الإعدادات وإزالة الكتابة المتزامنة على الخيط الرئيسي
+• Replaced commit with apply across write paths, keeping immediate durability only where it prevents a stale-file deletion race; the in-memory snapshot now updates with changed keys alone instead of rereading every key after each write.
+• The boot mirror is written once after a debounce using changed keys, while the full build remains for first initialization and unlock only.
+• :tts receives partial changes through a revision log instead of parsing XML and comparing two full maps, with one IPC retry and a warning naming the key instead of a silent drop.
+• Moved speed dial into the unified settings store with a one-time migration, so backup, sync and the boot mirror include it without a separate preferences file.
+• Made Read Later duplicate detection linear with a hash set, moved fsync out of the lock, and removed deprecation warnings in notifications and calls.
+• Added a test measuring the time and disk operations of one settings write and guarding against synchronous writes on the UI thread.
+1.6.189 — Measured speech-rate stability and its cause
 • One level-I trace line per utterance: category, category rate, resolved voice rate, boost, post-boost rate, final rate, engine, voice id and text length — with no spoken text.
 • A single clamp in SpeechRatePolicy passed unchanged to every provider, with notices emitted only when the clamped or overridden value changes, plus a log of the value actually sent to the engine and its unit.
 • Measured samplesPerSecond and drift from PCM with the longest gap and chunk count, detection of intra-utterance rate shifts above 10%% with position and both chunk sizes, and a "Speech-rate stability" report section with mean, median, p95, largest drift and request id, clamp and override counts, and "not measured" when no samples exist.

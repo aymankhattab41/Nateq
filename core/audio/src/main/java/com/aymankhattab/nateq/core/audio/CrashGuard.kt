@@ -68,6 +68,8 @@ object CrashGuard {
         } else {
             list
         }
+        // ثبات فوري مبرَّر: قد يموت القارئ مباشرة بعد تعثّر متكرر،
+        // فلا يجوز تأجيل حفظ طوابع التحطم إلى fsync مؤجَّل.
         prefs.edit()
             .putString(KEY_CRASH_TIMESTAMPS, trimmed.joinToString(","))
             .commit()
@@ -126,6 +128,8 @@ object CrashGuard {
                 editor.putBoolean(KEY_ANNOUNCED_EMERGENCY, true)
             }
         }
+        // ثبات فوري مبرَّر: علامة «أُعلن الطوارئ» يجب ألا تُفقد
+        // بين تعثّرين متتاليين فتتكرر الإعلانات.
         editor.commit()
         return shouldAnnounce
     }
@@ -159,6 +163,8 @@ object CrashGuard {
     fun exitEmergencyMode(context: Context) {
         val prefs = getStorageContext(context)
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        // ثبات فوري مبرَّر: الخروج من الوضع الآمن يجب ألا يُفقد
+        // فتُعاد الإعلانات التحذيرية بعد إقلاع متعثّر.
         prefs.edit()
             .putBoolean(KEY_PERMANENT_EMERGENCY, false)
             .putLong(KEY_SAFE_MODE_UNTIL, 0L)

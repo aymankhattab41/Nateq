@@ -314,7 +314,8 @@ internal class SettingsBackupRestoreDelegate(
             for ((key, flag) in migrationFlags) {
                 editor.putBoolean(key, flag)
             }
-            editor.commit()
+            editor.apply()
+            true
         } catch (t: Throwable) {
             Log.e(SettingsRepository.TAG, "import settings failed", t)
             false

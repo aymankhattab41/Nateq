@@ -193,4 +193,45 @@ class SpeedDialManagerTest {
         )
         assertTrue(result is SpeedDialManager.MigrationResult.NotNeeded)
     }
+
+    @Test
+    fun legacyPrefs_areMigratedIntoUnifiedSettingsOnce() {
+        val repo = SettingsRepository.create(context)
+        repo.prefs.edit()
+            .remove(SettingsRepository.KEY_SPEED_DIAL_MIGRATED).apply()
+        val legacy = context.getSharedPreferences(
+            "lord_speed_dial_prefs", Context.MODE_PRIVATE
+        )
+        legacy.edit()
+            .putString("slot_name_7", "قديم")
+            .putString("slot_phone_7", "111")
+            .putStringSet("assigned_slots", setOf("7"))
+            .commit()
+
+        val entry = SpeedDialManager.getSlot(context, 7)
+
+        assertEquals("قديم", entry?.name)
+        assertEquals(
+            "قديم",
+            repo.prefs.getString(
+                SettingsRepository.PREFIX_SPEED_DIAL_NAME + "7", null
+            )
+        )
+        assertTrue(legacy.all.isEmpty())
+    }
+
+    @Test
+    fun clearAll_doesNotEraseUnrelatedSettings() {
+        val repo = SettingsRepository.create(context)
+        repo.setKeyboardMode(SettingsRepository.KEYBOARD_MODE_LOW_VISION)
+        SpeedDialManager.saveSlot(context, 4, "س", "123")
+
+        SpeedDialManager.clearAll(context)
+
+        assertNull(SpeedDialManager.getSlot(context, 4))
+        assertEquals(
+            SettingsRepository.KEYBOARD_MODE_LOW_VISION,
+            repo.getKeyboardMode()
+        )
+    }
 }

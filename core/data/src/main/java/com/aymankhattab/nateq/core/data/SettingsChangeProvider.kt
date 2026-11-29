@@ -57,6 +57,14 @@ class SettingsChangeProvider : ContentProvider() {
             SettingsAuthority.METHOD_GET_SNAPSHOT -> {
                 SettingsAuthority.getSnapshotBundle(appCtx)
             }
+            SettingsAuthority.METHOD_GET_CHANGES -> {
+                SettingsAuthority.getChangesBundle(
+                    extras?.getLong(
+                        SettingsAuthority.EXTRA_SINCE_REVISION,
+                        0L
+                    ) ?: 0L
+                )
+            }
             else -> super.call(method, arg, extras)
         }
     }

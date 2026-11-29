@@ -77,7 +77,9 @@ object EmergencyVoice {
 
     /**
      * حفظ صوت الطوارئ في التخزين المحمي بالجهاز متزامناً بـ commit()
-     * مع نسخة في nateq_boot_mirror (الأمر 1-2).
+     * مع نسخة في nateq_boot_mirror (الأمر 1-2). الثبات الفوري هنا مبرَّر:
+     * صوت الطوارئ يُقرأ بعد إقلاع مباشر أو انهيار للقارئ، فلا يجوز
+     * أن يبقى في ذاكرة التطبيق فقط لحين تفريغ apply المؤجَّل.
      */
     fun save(context: Context, config: EmergencyVoiceConfig) {
         val storageCtx = getStorageContext(context)

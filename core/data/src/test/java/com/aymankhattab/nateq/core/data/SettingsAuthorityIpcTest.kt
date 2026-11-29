@@ -1,6 +1,12 @@
 package com.aymankhattab.nateq.core.data
 
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+import android.os.Bundle
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -12,6 +18,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
@@ -136,5 +144,98 @@ class SettingsAuthorityIpcTest {
         // يجب أن ترفض اللقطة القديمة وتبقى قيمة المراجعة 5
         assertEquals("rev5_val", prefs.getString("key", null))
         assertEquals(5L, prefs.getRevision())
+    }
+
+    @Test
+    fun partialChanges_coverOnlyKeysChangedAfterRevision() {
+        val since = SettingsAuthority.getSnapshot(context).first
+        repo.prefs.edit().putString("partial_key", "قيمة").apply()
+
+        val (revision, changes, cleared) =
+            SettingsAuthority.bundleToChanges(
+                SettingsAuthority.getChangesBundle(since)
+            )
+
+        assertTrue(revision > since)
+        assertEquals("قيمة", changes["partial_key"])
+        assertFalse(cleared)
+        assertFalse(changes.containsKey("app_language"))
+
+        repo.prefs.edit().remove("partial_key").apply()
+        val (nextRevision, removals, _) =
+            SettingsAuthority.bundleToChanges(
+                SettingsAuthority.getChangesBundle(revision)
+            )
+        assertTrue(nextRevision > revision)
+        assertTrue(removals.containsKey("partial_key"))
+        assertNull(removals["partial_key"])
+    }
+
+    @Test
+    fun ipcFailure_retriesOnceAndLogsKeyName() {
+        var calls = 0
+        val failingProvider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+
+            override fun call(
+                method: String,
+                arg: String?,
+                extras: Bundle?
+            ): Bundle? {
+                calls++
+                throw IllegalStateException("ipc down")
+            }
+
+            override fun query(
+                uri: Uri,
+                projection: Array<String>?,
+                selection: String?,
+                selectionArgs: Array<String>?,
+                sortOrder: String?
+            ): Cursor? = null
+
+            override fun getType(uri: Uri): String? = null
+
+            override fun insert(
+                uri: Uri,
+                values: ContentValues?
+            ): Uri? = null
+
+            override fun delete(
+                uri: Uri,
+                selection: String?,
+                selectionArgs: Array<String>?
+            ): Int = 0
+
+            override fun update(
+                uri: Uri,
+                values: ContentValues?,
+                selection: String?,
+                selectionArgs: Array<String>?
+            ): Int = 0
+        }
+        ShadowContentResolver.registerProviderInternal(
+            SettingsChangeProvider.AUTHORITY, failingProvider
+        )
+        SettingsAuthority.forceIpcForTesting = true
+        ShadowLog.clear()
+        try {
+            val result = SettingsAuthority.commitTransaction(
+                context,
+                SettingsTransaction(puts = mapOf("retry_key" to "v"))
+            )
+
+            assertEquals(2, calls)
+            assertTrue(result.success)
+            assertTrue(
+                ShadowLog.getLogs().any { item ->
+                    item.type == Log.WARN &&
+                        item.msg.contains("retry_key")
+                }
+            )
+        } finally {
+            SettingsAuthority.forceIpcForTesting = false
+            ShadowContentResolver.reset()
+        }
     }
 }

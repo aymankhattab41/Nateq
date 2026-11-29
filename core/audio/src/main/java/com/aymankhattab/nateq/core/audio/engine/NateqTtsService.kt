@@ -93,6 +93,16 @@ import javax.inject.Inject
 
 
 /**
+ * حقل `text` هو صيغة الطلب القديمة؛
+ * لا يُقرأ إلا حين يخلو `charSequenceText`،
+ * فيبقى مسار التوافق مع العملاء القدامى
+ * من دون تغيير في السلوك.
+ */
+@Suppress("DEPRECATION")
+private fun legacyRequestText(request: SynthesisRequest): String? =
+    request.text
+
+/**
  * ==========================================================
  *  المكوّن الأهم في كل المشروع.
  * ==========================================================
@@ -882,7 +892,7 @@ class NateqTtsService : TextToSpeechService() {
     ) {
         if (request == null || callback == null) return
         val incomingText = request.charSequenceText?.toString()
-            ?: request.text
+            ?: legacyRequestText(request)
         if (incomingText.isNullOrBlank()) {
             runCatching {
                 callback.start(
@@ -1569,7 +1579,8 @@ class NateqTtsService : TextToSpeechService() {
         // بند ١١: عند اتباع سرعة القارئ المضاعف = 1.0 صراحةً، حتى لو
         // كانت سرعة LORD المحفوظة ≠ 1.0 — كان الفرع القديم يعيد ضربها
         // فتتضاعف سرعة القارئ بصمت. خارج التفعيل يُستخدم التفضيل المحفوظ.
-        val nateqMultiplier: Float = if (settings.isFollowReaderRateEnabled()) {
+        val followReader = settings.isFollowReaderRateEnabled()
+        val nateqMultiplier: Float = if (followReader) {
             1.0f
         } else {
             convertRate ?: lordRate
@@ -2073,7 +2084,9 @@ class NateqTtsService : TextToSpeechService() {
                             val bytesToWrite = minOf(
                                 maxBytes, validLength - offset
                             )
-                            callback.audioAvailable(chunk, offset, bytesToWrite)
+                            callback.audioAvailable(
+                                chunk, offset, bytesToWrite
+                            )
                             offset += bytesToWrite
                         }
                     }, null, finalLocale, null, singleCategory
@@ -2135,9 +2148,11 @@ class NateqTtsService : TextToSpeechService() {
             }
         }
 
+        val providerAttemptedAcapela =
+            attemptedProvider?.providerId?.contains("acapela", true) == true
         val attemptedAcapela =
             (effEngine ?: finalEngine ?: "").contains("acapela", true) ||
-                attemptedProvider?.providerId?.contains("acapela", true) == true
+                providerAttemptedAcapela
         if (started) {
             if (!fallbackRecorded) {
                 if (attemptedAcapela) {
@@ -2319,7 +2334,8 @@ class NateqTtsService : TextToSpeechService() {
         val convertRate = convert?.convertRate?.takeIf { it != 1.0f }
         // بند ١١: نفس قاعدة المسار الأحادي — مضاعف LORD = 1.0 عند اتباع
         // سرعة القارئ بلا استثناء (كان segRate يُضرب فيُخالف الأحادي).
-        val nateqMultiplier: Float = if (settings.isFollowReaderRateEnabled()) {
+        val followReader = settings.isFollowReaderRateEnabled()
+        val nateqMultiplier: Float = if (followReader) {
             1.0f
         } else {
             convertRate ?: segRate
@@ -2337,7 +2353,8 @@ class NateqTtsService : TextToSpeechService() {
         } else {
             computedRate
         }
-        val basePitch = convert?.convertPitch?.takeIf { it != 1.0f } ?: segPitch
+        val convertedPitch = convert?.convertPitch?.takeIf { it != 1.0f }
+        val basePitch = convertedPitch ?: segPitch
         val appPitch = if (segment.role == SpeechRole.TEXT) {
             appVoice?.pitch
         } else {
@@ -3304,9 +3321,9 @@ class NateqTtsService : TextToSpeechService() {
         VoiceReadinessCoordinator.onTrimMemory(level)
     }
 
-    /** بند ٨+١٨: محركات التدفئة الأولية = المحركات المختارة لكل لغة
-     *  وفئة + آخر المحركات المستخدمة في الجلسة السابقة، بعد تقاطعها مع
-     *  المثبَّتة. سقف الذاكرة يُطبَّقه [SystemVoiceProvider.prewarmEngines]. */
+    /** بند ٨+١٨: محركات التدفئة = المختارة لكل لغة وفئة، بعد تقاطعها
+     *  مع المثبَّتة. سقف الذاكرة يُطبَّقه
+     *  [SystemVoiceProvider.prewarmEngines]. */
     private fun configuredEnginePackages(): List<String> {
         val installed = EnginePicker.installedEnginePackages(
             applicationContext

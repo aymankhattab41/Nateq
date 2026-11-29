@@ -1,6 +1,7 @@
 package com.aymankhattab.nateq.core.data
 
 import android.content.SharedPreferences
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * غلاف [SharedPreferences] يقرأ كل مفاتيحه من لقطة ذاكرة قابلة للاستبدال،
@@ -60,12 +61,46 @@ internal class SnapshotPrefs(
     private val pendingLocalWrites =
         java.util.concurrent.ConcurrentHashMap<String, PendingLocalWrite>()
 
+    /** ConcurrentHashMap يرفض القيم null، فتُستبعد من اللقطة. */
+    private fun snapshotOf(
+        values: Map<String, Any?>
+    ): MutableMap<String, Any?> {
+        val map: MutableMap<String, Any?> =
+            ConcurrentHashMap<String, Any?>()
+        values.forEach { (key, value) ->
+            if (value != null) map[key] = value
+        }
+        return map
+    }
+
     @Volatile
-    private var snapshot: Map<String, Any?> = delegate.all
+    private var snapshot: MutableMap<String, Any?> =
+        snapshotOf(delegate.all)
+
+    /** مفاتيح طرأت عليها كتابة وتنتظر تحديث مرآة الإقلاع. */
+    private val mirrorKeys = ConcurrentHashMap.newKeySet<String>()
+
+    fun drainMirrorKeys(): Set<String> = synchronized(this) {
+        val drained = mirrorKeys.toSet()
+        mirrorKeys.clear()
+        drained
+    }
+
+    /** قراءة قيم مفاتيح بعينها من اللقطة الذاكرة بلا مسح كل المفاتيح. */
+    fun snapshotValues(keys: Collection<String>): Map<String, Any?> {
+        val current = snapshot
+        return keys.associateWith { current[it] }
+    }
 
     private val preferenceChangeListener =
-        SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            snapshot = delegate.all
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            // كتابتنا المحلية حدّثت اللقطة بالفعل عبر applyLocalChanges؛
+            // إعادة بنائها من delegate.all تعني مسح كل المفاتيح من القرص
+            // بعد كل كتابة، وهو ما أُزيل من المسار السريع.
+            if (key == null || pendingLocalWrites.containsKey(key)) {
+                return@OnSharedPreferenceChangeListener
+            }
+            snapshot = snapshotOf(delegate.all)
         }
 
     init {
@@ -95,7 +130,7 @@ internal class SnapshotPrefs(
             revision = newRevision
         }
         if (pendingLocalWrites.isEmpty()) {
-            snapshot = values
+            snapshot = snapshotOf(values)
             return
         }
         val currentStamp = stampProvider()
@@ -109,7 +144,7 @@ internal class SnapshotPrefs(
                 else -> merged[key] = pending.value
             }
         }
-        snapshot = merged
+        snapshot = snapshotOf(merged)
     }
 
     /**
@@ -128,7 +163,60 @@ internal class SnapshotPrefs(
             )
         }
         pendingLocalWrites.clear()
-        snapshot = newDelegate.all
+        snapshot = snapshotOf(newDelegate.all)
+    }
+
+    /**
+     * تحديث اللقطة بالمفاتيح المتغيّرة وحدها — بلا إعادة قراءة كل المفاتيح
+     * من القرص بعد كل كتابة.
+     */
+    private fun applyLocalChanges(
+        clearFirst: Boolean,
+        removals: List<String>,
+        puts: Map<String, Any?>
+    ) {
+        synchronized(this) {
+            if (clearFirst) {
+                snapshot.keys.toList().forEach { mirrorKeys.add(it) }
+                snapshot.clear()
+            }
+            removals.forEach { key ->
+                snapshot.remove(key)
+                mirrorKeys.add(key)
+            }
+            puts.forEach { (key, value) ->
+                if (value == null) {
+                    snapshot.remove(key)
+                } else {
+                    snapshot[key] = value
+                }
+                mirrorKeys.add(key)
+            }
+        }
+    }
+
+    /** تطبيق التغييرات الجزئية القادمة من العملية الأخرى. */
+    fun applyChangesFromIpc(
+        changes: Map<String, Any?>,
+        cleared: Boolean,
+        newRevision: Long
+    ) {
+        synchronized(this) {
+            if (newRevision < revision) return
+            revision = newRevision
+            if (cleared) {
+                snapshot.keys.toList().forEach { mirrorKeys.add(it) }
+                snapshot.clear()
+            }
+            changes.forEach { (key, value) ->
+                if (value == null) {
+                    snapshot.remove(key)
+                } else {
+                    snapshot[key] = value
+                }
+                mirrorKeys.add(key)
+            }
+        }
     }
 
     override fun getAll(): MutableMap<String, *> = HashMap(snapshot)
@@ -246,27 +334,35 @@ internal class SnapshotPrefs(
             if (ctx != null && isChildProcess) {
                 val result = SettingsAuthority.commitTransaction(ctx, tx)
                 if (result.success) {
-                    synchronized(this@SnapshotPrefs) {
-                        if (result.revision >= revision) {
-                            revision = result.revision
-                            snapshot = result.snapshot
-                            pendingLocalWrites.clear()
-                        }
-                    }
+                    applyChangesFromIpc(
+                        result.changes, result.cleared, result.revision
+                    )
+                    pendingLocalWrites.clear()
                     onChanged()
                     return true
                 }
                 return false
             } else {
-                val ok = delegate.edit().also { applyOps(it) }.commit()
-                if (ok) {
-                    synchronized(this@SnapshotPrefs) {
-                        pendingLocalWrites.clear()
-                        snapshot = delegate.all
-                    }
-                    onChanged()
+                // تُسجَّل الكتابة المعلّقة قبل اللمس حتى يتجاهلها المستمع
+                // فلا يعيد بناء اللقطة من القرص بعد كل تعديل محلي.
+                val stampAtWrite = stampProvider()
+                removals.forEach { key ->
+                    pendingLocalWrites[key] =
+                        PendingLocalWrite(null, stampAtWrite)
                 }
-                return ok
+                puts.forEach { (key, value) ->
+                    pendingLocalWrites[key] =
+                        PendingLocalWrite(value, stampAtWrite)
+                }
+                // apply بدل commit: لا fsync متزامن على خيط الواجهة.
+                delegate.edit().also { applyOps(it) }.apply()
+                revision = SettingsAuthority.recordLocalChanges(tx)
+                applyLocalChanges(
+                    clearFirst, removals.toList(), HashMap(puts)
+                )
+                pendingLocalWrites.clear()
+                onChanged()
+                return true
             }
         }
 
@@ -296,13 +392,10 @@ internal class SnapshotPrefs(
                 writeExecutor.execute {
                     val result = SettingsAuthority.commitTransaction(ctx, tx)
                     if (result.success) {
-                        synchronized(this@SnapshotPrefs) {
-                            if (result.revision >= revision) {
-                                revision = result.revision
-                                snapshot = result.snapshot
-                                pendingLocalWrites.clear()
-                            }
-                        }
+                        applyChangesFromIpc(
+                            result.changes, result.cleared, result.revision
+                        )
+                        pendingLocalWrites.clear()
                         onChanged()
                     }
                 }
@@ -313,7 +406,8 @@ internal class SnapshotPrefs(
                 } else {
                     emptyList()
                 }
-                delegate.edit().also { applyOps(it) }.apply()
+                // التسجيل قبل apply يمنع المستمع من مسح اللقطة وإعادة
+                // قراءة كل المفاتيح فور كل كتابة محلية.
                 keysBeforeClear.forEach { key ->
                     pendingLocalWrites[key] =
                         PendingLocalWrite(null, stampAtWrite)
@@ -326,7 +420,11 @@ internal class SnapshotPrefs(
                     pendingLocalWrites[key] =
                         PendingLocalWrite(value, stampAtWrite)
                 }
-                snapshot = delegate.all
+                delegate.edit().also { applyOps(it) }.apply()
+                revision = SettingsAuthority.recordLocalChanges(tx)
+                applyLocalChanges(
+                    clearFirst, removals.toList(), HashMap(puts)
+                )
                 onChanged()
             }
         }

@@ -121,8 +121,8 @@ class DirectBootMirrorMigrationTest {
             )
             .commit()
 
-        // تشغيل الترحيل
-        repo.updateBootMirrorIfNeeded()
+        // تشغيل الترحيل الكامل كما يحدث عند فتح القفل
+        repo.updateBootMirrorIfNeeded(fullBuild = true)
 
         // التحقق من أن المرآة قد حذفت المفاتيح المستبعدة واحتفظت بالمسموح
         assertNull(mirrorPrefs.getString("contact_voices", null))
