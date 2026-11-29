@@ -752,6 +752,17 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.187
+• Unified manual call recording check: added CallRecordManager.isManualRecordMode helper to unify manual recording state and tab visibility across LordInCallActivity and LordPhoneActivity with unit test coverage.
+• Removed dead VocalizerDebugWavSaver class in enginehost package with zero usages across main and live paths.
+• Removed dead formatNumberByMode function in TimeAnnouncementManager in favor of NumberSpeech.formatByMode.
+• Removed unused numbersMatch in RingCallerIdentity in favor of unified callerNumbersMatch.
+• Removed unused logHdrAndXmlDetails and logLayoutDetails diagnostic probes in VocalizerHdrParser and VocalizerLayoutProbe.
+• Cleaned up AcapelaVoiceDiagnostics by removing uncalled readFirstFailure, readEngineHostLogcatLines, appendCachedDiagnosticFile, and collectMeasuredIniFiles.
+• Removed unused statusFileName in EngineStatusRegistry in favor of direct file resolution in statusFile and writeStatusFile.
+• Removed unused stripLockMarkers in LanguageSegmenter as segment processing flows through segmenter directly.
+• Documented retention of public SettingsRepository APIs, voice manifest specifications, dictionary queries, and accessibility helpers as active public contracts and test hooks.
+
 1.6.186
 • Xiaomi Guidance: Connected openScheduleExactAlarm, openNotificationListener, and openBatteryOptimization to accessible action buttons in Xiaomi OEM guidance card with safe fallback to app details on failure and complete unit test coverage.
 • Unified Call Auto-Record: Delegated auto-record decision in LordInCallService directly to CallRecordManager.shouldAutoRecord, eliminating redundant logic while strictly preserving behavior across all modes (manual, all, unsaved, disabled) with unit test verification.
@@ -892,18 +903,18 @@
 • Fix Nateq responsiveness and Salma speech startup latency by eliminating subprocess execution and tracking TTFB…
 • Acapela main-thread performance optimization and AppIntegrity overhaul: In-memory snapshot repository, IO-only discovery, warm verification reuse, and refined module inspection.
 • Fixed release readiness checking in UpdateChecker and hardened release script: distinguished releases in preparation (ReleaseNotReady) due to missing or starter assets from architectural incompatibility (NoCompatibleVersion), prevented caching negative/in-progress states with unconditional cache bypass on manual check, and hardened the release script (scripts/release.ps1) with proactive APK structure and JNI verification, draft release staging, and mandatory pre-publication SHA-256 validation.
-• Fixed caller announcement with screen locked and normalized caller numbers: preserved live announcement cycle via foreground service with bounded CPU wake lock released in finally, canonicalized phone numbers (canonicalizeCallerNumber) preventing false cancellation and duplicate restart, correctly routed Acapela English caller voices without leaking to Vocalizer, refined locale probe text, and protected privacy in diagnostic logs.
-• Fixed Acapela native NLP initialization regression (eb=-27, nlpInitError=-34): Unified package resolver, prevented stub collisions, resolved relative references, and unblocked Acapela containers.
-• Package-scoped Acapela voice resolver (AcapelaPackageResolver): Decoupled config.yaml, resolved documented layouts, handled metadata conflicts, and unified package resolution.
-• Enabled Acapela voices and unified trial success criteria by distinguishing non-fatal warnings (Reprep and check_userdico) from fatal errors, prevented service poisoning or closure on successful synthesis, captured immutable byte snapshots to avoid counter resets, isolated multi-voice testing with independent support files, and added real AudioTrack audio preview with cancellation and comprehensive regression tests.
-• Fixed settings lifecycle and sync conflicts via dedicated change provider, hardened voice importing with accessible review, enforced privacy by redacting sensitive data, upgraded Read Later with dedicated storage, passed language context for currencies/time, and bounded OCR concurrency.
-• Fixed Logcat reader lifecycle and ready handshake, preserved markers in Release, verified relative ini dependencies, aligned diagnostic summary with verified trial results, and guarded voice support against identity mismatch.
-• Proven Acapela initialization and licensing contract via disassembly, audited contract paths and licenses, adapted 0x* support files without identity mixing, structured failure summary, and hardened logcat reader cleanup.
-• Captured Acapela initialization evidence with three-state model, spawned process-scoped logcat reader, adopted recent logfile.txt as source, determined eb=-25 rejection condition, and preserved audit fields with credential masking.
-• Unified Acapela configuration via ResolvedVerifiedPackage, strictly validated identity matching, audited JNI contracts, redacted credentials, and calibrated retry boundaries by runId and generation.
-• Bound Acapela init to completed subfolder, blocked file-path nInit, managed service lifecycle with explicit states (VOICE_LOADED/POISONED/CLOSED), documented first failure, and masked multiline licenses.
-• Stopped reconnect loop in EngineHostClient by decoupling disconnect…
-• Direct Acapela initialization strictly to the verified package…
+• Fixed caller announcement with screen locked and normalized numbers.
+• Fixed Acapela native NLP initialization regression (eb=-27).
+• Package-scoped Acapela voice resolver (AcapelaPackageResolver).
+• Enabled Acapela voices and unified trial success criteria.
+• Fixed settings lifecycle, hardened importing, and upgraded Read Later.
+• Fixed Logcat reader lifecycle and verified relative ini dependencies.
+• Proven Acapela initialization and licensing contract via disassembly.
+• Captured Acapela initialization evidence with three-state model.
+• Unified Acapela configuration via ResolvedVerifiedPackage.
+• Bound Acapela init to completed subfolder and managed service lifecycle.
+• Stopped reconnect loop in EngineHostClient.
+• Direct Acapela initialization strictly to the verified package.
 • Permanently eliminate Acapela cache staging and load directly from…
 • Add ACTION_SEND text/plain support for Lord TTS and an exported…
 • Anchor the "Read later" entry logically and physically strictly…

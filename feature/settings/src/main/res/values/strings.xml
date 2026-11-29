@@ -762,6 +762,17 @@
     <string name="read_later_back">رجوع</string>
     <string name="read_later_item_actions_title">إجراءات النص</string>
     <string name="changelog_text">
+1.6.187
+• توحيد فحص النمط اليدوي لتسجيل المكالمات: إضافة دالة CallRecordManager.isManualRecordMode لتوحيد فحص تفعيل ونمط التسجيل اليدوي عبر شاشة المكالمات LordInCallActivity وتبويبات LordPhoneActivity مع تغطية اختبارات وحدة شاملة.
+• حذف صنف وكود حفظ WAV التجريبي VocalizerDebugWavSaver الميت في حزمة enginehost لعدم وجود أي استخدام له في المسارات الرئيسية أو الحية.
+• حذف دالة formatNumberByMode الميتة في TimeAnnouncementManager لاعتماد تنسيق الأرقام كلياً على NumberSpeech.formatByMode ومسارات التخليق الحية.
+• حذف دالة numbersMatch الميتة في RingCallerIdentity لاعتماد المطابقة الحية كلياً على دالة callerNumbersMatch الموحدة.
+• حذف دالتي logHdrAndXmlDetails وlogLayoutDetails غير المستدعيتين في VocalizerHdrParser وVocalizerLayoutProbe لانتهاء الحاجة الاستكشافية.
+• تنظيف AcapelaVoiceDiagnostics بحذف الدوال غير المستدعاة readFirstFailure وreadEngineHostLogcatLines وappendCachedDiagnosticFile وcollectMeasuredIniFiles.
+• حذف دالة statusFileName غير المستدعاة في EngineStatusRegistry لاعتماد بناء الملفات مباشرة في statusFile وwriteStatusFile.
+• حذف دالة stripLockMarkers غير المستدعاة في LanguageSegmenter حيث يمر تدفق النص بالمقسم مباشرة.
+• توثيق بقاء واجهات إعدادات المستودع (isSpeechBoostOnSpeaker، listeners، setReadMoreAllowedPackages) ودوال بيان الأصوات وقاموس النطق ومحددات إمكانية الوصول كعقود عامة نشطة للاستخدام والاختبارات.
+
 1.6.186
 • إرشاد شاومي: ربط دوال openScheduleExactAlarm وopenNotificationListener وopenBatteryOptimization بأزرار واضحة في إرشاد شاومي بشاشة اختيار الأصوات مع بديل آمن يفتح معلومات التطبيق ورسالة توضيحية عند التعثر، مع تغطية اختبارات وحدة شاملة.
 • توحيد قرار التسجيل التلقائي للمكالمات: استدعاء CallRecordManager.shouldAutoRecord مباشرة في LordInCallService لمنع ازدواج منطق الفحص مع مطابقة السلوك (يدوي، الكل، غير المسجلين، معطل) واختبار وحدة يحمي توحيد المسار.
@@ -900,22 +911,22 @@
 • توحيد مصدر بيانات تهيئة Acapela عبر ResolvedVerifiedPac...
 • ربط تهيئة Acapela بالمجلد المكتمل حصراً وحظر nInit بالم...
 • إيقاف حلقة إعادة الاتصال في EngineHostClient وتوحيد الت...
-• توجيه تهيئة Acapela للمجلد المكتمل واستبعاد النسخ المتعثرة.
-• إلغاء كاش أصوات Acapela والتحميل المباشر من الحزمة وترتيب العمليات.
-• دعم استقبال المشاركة النصية ACTION_SEND وACTION_PROCESS_TEXT باسم Lord TTS.
-• تثبيت مدخل «اقرأ لاحقاً» في شاشة النصوص والأرقام بعد قراءة النصوص مباشرة.
-• توحيد تجهيز حزمة Acapela في مسار النطق والإحماء للحفاظ على البنية الأصلية.
-• تنظيف مجلدات التجهيز القديمة تلقائياً تحت acapela_stage_authentic دورياً.
-• اعتبار nSpeak=0 مع عينات PCM نجاحاً حقيقياً في Acapela المدمج.
-• إحماء صامت لمحرك Acapela المدمج في الخلفية لتلافي خطأ nInit البارد.
-• التقاط أسطر المكتبة الأصلية acattsandroid وlogfile.txt لكل محاولة بدقة.
-• إرفاق تفاصيل الفشل الأصلي (nSpeak والعينات) بسجل تشخيص الأصوات.
-• تليين قفل VOICE_TRIAL_ALREADY_FAILED للسماح بـ3 محاولات وإزالته عند النجاح.
-• جعل قواميس userdico اختيارية في Acapela وإنشاء مجلد userdico فارغاً.
-• تسريع الإعدادات بنقل استكشاف المحركات وفحص Acapela إلى خيط خلفي.
-• منع وابل Toast في الإعدادات بـToastDebouncer وضبط معدل الرسائل.
-• قبول حزم Acapela HD الممتدة (.inf وبيانات الصوت وconfig.yaml) كاملاً.
-• جعل userdico اختيارياً في Acapela وحصر الفشل الصارم بملفات الصوت الأساسية.
+• توجيه تهيئة Acapela للمجلد المكتمل.
+• إلغاء كاش أصوات Acapela والتحميل المباشر.
+• دعم استقبال المشاركة النصية.
+• تثبيت مدخل «اقرأ لاحقاً».
+• توحيد تجهيز حزمة Acapela.
+• تنظيف مجلدات تجهيز Acapela دورياً.
+• اعتبار nSpeak=0 مع عينات PCM نجاحاً.
+• إحماء صامت لمحرك Acapela.
+• التقاط أسطر المكتبة الأصلية acattsandroid.
+• إرفاق تفاصيل الفشل الأصلي بالتشخيص.
+• تليين قفل تجربة الصوت لـ3 محاولات.
+• جعل قواميس userdico اختيارية.
+• نقل استكشاف المحركات لخيط خلفي.
+• منع تكرار رسائل Toast بـToastDebouncer.
+• قبول حزم Acapela HD الممتدة.
+• حصر الفشل الصارم بملفات الصوت الأساسية.
 • نطق المتصل…
 • استنتاج لغة الصوت المفقودة تلقائياً من اسم الصوت أو لغة...
 • تنزيل التحديثات…

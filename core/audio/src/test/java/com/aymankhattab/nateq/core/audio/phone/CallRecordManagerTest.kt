@@ -141,6 +141,29 @@ class CallRecordManagerTest {
     }
 
     @Test
+    fun isManualRecordMode_returnsTrueOnlyWhenEnabledAndManual() {
+        settingsRepo.setPhoneRecordEnabled(false)
+        settingsRepo.setPhoneRecordMode(
+            SettingsRepository.PHONE_RECORD_MODE_MANUAL
+        )
+        assertFalse(CallRecordManager.isManualRecordMode(context))
+        assertFalse(CallRecordManager.isManualRecordMode(settingsRepo))
+
+        settingsRepo.setPhoneRecordEnabled(true)
+        settingsRepo.setPhoneRecordMode(
+            SettingsRepository.PHONE_RECORD_MODE_AUTO_ALL
+        )
+        assertFalse(CallRecordManager.isManualRecordMode(context))
+        assertFalse(CallRecordManager.isManualRecordMode(settingsRepo))
+
+        settingsRepo.setPhoneRecordMode(
+            SettingsRepository.PHONE_RECORD_MODE_MANUAL
+        )
+        assertTrue(CallRecordManager.isManualRecordMode(context))
+        assertTrue(CallRecordManager.isManualRecordMode(settingsRepo))
+    }
+
+    @Test
     fun recordingState_initiallyIdle_andStopWhenIdleReturnsNull() {
         assertEquals(
             RecordingState.IDLE,

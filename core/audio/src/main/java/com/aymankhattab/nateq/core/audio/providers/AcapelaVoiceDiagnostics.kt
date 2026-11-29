@@ -4261,17 +4261,6 @@ object AcapelaVoiceDiagnostics {
     }
 
     /**
-     * قراءة سجل أول فشل أصلي ثابت إن وُجد مع تمييز السجلات التاريخية.
-     */
-    fun readFirstFailure(context: Context): String? {
-        val file = File(
-            context.cacheDir,
-            ACAPELA_FIRST_FAILURE_FILE
-        ).takeIf { it.isFile && it.length() > 0L } ?: return null
-        return readWithHistoricalCheck(file)
-    }
-
-    /**
      * قراءة آخر محاولة نطق حقيقية فاشلة إن وُجدت مع تمييز السجلات التاريخية.
      */
     fun readLastRealSpeechFailure(context: Context): String? {
@@ -4370,62 +4359,6 @@ object AcapelaVoiceDiagnostics {
         }.getOrElse { t ->
             listOf("(تعذر قراءة logcat للمكتبة الأصلية: ${t.message})")
         }.let(::redactSensitiveLines)
-    }
-
-    /**
-     * [بناء 10729] أسطر logcat الخاصة بعملية `:engine_host` صراحةً،
-     * وتشمل سطور الانهيار (Cmdline/Process) التي تحوي `:engine_host`.
-     */
-    fun readEngineHostLogcatLines(maxLines: Int = 400): List<String> {
-        return runCatching {
-            val proc = Runtime.getRuntime().exec(
-                arrayOf(
-                    "logcat", "-d", "-v", "time",
-                    "-t", maxLines.coerceAtLeast(400).toString()
-                )
-            )
-            val lines = proc.inputStream
-                .bufferedReader(StandardCharsets.UTF_8).readLines()
-            proc.waitFor()
-            val matched = lines.filter {
-                it.contains("engine_host", ignoreCase = true)
-            }
-            if (matched.isNotEmpty()) {
-                matched.takeLast(maxLines)
-            } else {
-                listOf("(لم يُعثر على أسطر logcat تحوي :engine_host)")
-            }
-        }.getOrElse { t ->
-            listOf("(تعذر قراءة logcat :engine_host: ${t.message})")
-        }.let(::redactSensitiveLines)
-    }
-
-    /**
-     * [بناء 10729] إلحاق محتوى ملف تشخيص مخزَّن بالتقرير إن وُجد،
-     * مع وسم صريح عند غيابه كي لا يبدو التقرير مكتملاً وهو ناقص.
-     */
-    fun appendCachedDiagnosticFile(
-        sb: StringBuilder,
-        cacheDir: File?,
-        fileName: String
-    ) {
-        if (cacheDir == null) {
-            sb.appendLine("  (مجلد cache غير متاح: $fileName)")
-            return
-        }
-        val file = File(cacheDir, fileName)
-        if (!file.exists()) {
-            sb.appendLine("  (الملف غير موجود: $fileName)")
-            return
-        }
-        val text = runCatching {
-            file.readText(StandardCharsets.UTF_8)
-        }.getOrNull()
-        if (text.isNullOrBlank()) {
-            sb.appendLine("  (الملف فارغ: $fileName)")
-        } else {
-            sb.appendLine(text.trimEnd())
-        }
     }
 
     /**
@@ -5667,32 +5600,6 @@ object AcapelaVoiceDiagnostics {
         root.walkTopDown().maxDepth(7).firstOrNull { f ->
             f.isFile && f.name.equals(name, ignoreCase = true)
         }
-
-    /**
-     * جرد ملفات ini المقيسة بمساراتها الكاملة: الأصل من MultiTTS
-     * العامل، ونسخ التجهيز من مجلدات cacheDir. الأحجام مقاسة من القرص
-     * لا مكتوبة يدوياً، فيظهر الأصل بحجمه الحقيقي كما هو.
-     */
-    fun collectMeasuredIniFiles(context: Context): List<MeasuredIniFile> {
-        val result = mutableListOf<MeasuredIniFile>()
-        findWorkingMultiTtsDir(context)?.let { root ->
-            findNamedIn(root, ORIGINAL_INI_NAME)?.let { f ->
-                result.add(MeasuredIniFile("الأصل", f))
-            }
-        }
-        val cache = context.cacheDir ?: return result
-        for (root in cache.listFiles().orEmpty()) {
-            if (!root.isDirectory) continue
-            val f = File(root, ORIGINAL_INI_NAME).takeIf { it.isFile }
-                ?: findNamedIn(root, ORIGINAL_INI_NAME)
-            if (f != null) {
-                result.add(
-                    MeasuredIniFile("تجهيز: ${root.name}", f)
-                )
-            }
-        }
-        return result.distinctBy { it.file.absolutePath }
-    }
 
     /**
      * طباعة ملفات ini المختلفة بمساراتها وأحجامها المقيسة، ثم نتيجة

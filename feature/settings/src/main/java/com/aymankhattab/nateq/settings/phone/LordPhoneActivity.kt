@@ -400,10 +400,7 @@ class LordPhoneActivity : AppCompatActivity() {
      * إظهار تبويب التسجيلات فقط في النمط اليدوي لتقليل التبويبات.
      */
     private fun updateDynamicTabsVisibility() {
-        val mode = settingsRepo.getPhoneRecordMode()
-        val isManual =
-            mode == SettingsRepository.PHONE_RECORD_MODE_MANUAL &&
-                settingsRepo.isPhoneRecordEnabled()
+        val isManual = CallRecordManager.isManualRecordMode(settingsRepo)
 
         btnNavRecordings?.visibility = if (isManual) View.VISIBLE else View.GONE
         if (!isManual && llTabRecordings?.visibility == View.VISIBLE) {

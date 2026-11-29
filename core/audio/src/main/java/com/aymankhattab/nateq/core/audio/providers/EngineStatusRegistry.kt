@@ -139,9 +139,6 @@ object EngineStatusRegistry {
         else -> engineId.lowercase()
     }
 
-    fun statusFileName(engineId: String): String =
-        "engine_status_${normalizeId(engineId)}.json"
-
     fun statusFile(filesDir: File, engineId: String): File {
         val norm = normalizeId(engineId)
         val fileNorm = File(filesDir, "engine_status_$norm.json")

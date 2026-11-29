@@ -113,18 +113,6 @@ internal object RingCallerIdentity {
     }
 
     /**
-     * فحص تطابق رقمين بعد تجريد رموز التنسيق الشائعة.
-     */
-    internal fun numbersMatch(num1: String, num2: String): Boolean {
-        val clean1 = num1.filter { it.isDigit() || it == '+' }
-        val clean2 = num2.filter { it.isDigit() || it == '+' }
-        if (clean1.isEmpty() || clean2.isEmpty()) return num1 == num2
-        return clean1 == clean2 ||
-            clean1.endsWith(clean2) ||
-            clean2.endsWith(clean1)
-    }
-
-    /**
      * لقطةٌ متسقة للحالة: زوج (الرقم، الاسم) **إن كانت ضمن صلاحيتها**،
      * وإلا زوجٌ فارغ. تُقرأ داخل قفل التزامن لضمان الاتساق.
      */

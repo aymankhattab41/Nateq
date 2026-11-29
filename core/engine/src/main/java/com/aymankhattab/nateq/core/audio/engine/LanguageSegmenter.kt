@@ -110,35 +110,6 @@ class LanguageSegmenter(
         private val CLOSING_PUNCTUATION = setOf(
             ')', ']', '}', '”', '»', '’', '›'
         )
-
-        /** إزالة علامات قفل اللغة قبل النطق لأي مسار لا يمر بالمقسم. */
-        fun stripLockMarkers(text: String): String {
-            if (!text.contains(LOCK_START) && !text.contains(LOCK_END)) {
-                return text
-            }
-            val sb = java.lang.StringBuilder(text.length)
-            var i = 0
-            while (i < text.length) {
-                if (text[i] == LOCK_START) {
-                    val tagEnd = text.indexOf(LOCK_TAG_END, i + 1)
-                    if (tagEnd != -1) {
-                        val end = text.indexOf(LOCK_END, tagEnd + 1)
-                        if (end != -1) {
-                            sb.append(text, tagEnd + 1, end)
-                            i = end + 1
-                            continue
-                        }
-                    }
-                }
-                if (text[i] != LOCK_START && text[i] != LOCK_TAG_END &&
-                    text[i] != LOCK_END
-                ) {
-                    sb.append(text[i])
-                }
-                i++
-            }
-            return sb.toString()
-        }
     }
 
     private enum class Kind { SCRIPT, NUMBER, NEUTRAL }

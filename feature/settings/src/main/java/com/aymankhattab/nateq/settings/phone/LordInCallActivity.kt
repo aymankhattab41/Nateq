@@ -343,8 +343,7 @@ class LordInCallActivity : AppCompatActivity() {
 
             // إظهار أو إخفاء زر التسجيل حسب تفضيل المستخدم
             val showRecordBtn = settingsRepo.isPhoneShowRecordButton() ||
-                settingsRepo.getPhoneRecordMode() ==
-                SettingsRepository.PHONE_RECORD_MODE_MANUAL
+                CallRecordManager.isManualRecordMode(settingsRepo)
             btnRecord?.visibility =
                 if (showRecordBtn) View.VISIBLE else View.GONE
             updateRecordUi(CallRecordManager.isRecording())

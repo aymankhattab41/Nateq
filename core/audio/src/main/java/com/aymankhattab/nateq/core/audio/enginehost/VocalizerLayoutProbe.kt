@@ -160,12 +160,4 @@ object VocalizerLayoutProbe {
 
         return sb.toString()
     }
-
-    /**
-     * تسجيل الفحص بالكامل في HostLog.
-     */
-    fun logLayoutDetails(engineId: String, dataDir: File) {
-        val rep = inspect(dataDir)
-        HostLog.d(engineId, rep)
-    }
 }

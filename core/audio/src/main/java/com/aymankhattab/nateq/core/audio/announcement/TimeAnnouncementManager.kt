@@ -746,16 +746,6 @@ class TimeAnnouncementManager(
         }
     }
 
-    /** تنسيق رقم في مجموعات أرقام حسب طريقة النطق المختارة (1..8).
-     *  1=مفردة (رقم رقم)، 2=زوجي (رقمين كرقم واحد)، 3..8=ثلاثي..ثماني. */
-    fun formatNumberByMode(number: Int): String {
-        return NumberSpeech.formatByMode(
-            settings.getNumberReadingMode().coerceIn(1, 8),
-            number,
-            effectiveNumberSpeechIsEnglish()
-        )
-    }
-
     /** لغة نطق الوقت: لغة فئة الساعة المحفوظة ثم لغة الصوت المحفوظ ثم لغة
      *  التطبيق الفعلية — عبر القارئ الموحّد. **لا يمرّر مفتاح اللغة العام
      *  (announcement_speech_language) إطلاقاً** لأن ذلك المفتاح ملك فئة

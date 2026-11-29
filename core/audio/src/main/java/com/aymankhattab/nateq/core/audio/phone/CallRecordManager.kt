@@ -127,6 +127,17 @@ object CallRecordManager {
     }
 
     /**
+     * التحقق مما إذا كان نمط تسجيل المكالمات يدوياً ومفعلاً.
+     */
+    fun isManualRecordMode(context: Context): Boolean =
+        isManualRecordMode(SettingsRepository.create(context))
+
+    fun isManualRecordMode(repo: SettingsRepository): Boolean =
+        repo.isPhoneRecordEnabled() &&
+            repo.getPhoneRecordMode() ==
+            SettingsRepository.PHONE_RECORD_MODE_MANUAL
+
+    /**
      * بدء تسجيل المكالمة الحالية بجلسة واحدة صريحة وخدمة أمامية.
      */
     fun startRecording(
