@@ -57,7 +57,8 @@ object AcapelaPackageResolver {
         val supportFiles: List<File>,
         val resolvedDependencies: List<File> = emptyList(),
         val missingDependencies: List<String> = emptyList(),
-        val diagnosticReason: String
+        val diagnosticReason: String,
+        val candidateHexFiles: List<File> = emptyList()
     ) {
         val isSuccess: Boolean
             get() = status == ResolutionStatus.SUCCESS
@@ -1242,6 +1243,11 @@ object AcapelaPackageResolver {
         val hexCandidate: File?
         val relation: PackageRelation?
         var hexDiagReason: String? = null
+        val detectedHexFiles = when {
+            coLocatedHexList.isNotEmpty() -> coLocatedHexList
+            nestedHexList.isNotEmpty() -> nestedHexList
+            else -> parentHexList
+        }
 
         when {
             coLocatedHexList.size == 1 -> {
@@ -1475,7 +1481,8 @@ object AcapelaPackageResolver {
             supportFiles = supportFiles,
             resolvedDependencies = resolvedDeps,
             missingDependencies = missingDeps,
-            diagnosticReason = reason
+            diagnosticReason = reason,
+            candidateHexFiles = detectedHexFiles
         )
     }
 }

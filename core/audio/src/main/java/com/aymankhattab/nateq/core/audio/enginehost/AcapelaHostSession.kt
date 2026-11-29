@@ -4310,10 +4310,57 @@ internal class AcapelaHostSession(
                 (trial.samples ?: 0L) > 0L
             val isTrialSuccessful = trial.isSuccess && isSynthesizedOk
 
-            lastTrialSucceeded.set(isTrialSuccessful)
-            if (isTrialSuccessful) {
-                activeManagedService = trial.managedService
-                extendedService = trial.service
+            var effectiveTrial = trial
+            var isEffectiveSuccessful = isTrialSuccessful
+            val altCandidates = pkgResolution.candidateHexFiles.ifEmpty {
+                pkgResolution.supportFiles.filter {
+                    AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                        .matches(it.name)
+                }
+            }
+            if (!isEffectiveSuccessful && altCandidates.size > 1) {
+                val maxAttempts = minOf(altCandidates.size, 3)
+                val deadlineMs = SystemClock.elapsedRealtime() + 3500L
+                for (idx in 1 until maxAttempts) {
+                    if (SystemClock.elapsedRealtime() >= deadlineMs) break
+                    val altHex = altCandidates[idx]
+                    val targetHex = File(verifiedDir, altHex.name)
+                    if (!targetHex.exists()) {
+                        runCatching {
+                            altHex.copyTo(targetHex, overwrite = true)
+                        }
+                    }
+                    val altTrial = executeVoiceLoadTrial(
+                        label = "AuthenticVoice (مرشح سداسي بديل ${idx + 1})",
+                        runId = runId,
+                        startedAtMs = startedAtMs,
+                        resolvedPackage = resolvedVerifiedPackage,
+                        iso3 = iso3,
+                        registration = regToUse ?: "",
+                        voiceMode = VOICE_MODE_HD,
+                        probeText = dynamicProbe,
+                        order = AcapelaSequenceOrder.UTF8_LANG_VOICE,
+                        useRealCallback = true,
+                        allowRetry = false,
+                        probeFiles = true
+                    )
+                    val altSynthOk = altTrial.speakInvoked &&
+                        altTrial.speakCode == 0 &&
+                        (altTrial.samples ?: 0L) > 0L
+                    if (altTrial.isSuccess && altSynthOk) {
+                        effectiveTrial = altTrial
+                        isEffectiveSuccessful = true
+                        break
+                    } else {
+                        altTrial.managedService?.safeRelease()
+                    }
+                }
+            }
+
+            lastTrialSucceeded.set(isEffectiveSuccessful)
+            if (isEffectiveSuccessful) {
+                activeManagedService = effectiveTrial.managedService
+                extendedService = effectiveTrial.service
                 val trialKey = "$voiceKey|$regToUse"
                 consecutiveTrialFailures.remove(trialKey)
                 consecutiveTrialFailures.remove(voiceKey)
@@ -4330,21 +4377,25 @@ internal class AcapelaHostSession(
                     )
                 }
             } else {
-                trial.managedService?.markPoisoned(
+                effectiveTrial.managedService?.markPoisoned(
                     "فشل تجربة التحميل أو النطق"
                 )
-                trial.managedService?.safeRelease()
-                activeManagedService = null
-                extendedService = null
+                effectiveTrial.managedService?.safeRelease()
+                if (extendedService == effectiveTrial.service) {
+                    extendedService = null
+                }
+                if (activeManagedService == effectiveTrial.managedService) {
+                    activeManagedService = null
+                }
             }
-            recordTrialProgress(trial)
-            if (trial.details.isNotBlank()) {
-                appendAcapelaFullDiagnostic(trial.details)
+            recordTrialProgress(effectiveTrial)
+            if (effectiveTrial.details.isNotBlank()) {
+                appendAcapelaFullDiagnostic(effectiveTrial.details)
             }
 
-            val pcmBytes = trial.rawPcmBytes
-                ?: trial.audioHandler.pcmBytes.toByteArray()
-            if (isTrialSuccessful && trial.pcmInvoked &&
+            val pcmBytes = effectiveTrial.rawPcmBytes
+                ?: effectiveTrial.audioHandler.pcmBytes.toByteArray()
+            if (isEffectiveSuccessful && effectiveTrial.pcmInvoked &&
                 pcmBytes.isNotEmpty()
             ) {
                 val wavFile = File(
@@ -4371,52 +4422,41 @@ internal class AcapelaHostSession(
                 else (v?.toString() ?: "غير مقيس")
             fun fmtLong(inv: Boolean, v: Long?) =
                 if (!inv) "غير مقيس" else (v?.toString() ?: "غير مقيس")
-            val pcmBytesCount = trial.pcmBytes ?: 0L
+            val pcmBytesCount = effectiveTrial.pcmBytes ?: 0L
+            val t = effectiveTrial
             val summary = buildString {
                 appendLine("=== [نتائج تجربة Acapela] ===")
                 appendLine("runId: $runId")
                 appendLine("البداية: $startedText")
-                appendLine("المسار: ${trial.method}")
-                appendLine(
-                    "nInit: " +
-                        "${fmtInv(trial.initInvoked, trial.initCode)}"
-                )
+                appendLine("المسار: ${t.method}")
+                appendLine("nInit: ${fmtInv(t.initInvoked, t.initCode)}")
                 appendLine(
                     "nSetVoiceMode: " +
-                        "${fmtInv(trial.modeInvoked, trial.modeCode)}"
+                        fmtInv(t.modeInvoked, t.modeCode)
                 )
-                appendLine(
-                    "nSetLanguage: " +
-                        "${fmtInv(trial.langInvoked, trial.langCode)}"
-                )
+                appendLine("nSetLanguage: ${fmtInv(t.langInvoked, t.langCode)}")
                 appendLine(
                     "nSetCurrentVoice: " +
-                        "${fmtInv(trial.voiceInvoked, trial.voiceCode)}"
+                        fmtInv(t.voiceInvoked, t.voiceCode)
                 )
-                appendLine(
-                    "nSpeak: " +
-                        "${fmtInv(trial.speakInvoked, trial.speakCode)}"
-                )
-                appendLine(
-                    "callback موصول: " +
-                        if (!trial.speakInvoked) "غير مقيس"
-                        else if (trial.callbackConnected) "نعم" else "لا"
-                )
-                appendLine(
-                    "عينات PCM: " +
-                        "${fmtLong(trial.pcmInvoked, trial.samples)}"
-                )
+                appendLine("nSpeak: ${fmtInv(t.speakInvoked, t.speakCode)}")
+                val cbText = when {
+                    !t.speakInvoked -> "غير مقيس"
+                    t.callbackConnected -> "نعم"
+                    else -> "لا"
+                }
+                appendLine("callback موصول: $cbText")
+                appendLine("عينات PCM: ${fmtLong(t.pcmInvoked, t.samples)}")
                 appendLine(
                     "بايتات PCM: " +
-                        if (!trial.pcmInvoked) "غير مقيس"
+                        if (!t.pcmInvoked) "غير مقيس"
                         else pcmBytesCount.toString()
                 )
-                appendLine(
-                    "أول خطأ أصلي: ${trial.firstErrorLine ?: "لم تُرصد"}"
-                )
+                val errLine = t.firstErrorLine ?: "لم تُرصد"
+                appendLine("أول خطأ أصلي: $errLine")
                 appendLine(
                     "النتيجة: ${
-                        if (isTrialSuccessful) "نجاح حقيقي" else "فشل"
+                        if (isEffectiveSuccessful) "نجاح حقيقي" else "فشل"
                     }"
                 )
             }.trimEnd()
@@ -4424,25 +4464,25 @@ internal class AcapelaHostSession(
             HostLog.i(HostProtocol.ENGINE_ACAPELA, summary)
             appendAcapelaFullDiagnostic(summary)
 
-            if (!isTrialSuccessful) {
+            if (!isEffectiveSuccessful) {
                 logVoiceDiagnostics(
                     voice,
-                    "فشل تجربة runId=$runId: ${trial.method}"
+                    "فشل تجربة runId=$runId: ${effectiveTrial.method}"
                 )
-                val speakDesc = if (trial.speakInvoked) {
-                    "nSpeak=${trial.speakCode ?: "غير مقيس"}"
+                val speakDesc = if (effectiveTrial.speakInvoked) {
+                    "nSpeak=${effectiveTrial.speakCode ?: "غير مقيس"}"
                 } else {
                     "nSpeak=null (لم يُستدعَ)"
                 }
-                val pcmDesc = if (trial.pcmInvoked) {
-                    "PCM=${trial.samples ?: "غير مقيس"}"
+                val pcmDesc = if (effectiveTrial.pcmInvoked) {
+                    "PCM=${effectiveTrial.samples ?: "غير مقيس"}"
                 } else {
                     "PCM=غير مقيس"
                 }
                 recordTrialFailure(
                     voice = voice,
                     runId = runId,
-                    trial = trial
+                    trial = effectiveTrial
                 )
                 return HostResult.failure(
                     "VOICE_LOAD_FAILED",
@@ -4451,12 +4491,12 @@ internal class AcapelaHostSession(
                 )
             }
 
-            trial.audioHandler.probeOnly = false
-            val srv = trial.service ?: return HostResult.failure(
+            effectiveTrial.audioHandler.probeOnly = false
+            val srv = effectiveTrial.service ?: return HostResult.failure(
                 "NOT_INITIALIZED",
                 "خدمة Acapela المعتمدة غير متوفرة"
             )
-            activeManagedService = trial.managedService
+            activeManagedService = effectiveTrial.managedService
             extendedService = srv
             val regClean = regToUse.orEmpty()
             extendedKey = "$voiceKey|$regClean"

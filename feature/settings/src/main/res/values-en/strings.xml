@@ -745,6 +745,10 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.185
+• Evaluated alternative candidate hex license files with authentic registration upon multiple license candidates, adopting first success with bounded attempts and timeout without disrupting warm service.
+• Preserved and passed all detected candidate hex files in resolved package metadata for resilient extended engine initialization.
+
 1.6.184
 • Adopted config.yaml registration automatically for matching speaker when multiple license hex candidates exist, picking first candidate and treating multiplicity as informational.
 • Strictly rejected as multiple candidates only when config.yaml lacks a matching speaker registration, while masking sensitive secrets in all diagnostics.
