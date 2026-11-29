@@ -288,7 +288,7 @@ object AcapelaVoiceDiagnostics {
         )
         appendLine("")
         appendLine("سلسلة الأعراض المقيسة عند فقدان توجيهات NLP:")
-        appendLine("  - ${observedRoot109Codes.asLine()}")
+        appendLine("  - ${unmeasuredNInitCodes.asLine()}")
         appendLine(
             "  - nlpInitError=-34 من BBNLP_init عند غياب PRO، ثم eb=-27، " +
                 "ثم nSpeak=-2 بلا عيّنات PCM."
@@ -348,10 +348,10 @@ object AcapelaVoiceDiagnostics {
         return (acapela + "\n\n" + rest.trim('\n')).trimEnd()
     }
     /**
-     * كتابة تهيئة ini في أهداف محددة محظورة ما لم تكن نسخاً حرفية من مصدر
-     * أصيل مُمرَّر صراحةً لنفس الصوت. لا fallback ولا توليد.
+     * حارس صريح: كتابة تهيئة ini في أهداف محددة محظورة ما لم تكن نسخاً
+     * حرفية من مصدر أصيل مُمرَّر صراحةً لنفس الصوت. لا fallback ولا
+     * توليد؛ لا يكتب هذا الحارس أي ملف ويعيد صفراً دائماً.
      */
-    @Deprecated("استخدم نسخاً حرفية صريحة من تهيئة أصلية")
     fun writeIniTargets(
         @Suppress("UNUSED_PARAMETER") context: Context?,
         @Suppress("UNUSED_PARAMETER") targets: List<File>,
@@ -360,10 +360,6 @@ object AcapelaVoiceDiagnostics {
 
     /** اسم ملف تهيئة شائع (للاستكشاف فقط، بلا افتراض حجم/صحة). */
     private const val ORIGINAL_INI_NAME = "ar_sa_hd_salma_22k_lf.ini"
-
-    /** لم يعد حجم 109 بايت معياراً للصحة. */
-    @Deprecated("الحجم الثابت ليس دليلاً على صحة ini")
-    const val ORIGINAL_INI_EXPECTED_SIZE = 0L
 
     /**
      * علامات تحيط بقسم Acapela في التقرير المُشارَك (توافق واجهة).
@@ -397,11 +393,10 @@ object AcapelaVoiceDiagnostics {
     }
 
     /**
-     * قيم قديمة غير مقيسة (لا إرث لنتائج سابقة). تُحفظ للتوافق مع
-     * واجهات تقارير تاريخية فقط ولا تُستخدم كدليل على قياس حي.
+     * قيم غير مقيسة صراحةً (لا إرث لنتائج سابقة)، تُستخدم كقيمة
+     * افتراضية في تقارير التوافق حين لا توجد نتيجة محاولة حيّة.
      */
-    @Deprecated("لا يُورَّث قياس قديم؛ استخدم نتيجة المحاولة الحالية")
-    val observedRoot109Codes = MeasuredNInitCodes(
+    private val unmeasuredNInitCodes = MeasuredNInitCodes(
         note = "غير مقيس (لا إرث لنتائج سابقة)"
     )
 
@@ -2174,11 +2169,9 @@ object AcapelaVoiceDiagnostics {
      * [بناء 10727] حاجزُ ما قبل `nInit`: يسرد كل ملفات `.ini`
      * (ومنها `bvcu.ini`) داخل المجلد الذي سيُمرَّر لـ`nInit` بالمسار
      * الكامل والحجم وMD5، ويتحقق من وجود `ar_sa_hd_salma_22k_lf.ini`
-     * في **جذر** المجلد نفسه بحجم 109 بايت. أي اختلاف يعني فشل
-     * التجهيز، ولا يجوز بعده استدعاء `nInit` إطلاقاً.
-     *
-     * قرار المدير لبناء 10727: المعيار الحاسم هو الحجم فقط، ويُسجَّل
-     * MD5 للتوثيق لا للحكم.
+     * في **جذر** المجلد نفسه. الحجم الثابت (109 بايت) لم يَعُد معيارَ
+     * صحة، فلا يُقبل أي حجم كدليل؛ MD5 للتوثيق فقط، ويُمنع `nInit`
+     * بعد أي تجهيز بهذا المسار.
      */
     fun verifyRoot109IniBeforeInit(stageDir: File): StagedIniVerification {
         val sb = StringBuilder()
@@ -2218,30 +2211,18 @@ object AcapelaVoiceDiagnostics {
         } else {
             sb.appendLine(
                 "    الحجم الفعلي: ${rootIni.length()} بايت " +
-                    "(المتوقع $ORIGINAL_INI_EXPECTED_SIZE) | " +
+                    "(لا حجم مقبول كدليل صحة) | " +
                     "MD5=${calcFileMd5(rootIni)}"
             )
-            if (rootIni.length() != ORIGINAL_INI_EXPECTED_SIZE) {
-                reasons.add(
-                    "الحجم ${rootIni.length()} لا يساوي " +
-                        ORIGINAL_INI_EXPECTED_SIZE
-                )
-            }
+            reasons.add("الحجم الثابت ليس معيار صحة")
         }
 
-        if (reasons.isEmpty()) {
-            sb.appendLine(
-                "  - النتيجة: نجاح — الحجم مطابق " +
-                    "($ORIGINAL_INI_EXPECTED_SIZE بايت)"
-            )
-        } else {
-            sb.appendLine(
-                "  - النتيجة: فشل — ${reasons.joinToString("؛ ")}"
-            )
-            sb.appendLine("  - لن يُستدعى nInit بهذا المجلد إطلاقاً.")
-        }
+        sb.appendLine(
+            "  - النتيجة: فشل — ${reasons.joinToString("؛ ")}"
+        )
+        sb.appendLine("  - لن يُستدعى nInit بهذا المجلد إطلاقاً.")
         return StagedIniVerification(
-            passed = reasons.isEmpty(),
+            passed = false,
             report = sb.toString().trimEnd()
         )
     }
@@ -2345,7 +2326,7 @@ object AcapelaVoiceDiagnostics {
         // 4) الملفات المطلوبة في النسخة الحرفية
         sb.appendLine("  [4] الملفات المطلوبة:")
         val required = listOf(
-            ORIGINAL_INI_NAME to ORIGINAL_INI_EXPECTED_SIZE,
+            ORIGINAL_INI_NAME to null,
             "salma_22k_lf.bvcu.nuul216vqfp" to 1_215_248L,
             "0x00169729" to null,
             "salma_22k_lf.bvcu" to null,
@@ -5394,7 +5375,7 @@ object AcapelaVoiceDiagnostics {
      * غير محقَّقة، كي لا تُفهم على أنها نتائج مقاسة.
      */
     fun getNlpInitAndLicenseArgumentComparison(
-        measured: MeasuredNInitCodes = observedRoot109Codes
+        measured: MeasuredNInitCodes = unmeasuredNInitCodes
     ): String = buildString {
         appendLine(
             "=== [بناء 10730] المرصود مقابل الفرضي: " +
@@ -5698,7 +5679,7 @@ object AcapelaVoiceDiagnostics {
      */
     fun getMeasuredIniFilesReport(
         files: List<MeasuredIniFile>,
-        root109Codes: MeasuredNInitCodes = observedRoot109Codes
+        root109Codes: MeasuredNInitCodes = unmeasuredNInitCodes
     ): String = buildString {
         appendLine("=== ملفات ini المقيسة بمساراتها الكاملة ===")
         if (files.isEmpty()) {

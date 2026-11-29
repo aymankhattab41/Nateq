@@ -1278,6 +1278,25 @@ class AcapelaVoiceDiagnosticsTest {
     }
 
     @Test
+    fun verifyRoot109IniBeforeInit_emptyIniNeverAccepted_noSizeClaim() {
+        val dir = tempDir()
+        try {
+            File(dir, "ar_sa_hd_salma_22k_lf.ini").writeBytes(ByteArray(0))
+
+            val check = AcapelaVoiceDiagnostics
+                .verifyRoot109IniBeforeInit(dir)
+
+            assertFalse(check.passed)
+            assertTrue(check.report.contains("النتيجة: فشل"))
+            assertTrue(check.report.contains("لا حجم مقبول كدليل صحة"))
+            assertFalse(check.report.contains("المتوقع 0"))
+            assertFalse(check.report.contains("النتيجة: نجاح"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun verifyRoot109IniBeforeInit_blocksWhenIniOnlyInSubdir() {
         val dir = tempDir()
         try {

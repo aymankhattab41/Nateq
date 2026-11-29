@@ -762,6 +762,9 @@
     <string name="read_later_back">رجوع</string>
     <string name="read_later_item_actions_title">إجراءات النص</string>
     <string name="changelog_text">
+1.6.190 — إزالة تحذيرات الإهمال في تشخيص Acapela وتصحيح حاجز ini
+• استبدال القيم والثابت المُهمَلين في AcapelaVoiceDiagnostics بمرادفات صريحة غير مُهمَلة، وإزالة ادعاء الحجم الثابت من التقارير؛ حاجز ما قبل nInit يرفض أي حجم كدليل صحة بما فيه الملف الفارغ، مع تصحيح الوصف القديم.
+• إزالة وسم الإهمال عن حارس writeIniTargets الذي لا يكتب أي ملف أصلاً، وإضافة اختبار يمنع قبول ini فارغ أو ادعاء حجم متوقع؛ بناء Release بلا تحذيرات Kotlin.
 1.6.189 — ضمان تحميل مكتبة Acapela الممتدة والتحقق من رموزها قبل nInit
 • حارس تحميل موحّد لـ libttsacattsandroidextended.so على مستوى العملية: محاولة واحدة، علم يُضبط عند النجاح فقط، ونتيجة صريحة بنص الاستثناء؛ يُستدعى قبل أي فحص في openExtendedEngine وقبل إنشاء خدمة nInit، فيُعاد NATIVE_LOAD_ERROR بلا خدمة ولا استدعاء أصلي عند الفشل.
 • تمييز UnsatisfiedLinkError عند أول nInit وإرجاع NATIVE_SYMBOL_MISSING مع اسم الكلاس والدالة وتسجيل بمستوى E، مع منع المزوّد من استبدال الرمزين بـVOICE_LOAD_FAILED وإبقاء «nSpeak لم يُستدعَ» معلومة إضافية لا سبباً.

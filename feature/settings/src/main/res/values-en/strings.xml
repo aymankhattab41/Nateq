@@ -752,6 +752,9 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.190 — Removed Acapela diagnostic deprecation warnings and corrected the ini guard
+• Replaced the deprecated value and constant in AcapelaVoiceDiagnostics with explicit non-deprecated equivalents and removed fixed-size claims from reports; the pre-nInit guard rejects every size as a validity proof, including an empty file, and its stale documentation was corrected.
+• Removed the deprecation marker from writeIniTargets, which writes no files at all, and added a test rejecting an empty ini and any expected-size claim; the Release build now compiles without Kotlin warnings.
 1.6.189 — Guaranteed extended Acapela library load and symbol check before nInit
 • Unified process-wide guard for libttsacattsandroidextended.so: a single attempt, a flag set only on success, and an explicit result carrying the exception text; invoked before every check in openExtendedEngine and before creating an nInit service, returning NATIVE_LOAD_ERROR with no service and no native call on failure.
 • Distinguished UnsatisfiedLinkError at the first nInit and returned NATIVE_SYMBOL_MISSING with the class and method names logged at level E; the provider no longer replaces either code with VOICE_LOAD_FAILED, while "nSpeak was not called" stays informational rather than causal.
