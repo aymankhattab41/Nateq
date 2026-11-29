@@ -815,4 +815,98 @@ class AcapelaPackageResolverTest {
         assertTrue(resMehdi.isSuccess)
         assertEquals("0x00bbbbbb", resMehdi.hexFile?.name)
     }
+
+    @Test
+    fun resolvePackage_multipleHexFiles_withValidMatchingConfigYaml_succeeds() {
+        val voiceDir = tempDir("multi_hex_matching_yaml")
+        File(voiceDir, "ar_sa_hd_salma.bvcu.ini")
+            .writeText(sampleIni("salma"))
+        File(voiceDir, "ar_sa_hd_salma.bvcu.inf")
+            .writeText(sampleInf("Salma"))
+        File(voiceDir, "salma_lf").mkdirs()
+        File(voiceDir, "salma_lf/salma.bvcu").writeBytes(ByteArray(128))
+
+        // ملفات سداسية متعددة لا تطابق الاسم ولا المحتوى
+        File(voiceDir, "0x00111111").writeBytes(ByteArray(64) { 0x11 })
+        File(voiceDir, "0x00222222").writeBytes(ByteArray(64) { 0x22 })
+
+        // config.yaml صالح مطابق للمتحدث salma
+        File(voiceDir, "config.yaml").writeText(
+            "name: Salma\n" +
+                "param: \"salma22k_hq,test@example.com,0123456789abcdef\"\n"
+        )
+
+        val res = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "salma"
+        )
+        assertTrue("يجب أن ينجح اعتماد التسجيل من config.yaml", res.isSuccess)
+        assertEquals(
+            AcapelaPackageResolver.ResolutionStatus.SUCCESS,
+            res.status
+        )
+        assertNotNull(res.hexFile)
+        assertTrue(
+            "يجب أن يسجل رصد تعدد ملفات الترخيص معلوماتياً",
+            res.diagnosticReason.contains("رصد تعدد") ||
+                res.diagnosticReason.contains("اعتماد التسجيل")
+        )
+    }
+
+    @Test
+    fun resolvePackage_multipleHexFiles_withoutValidParam_rejected() {
+        val voiceDir = tempDir("multi_hex_no_param")
+        File(voiceDir, "ar_sa_hd_salma.bvcu.ini")
+            .writeText(sampleIni("salma"))
+        File(voiceDir, "ar_sa_hd_salma.bvcu.inf")
+            .writeText(sampleInf("Salma"))
+        File(voiceDir, "salma_lf").mkdirs()
+        File(voiceDir, "salma_lf/salma.bvcu").writeBytes(ByteArray(128))
+
+        File(voiceDir, "0x00111111").writeBytes(ByteArray(64) { 0x11 })
+        File(voiceDir, "0x00222222").writeBytes(ByteArray(64) { 0x22 })
+
+        // config.yaml بلا param صالح
+        File(voiceDir, "config.yaml").writeText("name: Salma\n")
+
+        val res = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "salma"
+        )
+        assertFalse(res.isSuccess)
+        assertEquals(
+            AcapelaPackageResolver.ResolutionStatus.MULTIPLE_CANDIDATES,
+            res.status
+        )
+    }
+
+    @Test
+    fun resolvePackage_multipleHexFiles_foreignParam_rejected() {
+        val voiceDir = tempDir("multi_hex_foreign_param")
+        File(voiceDir, "ar_sa_hd_salma.bvcu.ini")
+            .writeText(sampleIni("salma"))
+        File(voiceDir, "ar_sa_hd_salma.bvcu.inf")
+            .writeText(sampleInf("Salma"))
+        File(voiceDir, "salma_lf").mkdirs()
+        File(voiceDir, "salma_lf/salma.bvcu").writeBytes(ByteArray(128))
+
+        File(voiceDir, "0x00111111").writeBytes(ByteArray(64) { 0x11 })
+        File(voiceDir, "0x00222222").writeBytes(ByteArray(64) { 0x22 })
+
+        // config.yaml يحوي param لصوت آخر (مهدي) بينما المطلوب سلمى
+        File(voiceDir, "config.yaml").writeText(
+            "name: Salma\n" +
+                "param: \"mehdi22k_ns,test@example.com,0123456789abcdef\"\n"
+        )
+
+        val res = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "salma"
+        )
+        assertFalse(res.isSuccess)
+        assertEquals(
+            AcapelaPackageResolver.ResolutionStatus.MULTIPLE_CANDIDATES,
+            res.status
+        )
+    }
 }

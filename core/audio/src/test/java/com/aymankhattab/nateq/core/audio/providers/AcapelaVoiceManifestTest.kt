@@ -1058,4 +1058,38 @@ class AcapelaVoiceManifestTest {
         assertEquals("Mehdi", voices.first().id)
     }
 
+    @Test
+    fun compareVoiceFilesWithManifest_reportsMissingFilesByName() {
+        val voiceDir = tempFolder.newFolder("SalmaComparison")
+        File(voiceDir, "Salma.inf").writeText("[Voice]\nSpeaker=Salma\n")
+        File(voiceDir, "salma.bvcu").writeBytes(ByteArray(100))
+        File(voiceDir, "config.yaml").writeText(
+            "param: Salma,a@b.com,1122334455667788\n"
+        )
+
+        val comp = AcapelaVoiceManifest.compareVoiceFilesWithManifest(
+            voiceDir = voiceDir,
+            speakerHint = "salma"
+        )
+        assertEquals(3, comp.presentCount)
+        assertEquals(50, comp.expectedCount)
+        assertTrue(comp.missingFiles.isNotEmpty())
+        assertTrue(
+            "يجب أن يظهر ملف roots.dico بالاسم",
+            comp.missingFiles.contains("roots.dico")
+        )
+        assertTrue(
+            "يجب أن يظهر ملف pos.dico بالاسم",
+            comp.missingFiles.contains("pos.dico")
+        )
+        assertTrue(
+            "يجب أن يظهر ملف engines.yaml بالاسم",
+            comp.missingFiles.contains("engines.yaml")
+        )
+        assertTrue(
+            comp.presentFiles.any {
+                it.first == "Salma.inf" && it.second > 0L
+            }
+        )
+    }
 }

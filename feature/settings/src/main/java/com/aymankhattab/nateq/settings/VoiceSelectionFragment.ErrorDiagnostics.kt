@@ -1,5 +1,6 @@
 package com.aymankhattab.nateq.settings
 
+import com.aymankhattab.nateq.core.audio.providers.AcapelaPackageResolver
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.app.Dialog
@@ -941,204 +942,9 @@ internal suspend fun VoiceSelectionFragment.buildDiagnosticsInfo(
         sb.appendLine("")
 
         // ── المحركات المدمجة (ع٢٩-8 بند 5) ──────────────────────────────
-        sb.appendLine("--- المحركات المدمجة ---")
-        val embeddedEngines = listOf(
-            EmbeddedEngineDiag(
-                id = VocalizerEmbeddedVoiceProvider.PROVIDER_ID,
-                name = "Vocalizer Ex 2",
-                storageEngine =
-                    com.aymankhattab.nateq.core.audio.providers
-                        .EmbeddedStorage.Engine.VOCALIZER
-            ),
-            EmbeddedEngineDiag(
-                id = MicrosoftEmbeddedVoiceProvider.PROVIDER_ID,
-                name = "Microsoft Neural",
-                storageEngine =
-                    com.aymankhattab.nateq.core.audio.providers
-                        .EmbeddedStorage.Engine.MICROSOFT
-            ),
-            EmbeddedEngineDiag(
-                id = AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
-                name = "Acapela",
-                storageEngine =
-                    com.aymankhattab.nateq.core.audio.providers
-                        .EmbeddedStorage.Engine.ACAPELA
-            )
+        sb.append(
+            buildEmbeddedEnginesDiagnosticsSection(context, ttsSnapshot)
         )
-        embeddedEngines.forEach { diag ->
-            val status = EngineStatusRegistry.statusOf(diag.id)
-            val stateLabel = status?.state?.let {
-                EngineStatusRegistry.labelAr(it)
-            } ?: "غير معروف"
-            var lastError = status?.lastError ?: "لا يوجد"
-            var code = status?.code ?: "—"
-
-            val searchDirs =
-                com.aymankhattab.nateq.core.audio.providers
-                    .EmbeddedStorage.allSearchDirs(
-                        context,
-                        diag.storageEngine
-                    )
-            val paths = searchDirs.map { it.absolutePath }
-                .joinToString("\n    ")
-            val totalSize = searchDirs.sumOf { dirSize(it) }
-            val sizeText = formatSize(totalSize)
-
-            val voiceReports = mutableListOf<String>()
-            if (diag.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID) {
-                val voiceDirs = searchDirs.asSequence()
-                    .filter { it.isDirectory }
-                    .flatMap { dir ->
-                        dir.listFiles { f -> f.isDirectory }?.asSequence()
-                            ?: emptySequence()
-                    }
-                    .filter { vd ->
-                        !vd.name.equals("userdicos", ignoreCase = true)
-                    }
-                    .distinctBy { it.name.lowercase(Locale.ROOT) }
-                    .toList()
-
-                val voiceFileCounts = voiceDirs.associateWith { vd ->
-                    vd.walkTopDown().filter { it.isFile }.count()
-                }
-                val maxFiles = voiceFileCounts.values.maxOrNull() ?: 0
-
-                for (vDir in voiceDirs) {
-                    val vName = vDir.name
-                    val count = voiceFileCounts[vDir] ?: 0
-                    val yamlFile = File(vDir, "config.yaml")
-                    val exists = yamlFile.isFile && yamlFile.exists()
-                    val yamlDesc = if (exists) {
-                        "${yamlFile.length()} بايت"
-                    } else {
-                        "غير موجود"
-                    }
-                    val regVal = AcapelaVoiceManifest.resolveRegistration(vDir)
-                    val masked = maskRegistration(regVal)
-                    val isRegValid = regVal.isNotBlank() &&
-                        AcapelaVoiceManifest.isRegistrationMetadata(regVal)
-                    val regDesc = when {
-                        isRegValid -> "مسجّل بنجاح ($masked)"
-                        regVal.isNotBlank() ->
-                            "مسجّل بقيمة غير قياسية ($masked)"
-                        else -> "غير مسجّل"
-                    }
-                    val vStatus = EngineStatusRegistry.getVoiceStatus(
-                        diag.id,
-                        vName
-                    )
-                    val loadableDesc = when {
-                        vStatus?.isReady == true -> "جاهز للتحميل"
-                        vStatus?.isReady == false ->
-                            "فشل التحميل (${vStatus.code ?: "خطأ"})"
-                        exists && isRegValid -> "قابل للتحميل"
-                        else -> "غير قابل للتحميل"
-                    }
-                    val diffDesc = if (maxFiles > 0 && count < maxFiles) {
-                        "$count ملف (ناقص ${maxFiles - count} مقارنة " +
-                            "بالأصوات الكاملة: $count/$maxFiles)"
-                    } else {
-                        "$count ملف"
-                    }
-                    voiceReports.add(
-                        "  صوت $vName:\n" +
-                            "    - config.yaml: موجود=" +
-                            (if (exists) "نعم" else "لا") +
-                            " | حجم=$yamlDesc | " +
-                            "مسار=${yamlFile.absolutePath} | " +
-                            "التسجيل=$masked\n" +
-                            "    - حالة تسجيل $vName: $regDesc\n" +
-                            "    - اكتمال الملفات: $diffDesc\n" +
-                            "    - إمكانية التحميل: $loadableDesc"
-                    )
-                }
-            }
-
-            sb.appendLine("محرك: ${diag.name} (${diag.id})")
-            sb.appendLine("  الحالة: $stateLabel")
-            sb.appendLine("  الرمز: $code")
-            sb.appendLine("  آخر خطأ: $lastError")
-            sb.appendLine("  المسارات:\n    $paths")
-            sb.appendLine("  الحجم الكلي: $sizeText")
-            if (diag.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID) {
-                val rawSig = AcapelaVoiceDiagnostics
-                    .getAppSignatureSha256(context)
-                val maskedSig = AcapelaVoiceDiagnostics
-                    .maskMiddle(rawSig, 8, 8)
-                val rawDevId = AcapelaVoiceDiagnostics
-                    .getDeviceId(context)
-                val maskedDevId = AcapelaVoiceDiagnostics
-                    .maskMiddle(rawDevId, 4, 4)
-                val archInfo = AcapelaVoiceDiagnostics.getArchInfo()
-
-                sb.appendLine("  اسم حزمة التطبيق: ${context.packageName}")
-                sb.appendLine(
-                    "  بصمة توقيع التطبيق (SHA-256): $maskedSig"
-                )
-                sb.appendLine("  معرف الجهاز: $maskedDevId")
-                sb.appendLine("  المعمارية الحالية: $archInfo")
-                sb.appendLine(
-                    "  مكتبات Acapela الأصلية (64/32 بت): " +
-                        "متوفرة للمعماريتين"
-                )
-                val stageDir = File(context.cacheDir, "acapela_stage")
-                if (stageDir.exists() && stageDir.isDirectory) {
-                    val stageCount = stageDir.listFiles()?.size ?: 0
-                    sb.appendLine(
-                        "  مجلد تجهيز الأصوات: " +
-                            "${stageDir.absolutePath} ($stageCount ملف)"
-                    )
-                }
-                AcapelaVoiceDiagnostics.runDiagnosticProbe(context)
-                val fullReport =
-                    AcapelaVoiceDiagnostics.buildAcapelaFullReport(context)
-                // [بناء 10730] نُحصر القسم بعلامات كي يُنقل إلى صدارة
-                // التقرير المُشارَك قبل تطبيق سقف الـ 60 ألف حرف.
-                sb.appendLine(
-                    AcapelaVoiceDiagnostics.ACAPELA_REPORT_START
-                )
-                sb.appendLine(fullReport)
-                AcapelaVoiceDiagnostics.appendAcapelaLatencyAndDeviceProfile(
-                    sb, context
-                )
-                sb.appendLine(AcapelaVoiceDiagnostics.ACAPELA_REPORT_END)
-
-                val isAcapelaFallback = (ttsSnapshot?.getBoolean(
-                    TtsDiagnosticsProvider.KEY_ACAPELA_FALLBACK_ACTIVE,
-                    false
-                ) == true) ||
-                    SpeechFallbackTracker.isAcapelaFallbackActive()
-                if (isAcapelaFallback) {
-                    val fbVoice = ttsSnapshot?.getString(
-                        TtsDiagnosticsProvider.KEY_ACAPELA_FALLBACK_VOICE
-                    ) ?: SpeechFallbackTracker.acapelaFallbackVoice ?:
-                        "Laila"
-                    val fbEngine = ttsSnapshot?.getString(
-                        TtsDiagnosticsProvider.KEY_ACAPELA_FALLBACK_ENGINE
-                    ) ?: SpeechFallbackTracker.acapelaFallbackEngine ?:
-                        "vocalizer_embedded"
-                    val fbReason = ttsSnapshot?.getString(
-                        TtsDiagnosticsProvider.KEY_ACAPELA_FALLBACK_REASON
-                    ) ?: SpeechFallbackTracker.acapelaFallbackReason ?:
-                        "فشل نطق Acapela"
-                    sb.appendLine(
-                        "  حالة الصوت الحالي: بديل (Fallback) بسبب " +
-                            "تعثّر Acapela"
-                    )
-                    sb.appendLine(
-                        "  الصوت البديل النشط: $fbVoice ($fbEngine)"
-                    )
-                    sb.appendLine("  سبب التحويل للبديل: $fbReason")
-                    sb.appendLine(
-                        "  تنبيه: لا يُخفى فشل Acapela بوجود صوت بديل"
-                    )
-                }
-            }
-            voiceReports.forEach { rep ->
-                sb.appendLine(rep)
-            }
-            sb.appendLine("")
-        }
 
         // ── سجل نطق محرك Lord TTS وتتبع البديل (آخر 200 نطق) ────────
         sb.appendLine(
@@ -1698,5 +1504,296 @@ internal fun VoiceSelectionFragment.retryEngineSwitch(ctx: Context) {
             }
         }
     }
+}
+
+internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
+    context: Context,
+    ttsSnapshot: Bundle? = null
+): String {
+    val sb = StringBuilder()
+    sb.appendLine("--- المحركات المدمجة ---")
+    val embeddedEngines = listOf(
+        EmbeddedEngineDiag(
+            id = VocalizerEmbeddedVoiceProvider.PROVIDER_ID,
+            name = "Vocalizer Ex 2",
+            storageEngine =
+                com.aymankhattab.nateq.core.audio.providers
+                    .EmbeddedStorage.Engine.VOCALIZER
+        ),
+        EmbeddedEngineDiag(
+            id = MicrosoftEmbeddedVoiceProvider.PROVIDER_ID,
+            name = "Microsoft Neural",
+            storageEngine =
+                com.aymankhattab.nateq.core.audio.providers
+                    .EmbeddedStorage.Engine.MICROSOFT
+        ),
+        EmbeddedEngineDiag(
+            id = AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+            name = "Acapela",
+            storageEngine =
+                com.aymankhattab.nateq.core.audio.providers
+                    .EmbeddedStorage.Engine.ACAPELA
+        )
+    )
+    embeddedEngines.forEach { diag ->
+        val status = EngineStatusRegistry.statusOf(diag.id)
+        var stateLabel = status?.state?.let {
+            EngineStatusRegistry.labelAr(it)
+        } ?: "غير معروف"
+        var lastError = status?.lastError ?: "لا يوجد"
+        var code = status?.code ?: "—"
+
+        val searchDirs =
+            com.aymankhattab.nateq.core.audio.providers
+                .EmbeddedStorage.allSearchDirs(
+                    context,
+                    diag.storageEngine
+                )
+        val paths = searchDirs.map { it.absolutePath }
+            .joinToString("\n    ")
+        val totalSize = searchDirs.sumOf { dirSize(it) }
+        val sizeText = formatSize(totalSize)
+
+        val voiceReports = mutableListOf<String>()
+        if (diag.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID) {
+            val voiceDirs = searchDirs.asSequence()
+                .filter { it.isDirectory }
+                .flatMap { dir ->
+                    dir.listFiles { f -> f.isDirectory }?.asSequence()
+                        ?: emptySequence()
+                }
+                .filter { vd ->
+                    !vd.name.equals("userdicos", ignoreCase = true)
+                }
+                .distinctBy { it.name.lowercase(Locale.ROOT) }
+                .toList()
+
+            val voiceFileCounts = voiceDirs.associateWith { vd ->
+                vd.walkTopDown().filter { it.isFile }.count()
+            }
+            val maxFiles = voiceFileCounts.values.maxOrNull() ?: 0
+            val failedVoices =
+                mutableListOf<Pair<String, Pair<String, String>>>()
+
+            for (vDir in voiceDirs) {
+                val vName = vDir.name
+                val count = voiceFileCounts[vDir] ?: 0
+                val yamlFile = File(vDir, "config.yaml")
+                val exists = yamlFile.isFile && yamlFile.exists()
+                val yamlDesc = if (exists) {
+                    "${yamlFile.length()} بايت"
+                } else {
+                    "غير موجود"
+                }
+                val regVal = AcapelaVoiceManifest.resolveRegistration(vDir)
+                val masked = maskRegistration(regVal)
+                val isRegValid = regVal.isNotBlank() &&
+                    AcapelaVoiceManifest.isRegistrationMetadata(regVal)
+                val regDesc = when {
+                    isRegValid -> "مسجّل بنجاح ($masked)"
+                    regVal.isNotBlank() ->
+                        "مسجّل بقيمة غير قياسية ($masked)"
+                    else -> "غير مسجّل"
+                }
+                val vStatus = EngineStatusRegistry.getVoiceStatus(
+                    diag.id,
+                    vName
+                )
+                var isVoiceFailed = false
+                var voiceFailCode = ""
+                var voiceFailReason = ""
+                when {
+                    vStatus?.isReady == false -> {
+                        isVoiceFailed = true
+                        voiceFailCode = vStatus.code ?: "ERR"
+                        voiceFailReason = vStatus.errorMessage
+                            ?: vStatus.code ?: "فشل التحميل"
+                    }
+                    vStatus?.isReady != true -> {
+                        val pkgRes = AcapelaPackageResolver.resolvePackage(
+                            voiceDir = vDir,
+                            expectedSpeakerHint = vName
+                        )
+                        if (!pkgRes.isSuccess) {
+                            isVoiceFailed = true
+                            voiceFailCode = pkgRes.status.name
+                            voiceFailReason = pkgRes.diagnosticReason
+                                .ifBlank { pkgRes.status.name }
+                        } else {
+                            val ver = AcapelaVoiceDiagnostics
+                                .verifyAuthenticVoicePackage(
+                                    voiceDir = vDir,
+                                    expectedSpeakerHint = vName
+                                )
+                            if (!ver.ok) {
+                                isVoiceFailed = true
+                                voiceFailCode = ver.state.name
+                                voiceFailReason = ver.issues.firstOrNull()
+                                    ?.let {
+                                        "${it.dependency}: ${it.reason}"
+                                    } ?: ver.state.name
+                            }
+                        }
+                    }
+                }
+                if (isVoiceFailed) {
+                    failedVoices.add(
+                        vName to (voiceFailCode to voiceFailReason)
+                    )
+                }
+
+                val loadableDesc = when {
+                    vStatus?.isReady == true -> "جاهز للتحميل"
+                    vStatus?.isReady == false ->
+                        "فشل التحميل (${vStatus.code ?: "خطأ"})"
+                    exists && isRegValid -> "قابل للتحميل"
+                    else -> "غير قابل للتحميل"
+                }
+                val diffDesc = if (maxFiles > 0 && count < maxFiles) {
+                    "$count ملف (ناقص ${maxFiles - count} مقارنة " +
+                        "بالأصوات الكاملة: $count/$maxFiles)"
+                } else {
+                    "$count ملف"
+                }
+
+                val comp = AcapelaVoiceManifest
+                    .compareVoiceFilesWithManifest(vDir, vName)
+                val presentList = comp.presentFiles
+                    .joinToString("\n") { pair ->
+                        val redName = AcapelaVoiceDiagnostics
+                            .redactSensitiveText(pair.first)
+                        val size = pair.second
+                        "        - $redName ($size بايت)"
+                    }
+                val missingList = if (comp.missingFiles.isEmpty()) {
+                    "        (لا توجد ملفات ناقصة)"
+                } else {
+                    comp.missingFiles.joinToString("\n") { mName ->
+                        val redM = AcapelaVoiceDiagnostics
+                            .redactSensitiveText(mName)
+                        "        - $redM"
+                    }
+                }
+                val compDesc = "    - مقارنة حزمة الملفات " +
+                    "(${comp.presentCount} من أصل " +
+                    "${comp.expectedCount} ملفاً):\n" +
+                    "      * الملفات الموجودة (${comp.presentCount}):\n" +
+                    presentList + "\n" +
+                    "      * الملفات الناقصة " +
+                    "(${comp.missingFiles.size}):\n" +
+                    missingList
+
+                voiceReports.add(
+                    "  صوت $vName:\n" +
+                        "    - config.yaml: موجود=" +
+                        (if (exists) "نعم" else "لا") +
+                        " | حجم=$yamlDesc | " +
+                        "مسار=${yamlFile.absolutePath} | " +
+                        "التسجيل=$masked\n" +
+                        "    - حالة تسجيل $vName: $regDesc\n" +
+                        "    - اكتمال الملفات: $diffDesc\n" +
+                        "    - إمكانية التحميل: $loadableDesc\n" +
+                        compDesc
+                )
+            }
+
+            if (failedVoices.isNotEmpty()) {
+                val failedCount = failedVoices.size
+                val totalCount = voiceDirs.size
+                val primaryReason = failedVoices.first().second.second
+                val primaryCode = failedVoices.first().second.first
+                stateLabel = "فشل $failedCount من $totalCount " +
+                    "أصوات: $primaryReason"
+                code = primaryCode
+                if (lastError == "لا يوجد" || lastError.isBlank()) {
+                    lastError = primaryReason
+                }
+            }
+        }
+
+        sb.appendLine("محرك: ${diag.name} (${diag.id})")
+        sb.appendLine("  الحالة: $stateLabel")
+        sb.appendLine("  الرمز: $code")
+        sb.appendLine("  آخر خطأ: $lastError")
+        sb.appendLine("  المسارات:\n    $paths")
+        sb.appendLine("  الحجم الكلي: $sizeText")
+        if (diag.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID) {
+            val rawSig = AcapelaVoiceDiagnostics
+                .getAppSignatureSha256(context)
+            val maskedSig = AcapelaVoiceDiagnostics
+                .maskMiddle(rawSig, 8, 8)
+            val rawDevId = AcapelaVoiceDiagnostics
+                .getDeviceId(context)
+            val maskedDevId = AcapelaVoiceDiagnostics
+                .maskMiddle(rawDevId, 4, 4)
+            val archInfo = AcapelaVoiceDiagnostics.getArchInfo()
+
+            sb.appendLine("  اسم حزمة التطبيق: ${context.packageName}")
+            sb.appendLine(
+                "  بصمة توقيع التطبيق (SHA-256): $maskedSig"
+            )
+            sb.appendLine("  معرف الجهاز: $maskedDevId")
+            sb.appendLine("  المعمارية الحالية: $archInfo")
+            sb.appendLine(
+                "  مكتبات Acapela الأصلية (64/32 بت): " +
+                    "متوفرة للمعماريتين"
+            )
+            val stageDir = File(context.cacheDir, "acapela_stage")
+            if (stageDir.exists() && stageDir.isDirectory) {
+                val stageCount = stageDir.listFiles()?.size ?: 0
+                sb.appendLine(
+                    "  مجلد تجهيز الأصوات: " +
+                        "${stageDir.absolutePath} ($stageCount ملف)"
+                )
+            }
+            AcapelaVoiceDiagnostics.runDiagnosticProbe(context)
+            val fullReport =
+                AcapelaVoiceDiagnostics.buildAcapelaFullReport(context)
+            sb.appendLine(
+                AcapelaVoiceDiagnostics.ACAPELA_REPORT_START
+            )
+            sb.appendLine(fullReport)
+            AcapelaVoiceDiagnostics.appendAcapelaLatencyAndDeviceProfile(
+                sb, context
+            )
+            sb.appendLine(AcapelaVoiceDiagnostics.ACAPELA_REPORT_END)
+
+            val isAcapelaFallback = (ttsSnapshot?.getBoolean(
+                TtsDiagnosticsProvider.KEY_ACAPELA_FALLBACK_ACTIVE,
+                false
+            ) == true) ||
+                SpeechFallbackTracker.isAcapelaFallbackActive()
+            if (isAcapelaFallback) {
+                val fbVoice = ttsSnapshot?.getString(
+                    TtsDiagnosticsProvider.KEY_ACAPELA_FALLBACK_VOICE
+                ) ?: SpeechFallbackTracker.acapelaFallbackVoice ?:
+                    "Laila"
+                val fbEngine = ttsSnapshot?.getString(
+                    TtsDiagnosticsProvider.KEY_ACAPELA_FALLBACK_ENGINE
+                ) ?: SpeechFallbackTracker.acapelaFallbackEngine ?:
+                    "vocalizer_embedded"
+                val fbReason = ttsSnapshot?.getString(
+                    TtsDiagnosticsProvider.KEY_ACAPELA_FALLBACK_REASON
+                ) ?: SpeechFallbackTracker.acapelaFallbackReason ?:
+                    "فشل نطق Acapela"
+                sb.appendLine(
+                    "  حالة الصوت الحالي: بديل (Fallback) بسبب " +
+                        "تعثّر Acapela"
+                )
+                sb.appendLine(
+                    "  الصوت البديل النشط: $fbVoice ($fbEngine)"
+                )
+                sb.appendLine("  سبب التحويل للبديل: $fbReason")
+                sb.appendLine(
+                    "  تنبيه: لا يُخفى فشل Acapela بوجود صوت بديل"
+                )
+            }
+        }
+        voiceReports.forEach { rep ->
+            sb.appendLine(rep)
+        }
+        sb.appendLine("")
+    }
+    return sb.toString()
 }
 

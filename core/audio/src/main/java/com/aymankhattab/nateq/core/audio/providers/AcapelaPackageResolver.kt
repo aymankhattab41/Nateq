@@ -311,7 +311,6 @@ object AcapelaPackageResolver {
             .lowercase(Locale.ROOT)
         val targetToken = AcapelaVoiceManifest.tokenOfIdentity(targetSpeaker)
 
-        var firstValidParam: String? = null
         for (yFile in candidateYamls.distinct()) {
             val content = runCatching {
                 yFile.readText(StandardCharsets.UTF_8)
@@ -320,9 +319,6 @@ object AcapelaPackageResolver {
             for (m in matches) {
                 val rawParam = m.groupValues.getOrNull(1)
                     ?.trim()?.ifBlank { null } ?: continue
-                if (firstValidParam == null) {
-                    firstValidParam = rawParam
-                }
                 val parsed = AcapelaVoiceManifest
                     .splitConfigYamlParam(rawParam)
                 if (parsed != null) {
@@ -336,10 +332,18 @@ object AcapelaPackageResolver {
                     ) {
                         return rawParam
                     }
+                } else {
+                    val cleanParam = rawParam.lowercase(Locale.ROOT)
+                    if (cleanParam.contains(targetSpeaker) ||
+                        (targetToken != null &&
+                            cleanParam.contains(targetToken))
+                    ) {
+                        return rawParam
+                    }
                 }
             }
         }
-        return firstValidParam
+        return null
     }
 
     /**
@@ -475,6 +479,13 @@ object AcapelaPackageResolver {
             ) {
                 return Pair(yamlMatches.first(), null)
             }
+            // اعتماد التسجيل من param في config.yaml مباشرة مع رصد
+            // تعدد الملفات السداسية كأمر معلوماتي بدلاً من رفض الصوت
+            val cleanSpeaker = AcapelaVoiceManifest
+                .cleanAcapelaSpeaker(expectedSpeaker)
+            val infoReason = "تم اعتماد التسجيل من config.yaml للصوت " +
+                "($cleanSpeaker) مع رصد تعدد ملفات الترخيص (${candidates.size})"
+            return Pair(candidates.first(), infoReason)
         }
 
         // 3) فحص تطابق كافة الملفات المرشحة بالمحتوى أو المفتاح (تسجيل موحد)
@@ -509,9 +520,7 @@ object AcapelaPackageResolver {
             }
             val sizeBytes = runCatching { f.length() }.getOrDefault(0L)
             val rejectReason = when {
-                nameMatch == "لا" &&
-                    contentMatch == "لا" &&
-                    yamlMatch == "لا" ->
+                nameMatch == "لا" && contentMatch == "لا" ->
                     "لا يطابق الاسم أو المحتوى أو config.yaml"
                 else -> "تعارض مع مرشح آخر بمفتاح مختلف"
             }
@@ -1232,6 +1241,7 @@ object AcapelaPackageResolver {
 
         val hexCandidate: File?
         val relation: PackageRelation?
+        var hexDiagReason: String? = null
 
         when {
             coLocatedHexList.size == 1 -> {
@@ -1249,6 +1259,7 @@ object AcapelaPackageResolver {
                 if (matched != null) {
                     hexCandidate = matched
                     relation = PackageRelation.CO_LOCATED
+                    hexDiagReason = diagReason
                 } else {
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
@@ -1283,6 +1294,7 @@ object AcapelaPackageResolver {
                 if (matched != null) {
                     hexCandidate = matched
                     relation = PackageRelation.NESTED
+                    hexDiagReason = diagReason
                 } else {
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
@@ -1317,6 +1329,7 @@ object AcapelaPackageResolver {
                 if (matched != null) {
                     hexCandidate = matched
                     relation = PackageRelation.PARENT_CONTAINER
+                    hexDiagReason = diagReason
                 } else {
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
@@ -1407,6 +1420,28 @@ object AcapelaPackageResolver {
                     }
                 }.orEmpty()
             }
+            directYaml != null -> {
+                findParamForSpeaker(
+                    canonicalVoiceDir, directYaml, expectedSpeaker
+                )?.let { rawParam ->
+                    val extracted = AcapelaVoiceManifest
+                        .extractRegistrationFromParam(rawParam)
+                    if (AcapelaVoiceManifest
+                            .isRegistrationMetadata(extracted)
+                    ) {
+                        extracted
+                    } else {
+                        val parsed = AcapelaVoiceManifest
+                            .splitConfigYamlParam(rawParam)
+                        if (parsed != null) {
+                            val comb = "${parsed.second}${parsed.third}"
+                            if (AcapelaVoiceManifest
+                                    .isRegistrationMetadata(comb)
+                            ) comb else ""
+                        } else ""
+                    }
+                }.orEmpty()
+            }
             else -> ""
         }
 
@@ -1415,7 +1450,9 @@ object AcapelaPackageResolver {
             hexCandidate
         ).distinct()
 
-        val reason = if (hasConflictingMetadata) {
+        val reason = if (!hexDiagReason.isNullOrBlank()) {
+            hexDiagReason
+        } else if (hasConflictingMetadata) {
             "تم اعتماد حزمة $expectedSpeaker الأصلية (${relation?.name}) " +
                 "وتجاهل ملف metadata المنسوخ المتعارض"
         } else {

@@ -2821,4 +2821,168 @@ object AcapelaVoiceManifest {
         if (country.isEmpty()) return ""
         return "$lang-${country.uppercase(Locale.ROOT)}"
     }
+
+    /**
+     * نتيجة مقارنة ملفات صوت Acapela مع القائمة القياسية لحزمة الأصوات الكاملة
+     * (لتفسير الفارق بين 28-32 ملفاً على Pixel و45-52 ملفاً على Samsung).
+     */
+    data class VoiceFileComparison(
+        val presentCount: Int,
+        val expectedCount: Int,
+        val presentFiles: List<Pair<String, Long>>,
+        val missingFiles: List<String>
+    )
+
+    /**
+     * القائمة القياسية لملفات حزمة صوت Acapela الكاملة (حتى 50 ملفاً).
+     * تشمل ملفات التوصيف والتهيئة وبيانات الصوت وNLP والقواميس الموسعة.
+     */
+    fun getFullPackageExpectedFiles(
+        speakerHint: String = "salma",
+        langCode: String = "ar_sa"
+    ): List<String> {
+        val spk = cleanAcapelaSpeaker(speakerHint).lowercase(Locale.ROOT)
+            .ifBlank { "voice" }
+        val lang = langCode.lowercase(Locale.ROOT)
+        return listOf(
+            // 1. ملفات التوصيف والترخيص والتهيئة الأساسية (7)
+            "config.yaml",
+            "engines.yaml",
+            "voicelist",
+            "${spk}_lf.txt",
+            "${spk}.inf",
+            "${spk}.ini",
+            "0x_license",
+            // 2. ملفات الصوت والبيانات (7)
+            "${spk}.bvcu",
+            "${spk}.bvcu.nuul",
+            "${spk}.dat",
+            "${spk}.bnf",
+            "${spk}.pho",
+            "${spk}.mdd",
+            "${spk}.hdr",
+            // 3. ملفات المعالجة اللغوية NLP (18)
+            "$lang.bnx",
+            "$lang.dca",
+            "$lang.ldi",
+            "$lang.oso",
+            "$lang.trz",
+            "${lang}_cp.cma",
+            "${lang}_e_arq.dca",
+            "${lang}_hd.bnx",
+            "${lang}_hde_arq.dca",
+            "${lang}_iv.trz.gra",
+            "${lang}_oov.trz.gra",
+            "${lang}_smiley.ldi",
+            "${lang}_unplugged.bnx",
+            "${lang}_unplugged.dca",
+            "${lang}_unplugged.ldi",
+            "${lang}_utf8.cma",
+            "${lang}_utf8.dca",
+            "user.userdico",
+            // 4. قواميس النطق ومعاجم الاستثناءات (8)
+            "$lang.dico",
+            "$lang.userdico",
+            "pos.dico",
+            "roots.dico",
+            "exceptions.dico",
+            "abbreviations.dico",
+            "phonemes.dico",
+            "lexicon.dico",
+            // 5. ملفات التوجيه الصوتي والخصائص الموسعة (10)
+            "${spk}.phm",
+            "${spk}.ivx",
+            "${spk}.mbr",
+            "${spk}.slv",
+            "${spk}.sll",
+            "${spk}.alf",
+            "${spk}.erf",
+            "${spk}.lpc",
+            "${spk}.ann",
+            "${spk}.pro"
+        )
+    }
+
+    /**
+     * مقارنة ملفات مجلد الصوت مع القائمة القياسية للحزمة الكاملة
+     * وإعادة أسماء وأحجام الملفات الموجودة والملفات الناقصة.
+     */
+    fun compareVoiceFilesWithManifest(
+        voiceDir: File,
+        speakerHint: String = ""
+    ): VoiceFileComparison {
+        if (!voiceDir.exists() || !voiceDir.isDirectory) {
+            val expected = getFullPackageExpectedFiles(speakerHint)
+            return VoiceFileComparison(
+                presentCount = 0,
+                expectedCount = expected.size,
+                presentFiles = emptyList(),
+                missingFiles = expected
+            )
+        }
+
+        val presentFiles = voiceDir.walkTopDown()
+            .filter { it.isFile && !it.name.startsWith(".") }
+            .map { file ->
+                val rel = file.relativeToOrSelf(voiceDir).path
+                    .replace('\\', '/')
+                Pair(rel, file.length())
+            }
+            .sortedBy { it.first }
+            .toList()
+
+        val spk = speakerHint.ifBlank {
+            cleanAcapelaSpeaker(voiceDir.name)
+        }
+        val expected = getFullPackageExpectedFiles(spk)
+
+        val presentNameSet = presentFiles.map {
+            it.first.substringAfterLast('/').lowercase(Locale.ROOT)
+        }.toSet()
+
+        val missing = expected.filter { exp ->
+            val expClean = exp.lowercase(Locale.ROOT)
+            when {
+                expClean == "0x_license" -> {
+                    !presentFiles.any {
+                        it.first.substringAfterLast('/').startsWith("0x")
+                    }
+                }
+                expClean.endsWith(".inf") -> {
+                    !presentFiles.any {
+                        it.first.endsWith(".inf", ignoreCase = true)
+                    }
+                }
+                expClean.endsWith(".ini") -> {
+                    !presentFiles.any {
+                        it.first.endsWith(".ini", ignoreCase = true)
+                    }
+                }
+                expClean.endsWith(".bvcu") -> {
+                    !presentFiles.any {
+                        it.first.endsWith(".bvcu", ignoreCase = true) &&
+                            !it.first.endsWith(".nuul", ignoreCase = true)
+                    }
+                }
+                expClean.contains(".nuul") -> {
+                    !presentFiles.any {
+                        it.first.contains(".nuul", ignoreCase = true)
+                    }
+                }
+                expClean.endsWith("_lf.txt") -> {
+                    !presentFiles.any {
+                        it.first.endsWith("_lf.txt", ignoreCase = true)
+                    }
+                }
+                else -> expClean !in presentNameSet
+            }
+        }
+
+        return VoiceFileComparison(
+            presentCount = presentFiles.size,
+            expectedCount = expected.size,
+            presentFiles = presentFiles,
+            missingFiles = missing
+        )
+    }
 }
