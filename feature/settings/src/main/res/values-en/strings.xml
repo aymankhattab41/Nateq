@@ -752,6 +752,9 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.198 — إخراج قراءة القرص من أقفال القاموس واختبارات حارسة لمراجعة الإعدادات وملف .bak
+  • Moved dictionary file fingerprinting and Aho-Corasick matcher construction outside the state lock, with CAS publishing and a test guard against disk access under the lock.
+  • Added guards for settings revision after a simulated process restart and for reading .bak only on corrupt XML under the shared lock.
 1.6.197 — إكمال ترحيل عملاء TextToSpeech إلى العميل المشترك
   • Migrated both AnnouncementSpeaker constructors, the VoiceCatalog probe, both SystemVoiceProvider paths and TtsSettingsAutomation to SharedTtsClient, releasing references through the ref counter instead of direct shutdown.
   • Added client invalidation on rebind after failure or timeout so a fresh engine bind replaces a stuck client, while keeping the Vocalizer failure alert standalone for its dedicated lifecycle.

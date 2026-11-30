@@ -35,6 +35,12 @@ data class DictOutput(
  * قاموس النطق الشخصي الموحد — يطبق مرة واحدة على النص الخام قبل أي معالجة.
  * المطابقة حساسة للتشكيل افتراضياً (مع تكافؤ Unicode القانوني وتجاهل
  * التطويل التجميلي فقط)، وتُطبَّق في جميع النطاقات وأوضاع الحدود.
+ *
+ * **عقد الأقفال:** لا عملية قرص داخل `synchronized(this)` (قفل حالة
+ * القاموس). تُقرأ بصمة الملف ويُبنى مطابق Aho-Corasick خارج القفل، والقفل
+ * لا يُستخدم إلا لمقارنة البصمة وتبديل مراجع الكاش، ثم يُنشر المطابق ذرّياً
+ * بمقارنة الإصدار قبل النشر (CAS). أمّا `storageLock` فهو قفل معاملات كتابة
+ * مستقل يبقى محتجزاً أثناء الكتابة الذرية للملف، ولا يخالط قفل الحالة.
  */
 open class PronunciationDictionary(private val context: Context) {
 
@@ -253,8 +259,36 @@ open class PronunciationDictionary(private val context: Context) {
         val machine: UnifiedAhoCorasick
     )
 
+    /** بصمة ملف تُؤخذ خارج القفل؛ لا تُقرأ داخل قفل حالة القاموس. */
+    private data class FileStamp(
+        val exists: Boolean,
+        val length: Long,
+        val lastModified: Long
+    )
+
+    /** لقطة حالة كاملة لبناء المطابق خارج القفل ثم نشره بـCAS. */
+    private data class MatcherInputs(
+        val version: Long,
+        val standaloneMaxLength: Int,
+        val caseInsensitive: Boolean,
+        val entries: Map<String, String>,
+        val scopes: Map<String, Map<String, String>>,
+        val modes: Map<String, String>,
+        val vLangs: Map<String, String>
+    )
+
     @Volatile
     private var cache: MachineCache? = null
+
+    /** خطاف اختباري يُستدعى قبل كل قراءة قرص في مسار القاموس. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    var diskReadProbeForTesting: (() -> Unit)? = null
+
+    /** خطاف اختباري يُستدعى قبل بناء مطابق Aho-Corasick. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    var matcherBuildProbeForTesting: (() -> Unit)? = null
 
     /** المجزّئ عديم الحالة؛ يُعاد استخدامه بدل إنشائه لكل تطبيق قاموس. */
     private val sharedSegmenter: LanguageSegmenter by lazy {
@@ -286,23 +320,23 @@ open class PronunciationDictionary(private val context: Context) {
         com.google.gson.reflect.TypeToken<Map<String, String>>() {}.type
 
     init {
-        if (!loadFromFile()) {
+        if (!loadFromFile(force = true)) {
             val prefs = openPrefs()
             migrateFromPrefs(prefs)
         }
     }
 
-    /** فحص الملف وقراءته وتحليله تتم خارج القفل؛ الاستبدال وحده داخل القفل. */
+    /**
+     * البصمة تُقرأ خارج القفل، والمقارنة والتبديل داخل القفل فقط.
+     * لا عملية ملف داخل `synchronized(this)` — انظر عقد الأقفال أعلى الصنف.
+     */
     open fun reloadIfChanged(): Boolean {
         if (!dictFile.exists()) return false
-        val lm = dictFile.lastModified()
-        val len = dictFile.length()
-        if (lm == lastFileModified && len == lastFileLength) return false
-        return loadFromFile()
+        return loadFromFile(force = false)
     }
 
     fun reload() {
-        if (!loadFromFile()) {
+        if (!loadFromFile(force = true)) {
             synchronized(this) {
                 lastFileModified = -1L
                 lastFileLength = -1L
@@ -314,24 +348,67 @@ open class PronunciationDictionary(private val context: Context) {
 
     /**
      * يبني مصفوفة مطابقة القاموس (Aho-Corasick) مسبقاً في خيط خلفي حتى لا
-     * تدفعها أول جملة بعد الإقلاع أو بعد تعديل القاموس. يعيد الاستخدام إن
-     * كان الكاش صالحاً؛ ويُعاد البناء فقط عند تغيّر الإصدار/الحالة.
+     * تدفعها أول جملة بعد الإقلاع أو بعد تعديل القاموس. القراءة والبناء
+     * خارج القفل، والنشر ذرّي بمقارنة الإصدار (CAS).
      */
     open fun prebuildMatcher() {
-        synchronized(this) {
-            reloadIfChanged()
-            val cached = cache
-            if (cached != null && cached.version == version &&
-                cached.standaloneMaxLength == standaloneMaxLength &&
-                cached.caseInsensitive == caseInsensitive
-            ) {
-                return
+        reloadIfChanged()
+        currentMatcher()
+    }
+
+    /**
+     * يبني المطابق من لقطة حالة كاملة خارج القفل، ثم ينشره تحت القفل بعد
+     * التحقق أن الإصدار/الحالة لم تتغيّر أثناء البناء. إن تغيّرت يُعاد
+     * البناء من اللقطة الجديدة؛ لا بناء ولا قرص داخل القفل أبداً.
+     */
+    private fun currentMatcher(): UnifiedAhoCorasick {
+        while (true) {
+            val inputs = synchronized(this) {
+                val cached = cache
+                if (cached != null && cached.version == version &&
+                    cached.standaloneMaxLength == standaloneMaxLength &&
+                    cached.caseInsensitive == caseInsensitive
+                ) {
+                    return cached.machine
+                }
+                MatcherInputs(
+                    version, standaloneMaxLength, caseInsensitive,
+                    entries, langEntries, matchModes, valueLangs
+                )
             }
-            val outputs = buildAllOutputs(caseInsensitive)
-            val machine = UnifiedAhoCorasick(outputs, caseInsensitive)
-            cache = MachineCache(
-                version, standaloneMaxLength, caseInsensitive, machine
+            matcherBuildProbeForTesting?.invoke()
+            val machine = UnifiedAhoCorasick(
+                buildAllOutputs(
+                    inputs.entries, inputs.scopes, inputs.modes,
+                    inputs.vLangs, inputs.caseInsensitive
+                ),
+                inputs.caseInsensitive
             )
+            val built = MachineCache(
+                inputs.version, inputs.standaloneMaxLength,
+                inputs.caseInsensitive, machine
+            )
+            val published = synchronized(this) {
+                if (version != inputs.version ||
+                    standaloneMaxLength != inputs.standaloneMaxLength ||
+                    caseInsensitive != inputs.caseInsensitive
+                ) {
+                    null // CAS فشل: الحالة تغيّرت أثناء البناء
+                } else {
+                    val existing = cache
+                    if (existing != null && existing.version == version &&
+                        existing.standaloneMaxLength ==
+                            standaloneMaxLength &&
+                        existing.caseInsensitive == caseInsensitive
+                    ) {
+                        existing.machine
+                    } else {
+                        cache = built
+                        built.machine
+                    }
+                }
+            }
+            if (published != null) return published
         }
     }
 
@@ -371,16 +448,16 @@ open class PronunciationDictionary(private val context: Context) {
         }
     }
 
-    @Synchronized
     private fun migrateFromPrefs(
         prefs: android.content.SharedPreferences
     ) {
-        if (dictFile.exists()) return
+        // الترحيل كله خارج قفل الحالة؛ commitTransaction يدير أقفاله.
+        if (stampOf(dictFile).exists) return
         val json = prefs.getString(KEY_DICT, null)
         if (json.isNullOrBlank() || json == "{}") return
 
         try {
-            if (!legacyBackupFile.exists()) {
+            if (!stampOf(legacyBackupFile).exists) {
                 legacyBackupFile.writeText(json, Charsets.UTF_8)
             }
 
@@ -412,21 +489,7 @@ open class PronunciationDictionary(private val context: Context) {
         if (text.isEmpty()) return text
         reloadIfChanged()
 
-        val held = synchronized(this) {
-            val cached = cache
-            if (cached != null && cached.version == version &&
-                cached.standaloneMaxLength == standaloneMaxLength &&
-                cached.caseInsensitive == caseInsensitive
-            ) {
-                cached
-            } else {
-                val outputs = buildAllOutputs(caseInsensitive)
-                val machine = UnifiedAhoCorasick(outputs, caseInsensitive)
-                MachineCache(
-                    version, standaloneMaxLength, caseInsensitive, machine
-                ).also { cache = it }
-            }
-        }
+        val machine = currentMatcher()
 
         val segments = when {
             precomputedSegments != null -> precomputedSegments
@@ -441,7 +504,7 @@ open class PronunciationDictionary(private val context: Context) {
             )
             else -> sharedSegmenter.segmentWithOffsets(text)
         }
-        return held.machine.apply(text, segments, standaloneMaxLength)
+        return machine.apply(text, segments, standaloneMaxLength)
     }
 
     fun traceMatches(
@@ -451,21 +514,7 @@ open class PronunciationDictionary(private val context: Context) {
         if (text.isEmpty()) return emptyList()
         reloadIfChanged()
 
-        val held = synchronized(this) {
-            val cached = cache
-            if (cached != null && cached.version == version &&
-                cached.standaloneMaxLength == standaloneMaxLength &&
-                cached.caseInsensitive == caseInsensitive
-            ) {
-                cached
-            } else {
-                val outputs = buildAllOutputs(caseInsensitive)
-                val machine = UnifiedAhoCorasick(outputs, caseInsensitive)
-                MachineCache(
-                    version, standaloneMaxLength, caseInsensitive, machine
-                ).also { cache = it }
-            }
-        }
+        val machine = currentMatcher()
 
         val segments = if (!languageTag.isNullOrBlank()) {
             listOf(
@@ -480,24 +529,30 @@ open class PronunciationDictionary(private val context: Context) {
         } else {
             sharedSegmenter.segmentWithOffsets(text)
         }
-        return held.machine.trace(text, segments, standaloneMaxLength)
+        return machine.trace(text, segments, standaloneMaxLength)
     }
 
-    private fun buildAllOutputs(caseInsensitive: Boolean): List<DictOutput> {
+    private fun buildAllOutputs(
+        entries: Map<String, String>,
+        scopes: Map<String, Map<String, String>>,
+        modes: Map<String, String>,
+        vLangs: Map<String, String>,
+        caseInsensitive: Boolean
+    ): List<DictOutput> {
         val list = ArrayList<DictOutput>()
         for ((key, value) in entries) {
             val normKey = normalizeKey(key, caseInsensitive)
             if (normKey.isEmpty()) continue
-            val mode = matchModes["|$key"] ?: "AUTO"
-            val vLang = valueLangs["|$key"]
+            val mode = modes["|$key"] ?: "AUTO"
+            val vLang = vLangs["|$key"]
             list.add(DictOutput(normKey, key, value, null, mode, vLang))
         }
-        for ((scopeTag, map) in langEntries) {
+        for ((scopeTag, map) in scopes) {
             for ((key, value) in map) {
                 val normKey = normalizeKey(key, caseInsensitive)
                 if (normKey.isEmpty()) continue
-                val mode = matchModes["$scopeTag|$key"] ?: "AUTO"
-                val vLang = valueLangs["$scopeTag|$key"]
+                val mode = modes["$scopeTag|$key"] ?: "AUTO"
+                val vLang = vLangs["$scopeTag|$key"]
                 list.add(
                     DictOutput(normKey, key, value, scopeTag, mode, vLang)
                 )
@@ -1083,13 +1138,45 @@ open class PronunciationDictionary(private val context: Context) {
         val vLangs: Map<String, String>
     )
 
-    private fun loadFromFile(): Boolean {
-        val target = when {
-            dictFile.exists() && dictFile.length() > 0 -> dictFile
-            backupFile.exists() && backupFile.length() > 0 -> backupFile
-            else -> return false
+    /** قراءة بصمة الملف تتم دائماً خارج قفل الحالة. */
+    private fun stampOf(file: File): FileStamp {
+        diskReadProbeForTesting?.invoke()
+        return FileStamp(
+            exists = file.exists(),
+            length = file.length(),
+            lastModified = file.lastModified()
+        )
+    }
+
+    /** اختيار الملف وبصمته قبل أخذ أي قفل. */
+    private fun targetAndStamp(): Pair<File, FileStamp>? {
+        val primaryStamp = stampOf(dictFile)
+        if (primaryStamp.exists && primaryStamp.length > 0L) {
+            return dictFile to primaryStamp
+        }
+        val backupStamp = stampOf(backupFile)
+        if (backupStamp.exists && backupStamp.length > 0L) {
+            return backupFile to backupStamp
+        }
+        return null
+    }
+
+    /**
+     * البصمة والقراءة والتحليل خارج القفل؛ القفل لا يبدّل إلا مراجع الحالة
+     * (بما فيها البصمة والكاش) بعد مقارنة البصمة عند `force=false`.
+     */
+    private fun loadFromFile(force: Boolean): Boolean {
+        val picked = targetAndStamp() ?: return false
+        val (target, stamp) = picked
+        if (!force) {
+            val unchanged = synchronized(this) {
+                stamp.lastModified == lastFileModified &&
+                    stamp.length == lastFileLength
+            }
+            if (unchanged) return false
         }
         return try {
+            diskReadProbeForTesting?.invoke()
             val text = target.readText(Charsets.UTF_8)
             val root = NateqJson.parseObject(text) ?: return false
             val fileVer = root.get("version")?.asLong ?: (version + 1)
@@ -1115,10 +1202,11 @@ open class PronunciationDictionary(private val context: Context) {
                 langEntries = sMap
                 matchModes = mMap
                 valueLangs = vMap
+                // تبديل مراجع فقط — بلا عملية ملف داخل القفل.
+                lastFileModified = stamp.lastModified
+                lastFileLength = stamp.length
                 cache = null
             }
-            lastFileModified = target.lastModified()
-            lastFileLength = target.length()
             true
         } catch (t: Throwable) {
             android.util.Log.e(LOG_TAG, "فشل قراءة قاموس JSON", t)
@@ -1292,14 +1380,17 @@ open class PronunciationDictionary(private val context: Context) {
                     return false
                 }
 
+                // البصمة تُقرأ هنا (تحت قفل الكتابة) قبل قفل الحالة،
+                // فلا عملية ملف داخل synchronized(this) إطلاقاً.
+                val savedStamp = stampOf(dictFile)
                 synchronized(this) {
                     swapEntries(nextEntries)
                     langEntries = nextScopes
                     matchModes = nextModes
                     valueLangs = nextVLangs
                     version = nextVer
-                    lastFileModified = dictFile.lastModified()
-                    lastFileLength = dictFile.length()
+                    lastFileModified = savedStamp.lastModified
+                    lastFileLength = savedStamp.length
                     cache = null
                 }
                 notifyChanged()

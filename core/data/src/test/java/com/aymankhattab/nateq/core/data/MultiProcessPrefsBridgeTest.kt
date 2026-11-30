@@ -203,6 +203,55 @@ class MultiProcessPrefsBridgeTest {
         }
     }
 
+    @Test
+    fun parse_backupIsReadOnlyOnCorruptXml_andUnderSharedLock() {
+        // حارس بند `.bak`: الغياب حالة طبيعية فلا يُقرأ الاحتياطي، والتلف
+        // وحده يسمح بقراءته — وتلك القراءة يجب أن تتم تحت القفل المشترك.
+        val name = "bridge_bak_lock_guard_test"
+        val file = java.io.File(
+            context.applicationInfo.dataDir,
+            "shared_prefs/$name.xml"
+        )
+        val bak = java.io.File(
+            context.applicationInfo.dataDir,
+            "shared_prefs/$name.xml.bak"
+        )
+        file.parentFile?.mkdirs()
+        val bridge = MultiProcessPrefsBridge(context)
+        val reads = java.util.concurrent.atomic.AtomicInteger(0)
+        val held = java.util.concurrent.atomic.AtomicBoolean(false)
+        bridge.backupReadObserverForTesting = { lockHeld ->
+            reads.incrementAndGet()
+            held.set(lockHeld)
+        }
+        try {
+            bak.writeText(
+                "<map><int name=\"origin\" value=\"9\" /></map>"
+            )
+            // الملف الأساسي غائب: لا قراءة `.bak` إطلاقاً.
+            assertTrue(bridge.parse(name).isEmpty())
+            assertEquals(0, reads.get())
+
+            // ملف سليم: `.bak` موجود لكن لا يُقرأ أيضاً.
+            file.writeText("<map><int name=\"origin\" value=\"7\" /></map>")
+            assertEquals(7, bridge.parse(name)["origin"])
+            assertEquals(0, reads.get())
+
+            // XML تالف: تُقرأ النسخة الاحتياطية تحت القفل المشترك.
+            file.writeText("not xml at all")
+            assertEquals(9, bridge.parse(name)["origin"])
+            assertEquals(1, reads.get())
+            assertTrue(
+                "قراءة `.bak` يجب أن تكون تحت القفل المشترك",
+                held.get()
+            )
+        } finally {
+            bridge.backupReadObserverForTesting = null
+            file.delete()
+            bak.delete()
+        }
+    }
+
     private fun writeSamplePrefs() {
         context.getSharedPreferences("bridge_test_settings", 0).edit()
             .putBoolean("a_bool", true)

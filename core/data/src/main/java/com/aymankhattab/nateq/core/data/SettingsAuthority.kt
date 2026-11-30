@@ -438,6 +438,15 @@ object SettingsAuthority {
         }
     }
 
+    /**
+     * يفرّغ سجل التغييرات بين الاختبارات: مراجعة المستقبل المُختبَرة
+     * لو بقيت في السجل لقفزت فوق كتابات الاختبارات التالية فتُرفض.
+     */
+    @androidx.annotation.VisibleForTesting
+    fun clearChangeRecordsForTesting() {
+        changeLog.clear()
+    }
+
     fun getAuthoritativePrefs(context: Context): SharedPreferences {
         val appCtx = context.applicationContext ?: context
         rememberContext(appCtx)

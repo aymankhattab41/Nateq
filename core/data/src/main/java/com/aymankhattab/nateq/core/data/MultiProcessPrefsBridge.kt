@@ -20,6 +20,17 @@ import org.xmlpull.v1.XmlPullParser
  */
 class MultiProcessPrefsBridge(private val appDataDir: File) {
 
+    /**
+     * خطاف اختباري: يُبلَّغ عند قراءة `.bak` بحالة القفل المشترك وقتها.
+     * يستقبل `true` فقط حين يكون قفل الملف قد حصل بنجاح.
+     */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    var backupReadObserverForTesting: ((Boolean) -> Unit)? = null
+
+    @Volatile
+    private var sharedLockHeldForTesting = false
+
     /** بناء من سياق التطبيق (dataDir). */
     constructor(context: Context) :
         this(File(context.applicationInfo.dataDir))
@@ -66,11 +77,13 @@ class MultiProcessPrefsBridge(private val appDataDir: File) {
             RandomAccessFile(lockFile, "rw").channel
         }.getOrNull()
         val lock = channel?.let { runCatching { it.lock() }.getOrNull() }
+        sharedLockHeldForTesting = lock != null
         return try {
             parseWithFallback(file)
         } finally {
             runCatching { lock?.release() }
             runCatching { channel?.close() }
+            sharedLockHeldForTesting = false
         }
     }
 
@@ -99,6 +112,7 @@ class MultiProcessPrefsBridge(private val appDataDir: File) {
     private fun parseBackupOrEmpty(file: File): Map<String, Any?> {
         val bak = File(file.parentFile, "${file.name}.bak")
         if (!bak.exists() || !bak.isFile) return emptyMap()
+        backupReadObserverForTesting?.invoke(sharedLockHeldForTesting)
         return runCatching {
             FileInputStream(bak).use { parseFrom(it) }
         }.getOrDefault(emptyMap())

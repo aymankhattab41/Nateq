@@ -175,4 +175,40 @@ class PronunciationDictionaryTransactionAndExportTest {
         assertTrue(built.get())
         assertTrue(dict.isMatcherBuiltForTesting())
     }
+
+    @Test
+    fun diskReadsAndMatcherBuild_neverHoldStateLock() {
+        // حارس عقد الأقفال: كان فحص الملف وبناء Aho-Corasick يتمّان داخل
+        // synchronized(this) فيمنعان بقية الخيوط من القراءة. كل قراءة قرص
+        // وكل بناء مطابق يمرّان بخطاف اختباري يرصد احتجاز قفل الحالة.
+        dict.addEntry("نطق", "تلفظ")
+        dict.invalidate()
+
+        val reads = java.util.concurrent.atomic.AtomicInteger(0)
+        val builds = java.util.concurrent.atomic.AtomicInteger(0)
+        val violations = java.util.concurrent.atomic.AtomicInteger(0)
+        dict.diskReadProbeForTesting = {
+            reads.incrementAndGet()
+            if (Thread.holdsLock(dict)) violations.incrementAndGet()
+        }
+        dict.matcherBuildProbeForTesting = {
+            builds.incrementAndGet()
+            if (Thread.holdsLock(dict)) violations.incrementAndGet()
+        }
+        try {
+            assertTrue(dict.reloadIfChanged())
+            dict.prebuildMatcher()
+            assertEquals("تلفظ", dict.apply("نطق"))
+        } finally {
+            dict.diskReadProbeForTesting = null
+            dict.matcherBuildProbeForTesting = null
+        }
+        assertTrue("لم تُرصد قراءة قرص", reads.get() > 0)
+        assertTrue("لم يُرصد بناء مطابق", builds.get() > 0)
+        assertEquals(
+            "قراءة أو بناء داخل قفل حالة القاموس",
+            0,
+            violations.get()
+        )
+    }
 }

@@ -274,6 +274,43 @@ class SettingsAuthorityIpcTest {
     }
 
     @Test
+    fun revisionSeedingAfterRestart_keepsMonotonic_andNewSnapshotAccepted() {
+        // بند مراجعة الإعدادات: بعد إعادة تشغيل العملية يُبذر العدّاد من
+        // max(المحفوظ، زمن النظام) عبر nateq_revision_anchor، فلا تُرفض
+        // لقطة جديدة لأن مراجعتها لا تزال أكبر من آخر مراجعة محفوظة.
+        val first = nextRevisionForTest("before_restart")
+        try {
+            assertTrue(
+                "الأساس يجب أن يُحفظ قبل المحاكاة",
+                storedRevisionAnchor() >= first
+            )
+
+            SettingsAuthority.resetRevisionStateForTesting()
+            // أساسٌ من جلسة سابقة متقدّم على ساعة النظام (ساعة راجعة).
+            val futureAnchor = System.currentTimeMillis() + 60_000L
+            context.getSharedPreferences(
+                "nateq_revision_anchor",
+                Context.MODE_PRIVATE
+            ).edit().putLong("revision_base", futureAnchor).commit()
+
+            val after = nextRevisionForTest("after_restart")
+            assertTrue(
+                "after=$after anchor=$futureAnchor",
+                after > futureAnchor
+            )
+            assertTrue("after=$after first=$first", after > first)
+
+            // بوابة reload تقبل اللقطة إن كانت مراجعتها أكبر من المحفوظة.
+            val bundle = SettingsAuthority.getChangesBundle(first)
+            val (rev, changes, _) = SettingsAuthority.bundleToChanges(bundle)
+            assertTrue("rev=$rev first=$first", rev > first)
+            assertTrue("لقطة جديدة لا تُرفض", changes.isNotEmpty())
+        } finally {
+            SettingsAuthority.clearChangeRecordsForTesting()
+        }
+    }
+
+    @Test
     fun revisionSurvivesSettingsReset() {
         // مسح الإعدادات يمسح nateq_settings كاملاً، لكن أساس المراجعة
         // في ملف مستقل فيجب أن يبقى والمراجعة أن تظل متزايدة رتيبياً.
