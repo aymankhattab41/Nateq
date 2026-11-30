@@ -51,6 +51,20 @@ class ActiveEnginesSetTest {
     }
 
     @Test
+    fun `null allowed set keeps all visible candidates`() {
+        // الفلتر المطفأ يُمرَّر كـ null: لا قيد إضافي، والمرشَّحون يبقون.
+        val result = activeEnginesOrNull(
+            allowed = null,
+            candidates = listOf("com.google.android.tts", "acapela"),
+            isVisible = VisibleEngines::isVisible
+        )
+        assertEquals(
+            setOf("com.google.android.tts", "acapela"),
+            result
+        )
+    }
+
+    @Test
     fun `duplicate candidates are added once`() {
         VisibleEngines.setFilter(
             true,

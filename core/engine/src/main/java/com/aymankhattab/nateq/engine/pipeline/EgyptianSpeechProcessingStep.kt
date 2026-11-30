@@ -56,17 +56,6 @@ internal class EgyptianSpeechProcessingStep(
     }
 
     companion object {
-        /** إجمالي مدخلات القاموس (بدائل مصرية + تشكيل خفيف). */
-        fun dictionaryEntryCount(): Int =
-            COMMON_EGYPTIAN_REPLACEMENTS.size + COMMON_TASHKEEL_WORDS.size
-
-        /** عدد بدائل النطق/الصياغة المصرية. */
-        fun egyptianReplacementsCount(): Int =
-            COMMON_EGYPTIAN_REPLACEMENTS.size
-
-        /** عدد كلمات التشكيل الخفيف. */
-        fun tashkeelWordsCount(): Int = COMMON_TASHKEEL_WORDS.size
-
         private val ARABIC_CHAR_REGEX = Regex("[\\u0600-\\u06FF]")
 
         /**

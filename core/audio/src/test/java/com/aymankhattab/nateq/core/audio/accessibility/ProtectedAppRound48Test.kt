@@ -325,8 +325,48 @@ class ProtectedAppRound48Test {
                     "إنستاباي"
                 )
                 shadowOf(Looper.getMainLooper()).idle()
-                assertEquals(null, settings.getSuspendedProtectedApp())
+                val logs = org.robolectric.shadows.ShadowLog.getLogs()
+                    .map { "${it.type}:${it.tag}:${it.msg}" }
+                assertEquals(
+                    "سجل الاستعادة: $logs",
+                    null,
+                    settings.getSuspendedProtectedApp()
+                )
             } finally {
+                AccessibilityBridge.unregisterService(service)
+            }
+        }
+
+    @Test
+    fun fullDisable_exitClearsStateEvenWhenWatcherHoldsRestoreLock() =
+        kotlinx.coroutines.test.runTest {
+            applyTestingReadiness()
+            val service = org.robolectric.Robolectric.buildService(
+                NateqAccessibilityService::class.java
+            ).create().get()
+            AccessibilityBridge.registerService(service)
+            try {
+                ProtectedAppSuspensionStore.save(
+                    context = context,
+                    packageName = "com.instapay",
+                    timestamp = System.currentTimeMillis(),
+                    mode = ProtectedApp.MODE_FULL_DISABLE
+                )
+                settings.setSuspendedProtectedApp(
+                    "com.instapay", System.currentTimeMillis()
+                )
+                // المراقب الخلفي يحمل القفل، فتُسقط الاستعادة الصريحة.
+                ProtectedAppManager.holdRestoreLockForTesting()
+
+                ProtectedAppManager.handleAppExit(
+                    context, "com.instapay", "إنستاباي"
+                )
+                shadowOf(Looper.getMainLooper()).idle()
+
+                assertEquals(null, settings.getSuspendedProtectedApp())
+                assertEquals(null, ProtectedAppSuspensionStore.load(context))
+            } finally {
+                ProtectedAppManager.resetForTesting()
                 AccessibilityBridge.unregisterService(service)
             }
         }

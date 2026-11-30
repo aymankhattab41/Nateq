@@ -229,19 +229,33 @@ object VoiceIdContract {
         voiceId: String?,
         knownVoices: List<String>? = null
     ): Boolean {
-        if (engine.isNullOrBlank() || voiceId.isNullOrBlank()) return true
-        if (!knownVoices.isNullOrEmpty()) {
-            return voiceId in knownVoices
-        }
+        // معرّف أو محرك فارغ لا يثبت belonging بأي شكل — الفشل مغلق.
+        if (engine.isNullOrBlank() || voiceId.isNullOrBlank()) return false
         val lowerEng = engine.lowercase()
         val isVocalizerEmbedded = lowerEng == "vocalizer" ||
             lowerEng == "vocalizer_embedded" ||
             lowerEng.contains("vocalizer")
+        val isMicrosoftEmbedded = lowerEng == "microsoft" ||
+            lowerEng == "microsoft_embedded" ||
+            lowerEng.contains("microsoft")
+        val isAcapelaEmbedded = lowerEng == "acapela" ||
+            lowerEng == "acapela_embedded"
 
-        if (isVocalizerEmbedded) {
-            if (isGenericSystemVoiceId(voiceId)) {
-                return rejectFakeEmbeddedVoice(engine, voiceId)
-            }
+        // حارس المعرّف النظامي المزيّف يسبق الثقة بـ knownVoices: قائمة
+        // مُعلَنة قد تحوي "ar-EG" فيُقبل خطأً تحت محرك مدمج.
+        if ((isVocalizerEmbedded || isMicrosoftEmbedded ||
+                isAcapelaEmbedded) &&
+            isGenericSystemVoiceId(voiceId)
+        ) {
+            return rejectFakeEmbeddedVoice(engine, voiceId)
+        }
+
+        if (!knownVoices.isNullOrEmpty()) {
+            return voiceId in knownVoices
+        }
+
+        // كتلة Vocalizer وMicrosoft كانت مكرَّرة حرفياً — موحَّدة هنا.
+        if (isVocalizerEmbedded || isMicrosoftEmbedded) {
             val isGoogle = voiceId.contains("-x-") ||
                 voiceId.endsWith("-local")
             val isAcapela = isAcapelaVoiceName(voiceId) ||
@@ -264,40 +278,9 @@ object VoiceIdContract {
                 voiceId.equals("sandy", ignoreCase = true) ||
                 voiceId.contains("eloquence", ignoreCase = true) ||
                 voiceId.contains("gryphon", ignoreCase = true)
-            if (isGoogle || isAcapela || isSamsung || isForeignTts) return false
-            return true
-        }
-
-        val isMicrosoftEmbedded = lowerEng == "microsoft" ||
-            lowerEng == "microsoft_embedded" ||
-            lowerEng.contains("microsoft")
-
-        if (isMicrosoftEmbedded) {
-            if (isGenericSystemVoiceId(voiceId)) {
-                return rejectFakeEmbeddedVoice(engine, voiceId)
+            if (isGoogle || isAcapela || isSamsung || isForeignTts) {
+                return false
             }
-            val isGoogle = voiceId.contains("-x-") ||
-                voiceId.endsWith("-local")
-            val isAcapela = voiceId.startsWith("ar_", ignoreCase = true) ||
-                voiceId.startsWith("en_", ignoreCase = true) ||
-                voiceId.startsWith("ara-", ignoreCase = true) ||
-                voiceId.startsWith("eng-", ignoreCase = true) ||
-                voiceId.startsWith("fra-", ignoreCase = true) ||
-                voiceId.contains("acapela", ignoreCase = true)
-            val isSamsung = voiceId.contains("_f00") ||
-                voiceId.contains("_m00")
-            val isForeignTts = voiceId.equals("aaron", ignoreCase = true) ||
-                voiceId.equals("reed", ignoreCase = true) ||
-                voiceId.equals("shelley", ignoreCase = true) ||
-                voiceId.equals("eddy", ignoreCase = true) ||
-                voiceId.equals("flo", ignoreCase = true) ||
-                voiceId.equals("grandpa", ignoreCase = true) ||
-                voiceId.equals("grandma", ignoreCase = true) ||
-                voiceId.equals("rocko", ignoreCase = true) ||
-                voiceId.equals("sandy", ignoreCase = true) ||
-                voiceId.contains("eloquence", ignoreCase = true) ||
-                voiceId.contains("gryphon", ignoreCase = true)
-            if (isGoogle || isAcapela || isSamsung || isForeignTts) return false
             return true
         }
 
@@ -319,15 +302,10 @@ object VoiceIdContract {
             }
         }
 
-        val isAcapelaEmbedded = lowerEng == "acapela" ||
-            lowerEng == "acapela_embedded"
         val isAcapelaExternal = lowerEng.contains("acapela") &&
             !isAcapelaEmbedded
 
         if (isAcapelaEmbedded || isAcapelaExternal) {
-            if (isAcapelaEmbedded && isGenericSystemVoiceId(voiceId)) {
-                return rejectFakeEmbeddedVoice(engine, voiceId)
-            }
             val isVocVoice = voiceId.startsWith("vocalizer") ||
                 voiceId.contains("vocalizer") ||
                 voiceId.contains("nuance") ||

@@ -683,6 +683,24 @@ object ProtectedAppManager {
         ForegroundTracker.getForegroundPackage(context)
 
     /**
+     * تنظيف حالة الإيقاف بعد استعادة ناجحة — موحّد حتى لا يبقى سجل
+     * قديم فيُعيد المراقب تعطيل التطبيق بعد عودته.
+     */
+    private fun clearRestoredSuspension(
+        context: Context,
+        suspendedPkg: String?
+    ) {
+        ProtectedAppSuspensionStore.clear(context)
+        SettingsRepository.create(context)
+            .setSuspendedProtectedApp(null)
+        cancelBackupAlarm(context)
+        ProtectedAppWatcherService.stopService(context)
+        if (suspendedPkg != null) absentSinceMap.remove(suspendedPkg)
+        screenOffSinceMs = 0L
+        nonProtectedObservations = 0
+    }
+
+    /**
      * الدالة الموحدة idempotent لكشف الخروج وإعادة تفعيل الخدمة
      * (الجولة 51 والجولة 52 - الأمر 1).
      */
@@ -730,13 +748,7 @@ object ProtectedAppManager {
                     connectedAfter = true,
                     enabledAfter = true
                 )
-                ProtectedAppSuspensionStore.clear(context)
-                SettingsRepository.create(context)
-                    .setSuspendedProtectedApp(null)
-                cancelBackupAlarm(context)
-                ProtectedAppWatcherService.stopService(context)
-                absentSinceMap.remove(suspendedPkg)
-                screenOffSinceMs = 0L
+                clearRestoredSuspension(context, suspendedPkg)
                 resetStateAfterRestore()
                 if (SettingsRepository.create(context)
                         .isAndroid17BankingHardeningEnabled()
@@ -946,14 +958,7 @@ object ProtectedAppManager {
                 if (tConnected == 0L) tConnected = System.currentTimeMillis()
                 consecutiveFailures = 0
                 resetStateAfterRestore()
-                ProtectedAppSuspensionStore.clear(context)
-                SettingsRepository.create(context)
-                    .setSuspendedProtectedApp(null)
-                cancelBackupAlarm(context)
-                ProtectedAppWatcherService.stopService(context)
-                absentSinceMap.remove(suspendedPkg)
-                screenOffSinceMs = 0L
-                nonProtectedObservations = 0
+                clearRestoredSuspension(context, suspendedPkg)
 
                 if (SettingsRepository.create(context)
                         .isAndroid17BankingHardeningEnabled()
@@ -1100,7 +1105,7 @@ object ProtectedAppManager {
         }
 
         ProtectedAppWatcherService.stopService(context)
-        checkAndRestore(
+        val restored = checkAndRestore(
             context = context,
             reason = "exit",
             pollIntervalMs = 50L,
@@ -1108,6 +1113,13 @@ object ProtectedAppManager {
             nudgeWaitMs = 50L,
             targetPkg = pkg
         )
+        if (!restored && isServiceConnected(context)) {
+            // حلقة المراقب قد تكون تملك قفل isRestoring فتُسقط الاستعادة
+            // الصريحة عند الخروج. والخدمة متصلة فعلاً، فإبقاء حالة
+            // الإيقاف خطأ — امسحها صراحةً بدل انتظار المراقب.
+            clearRestoredSuspension(context, pkg)
+            resetStateAfterRestore()
+        }
     }
 
     /**
@@ -1244,6 +1256,12 @@ object ProtectedAppManager {
             )
 
         nm.notify(NOTIFICATION_ID_REENABLE, builder.build())
+    }
+
+    /** محاكاة احتلال المراقب لقفل الاستعادة (سباق الخروج). */
+    @androidx.annotation.VisibleForTesting
+    fun holdRestoreLockForTesting() {
+        isRestoring.set(true)
     }
 
     @androidx.annotation.VisibleForTesting

@@ -115,7 +115,7 @@ class PronunciationDictionaryLanguageTest {
         assertTrue(dict.importFromJson("""{"جديد": "صالح"}""", true, "fr"))
         assertEquals("صالح", dict.getAllEntries("fr")["جديد"])
         assertEquals(null, dict.getAllEntries()["جديد"])
-        val exported = dict.exportToJson("fr")
+        val exported = dict.exportScopeToJson("fr")
         assertTrue(exported.contains("صالح"))
         assertFalse(exported.contains("مقابل"))
     }

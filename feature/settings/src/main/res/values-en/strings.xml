@@ -752,6 +752,12 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.192 — إغلاق مسارات الفشل المفتوح وتصحيح تعارضات المنطق وحذف الكود الميت المؤكد
+ • Unified the country-code map in LocaleUtils, made visibleSet return null when filtering is off to match isVisible, and deduplicated VoiceIdContract blocks while rejecting a faked system voice id under an embedded engine even when it appears in knownVoices.
+ • Closed the fail-open path in NetworkMetering by treating any uncertainty as metered, and replaced silent Toast drops with a single deferred queue that shows the latest dropped message.
+ • Seeded the settings revision from max(stored, System.currentTimeMillis()) through a dedicated anchor that survives a settings reset, guarded preference-file reads with a shared lock, and read .bak only on corrupt XML.
+ • Rejected missing or empty SHA-256 with ChecksumMismatch, refused a signature match when either list is empty, and unified protected-app encoding on NateqJson.
+ • Removed the misleading APK checksum verdict and System.getProperty probes in favour of Build.TAGS and Build.TYPE, and deleted the confirmed dead code: warmupIfNeeded, empty NetworkCallback overrides, exportToJson and the Egyptian dictionary count helpers, with guard tests for every change.
 1.6.191 — تسريع مسارات الإعلان والتخليق ومنع تسجيل نص الرسائل
  • Removed the runningAppProcesses query from app lookup, cached the contact map with invalidation on change, and reused processing step lists instead of rebuilding them per utterance.
  • Moved dictionary disk work out of the lock with a shared segmenter, switched to a 5/10/20 ms backoff poll, verified Acapela once before the loop, and hoisted Regex and hex constants.

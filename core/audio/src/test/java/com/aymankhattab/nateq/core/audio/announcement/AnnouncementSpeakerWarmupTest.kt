@@ -24,33 +24,6 @@ class AnnouncementSpeakerWarmupTest {
         assertEquals(true, wasWarm)
     }
 
-    @Test
-    fun warmupPoll_warmInstanceDoesNotWait() {
-        // VZ2: المثيلات الدافئة (wasWarm) لا تنتظر — تنطق فوراً
-        val appCtx = ApplicationProvider
-            .getApplicationContext<Context>()
-        val speaker = AnnouncementSpeaker(appCtx)
-        // محاكاة مثيل دافئ: نهيئ TTS أولاً
-        speaker.prewarmTtsForTesting(Locale.getDefault())
-
-        val startTime = System.currentTimeMillis()
-        speaker.warmupIfNeeded(Locale.getDefault())
-        val elapsed = System.currentTimeMillis() - startTime
-        assertTrue("المثيل الدافئ لا ينتظر، يجب أن ينتهي فوراً", elapsed < 100)
-    }
-
-    @Test
-    fun warmupIfNeeded_isIdempotent() {
-        // استدعاء warmupIfNeeded عدة مرات لا يسبب مشاكل
-        val appCtx = ApplicationProvider
-            .getApplicationContext<Context>()
-        val speaker = AnnouncementSpeaker(appCtx)
-        speaker.warmupIfNeeded(Locale.getDefault())
-        speaker.warmupIfNeeded(Locale.getDefault())
-        speaker.warmupIfNeeded(Locale.getDefault())
-        // يجب أن يمر دون أخطاء
-        assertTrue(true)
-    }
 
     @Test
     fun simulateOnError_incrementsRetryCount() {

@@ -1075,14 +1075,6 @@ open class PronunciationDictionary(private val context: Context) {
         }
     }
 
-    fun exportToJson(languageTag: String? = null): String {
-        val lang = normalizeLangTag(languageTag)
-        return if (lang == null) {
-            exportFullToJson()
-        } else {
-            exportScopeToJson(lang)
-        }
-    }
 
     private data class LoadedData(
         val global: Map<String, String>,

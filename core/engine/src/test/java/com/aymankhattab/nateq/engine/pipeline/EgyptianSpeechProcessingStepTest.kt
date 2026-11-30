@@ -89,14 +89,4 @@ class EgyptianSpeechProcessingStepTest {
         )
     }
 
-    @Test
-    fun dictionaryEntryCount_matchesMaps() {
-        val total = EgyptianSpeechProcessingStep.dictionaryEntryCount()
-        val repl = EgyptianSpeechProcessingStep.egyptianReplacementsCount()
-        val tash = EgyptianSpeechProcessingStep.tashkeelWordsCount()
-        assertEquals(70, total)
-        assertEquals(40, repl)
-        assertEquals(30, tash)
-        assertEquals(total, repl + tash)
-    }
 }

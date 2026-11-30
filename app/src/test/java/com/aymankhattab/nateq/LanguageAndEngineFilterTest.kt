@@ -184,7 +184,25 @@ class LanguageAndEngineFilterTest {
 
         assertTrue(VisibleEngines.isVisible("com.google.android.tts"))
         assertTrue(VisibleEngines.isVisible("acapela_embedded"))
-        assertTrue(VisibleEngines.visibleSet().isEmpty())
+        assertTrue(VisibleEngines.visibleSet()?.isEmpty() == true)
+    }
+
+    /**
+     * حارس: الفلتر المطفأ لا يفرض قيداً — `null` تعني «كل المحركات»
+     * فتتوافق الدلالة مع isVisible وfilter بدل أن تُفرغ قائمة الأصوات.
+     */
+    @Test
+    fun filterOff_visibleSetIsNullAndHidesNothing() {
+        VisibleEngines.setFilter(false, setOf("com.svox.pico"))
+
+        assertNull(VisibleEngines.visibleSet())
+        assertTrue(VisibleEngines.isVisible("com.google.android.tts"))
+        assertEquals(
+            listOf("com.google.android.tts", "acapela_embedded"),
+            VisibleEngines.filter(
+                listOf("com.google.android.tts", "acapela_embedded")
+            )
+        )
     }
 
     /**

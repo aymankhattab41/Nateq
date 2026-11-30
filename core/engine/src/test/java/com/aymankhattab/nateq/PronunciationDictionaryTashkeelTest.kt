@@ -122,7 +122,9 @@ class PronunciationDictionaryTashkeelTest {
         val composed = "\u0623" // أ
         val decomposed = "\u0627\u0654" // ا + همزة فوق
         val nfcComposed = Normalizer.normalize(composed, Normalizer.Form.NFC)
-        val nfcDecomposed = Normalizer.normalize(decomposed, Normalizer.Form.NFC)
+        val nfcDecomposed = Normalizer.normalize(
+            decomposed, Normalizer.Form.NFC
+        )
         // تكافؤ قانوني: يُعاملان هوية واحدة
         dict.addEntry(nfcComposed, "همزة")
         assertEquals(1, dict.getAllEntries().size)
@@ -189,7 +191,7 @@ class PronunciationDictionaryTashkeelTest {
         dict.addEntry(ilm, "نطق-عِلْم")
         dict.addEntry(alam, "نطق-عَلَم")
         // تصدير/استيراد يحفظان المفاتيح وقيم النطق كما هي (بالتشكيل)
-        val json = dict.exportToJson()
+        val json = dict.exportFullToJson()
         assertTrue(json.contains("نطق-عِلْم"))
         assertTrue(json.contains("نطق-عَلَم"))
 
@@ -242,7 +244,8 @@ class PronunciationDictionaryTashkeelTest {
 
     @Test
     fun `replacement keeps user tashkeel and unmatched text unchanged`() {
-        val spoken = "\u0627\u0650\u0639\u0652\u0644\u064E\u0645" // اِعْلَم بتشكيل
+        // اِعْلَم بتشكيل
+        val spoken = "\u0627\u0650\u0639\u0652\u0644\u064E\u0645"
         dict.addEntry(plain, spoken)
         assertEquals(spoken, dict.apply(plain, "ar"))
         // النص غير المطابق لا يُجرّد تشكيله

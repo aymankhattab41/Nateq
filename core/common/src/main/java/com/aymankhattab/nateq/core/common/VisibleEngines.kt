@@ -54,9 +54,15 @@ object VisibleEngines {
         return list.filter { isVisible(it) }
     }
 
-    /** المحركات المسموح بها صراحةً (بلا إضافة المحركات المدمجة قهراً). */
-    fun visibleSet(): Set<String> {
-        return if (enabled) allowedEngines else emptySet()
+    /**
+     * المحركات المسموح بها صراحةً (بلا إضافة المحركات المدمجة قهراً).
+     * عند تعطيل الفلتر تُعيد `null` بمعنى «بلا قيد = كل المحركات»،
+     * فتتوافق الدلالة مع [isVisible] و[filter] اللذين يسمحان بالكل في
+     * هذه الحالة. المجموعة الفارغة تعني «فلتر مفعّل بلا اختيار» وهي
+     * حالة مختلفة يحميها [isVisible] بإظهار الكل أيضاً.
+     */
+    fun visibleSet(): Set<String>? {
+        return if (enabled) allowedEngines else null
     }
 
     /** إعادة التعيين للاختبارات */

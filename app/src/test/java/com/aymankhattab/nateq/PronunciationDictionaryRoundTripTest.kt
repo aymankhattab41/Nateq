@@ -42,7 +42,7 @@ class PronunciationDictionaryRoundTripTest {
         dict.addEntry("أ.د", "أستاذ دكتور")
         dict.addEntry("HTTP", "إتش تي تي بي")
 
-        val json = dict.exportToJson()
+        val json = dict.exportFullToJson()
         assertTrue("JSON يحتوي على البيانات", json.isNotEmpty())
 
         val fresh = PronunciationDictionary(context)
@@ -58,7 +58,7 @@ class PronunciationDictionaryRoundTripTest {
     @Test
     fun exportThenImport_applyWorks() {
         dict.addEntry("متر", "مترا")
-        val json = dict.exportToJson()
+        val json = dict.exportFullToJson()
 
         val fresh = PronunciationDictionary(context)
         assertTrue(fresh.importFromJson(json))

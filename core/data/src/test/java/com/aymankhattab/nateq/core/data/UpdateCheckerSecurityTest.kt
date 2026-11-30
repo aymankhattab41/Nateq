@@ -17,9 +17,9 @@ import org.robolectric.annotation.Config
 
 /**
  * اختبارات أمان التحديثات والتحقق من التوقيع وسلامة الحزم:
- * 1. عدم اعتبار غياب SHA-256 نجاحاً موثقاً (sha256Verified = false).
+ * 1. رفض غياب/فراغ SHA-256 صريحاً بدل نجاح غير موثق.
  * 2. طرد عدم تطابق SHA-256 وحذف الملف غير الموثوق.
- * 3. فحص تطابق اسم الحزمة وشهادة التوقيع قبل التثبيت.
+ * 3. رفض غياب أي طرف في مقارنة شهادات التوقيع قبل التثبيت.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
@@ -93,5 +93,49 @@ class UpdateCheckerSecurityTest {
             expectedSha256Hex = "abc"
         )
         assertTrue(result is UpdateChecker.DownloadResult.Failed)
+    }
+
+    @Test
+    fun processCompletedDownload_missingOrBlankSha_rejectedExplicitly() {
+        for (sha in listOf(null, "", "   ")) {
+            val result = UpdateChecker.processCompletedDownload(
+                context = context,
+                downloadId = 1L,
+                expectedSha256Hex = sha
+            )
+            assertTrue(
+                "Missing or blank SHA must never be a verified success",
+                result is UpdateChecker.DownloadResult.ChecksumMismatch
+            )
+        }
+    }
+
+    @Test
+    fun signaturesMatch_emptySide_rejectedNotSilentlyAccepted() {
+        val cert = byteArrayOf(1, 2, 3, 4)
+        assertFalse(
+            UpdateChecker.signaturesMatch(emptyList(), listOf(cert))
+        )
+        assertFalse(
+            UpdateChecker.signaturesMatch(listOf(cert), emptyList())
+        )
+        assertFalse(
+            UpdateChecker.signaturesMatch(emptyList(), emptyList())
+        )
+    }
+
+    @Test
+    fun signaturesMatch_matchingCertificates_acceptedAndMismatchRejected() {
+        val cert = byteArrayOf(1, 2, 3, 4)
+        val other = byteArrayOf(4, 3, 2, 1)
+        assertTrue(
+            UpdateChecker.signaturesMatch(
+                listOf(byteArrayOf(9, 9), cert),
+                listOf(cert)
+            )
+        )
+        assertFalse(
+            UpdateChecker.signaturesMatch(listOf(cert), listOf(other))
+        )
     }
 }

@@ -154,6 +154,55 @@ class MultiProcessPrefsBridgeTest {
         }
     }
 
+    @Test
+    fun parse_readsBackupOnlyWhenPrimaryXmlIsCorrupt() {
+        // بند 5.3: `.bak` كان يُقرأ عند غياب الملف الرئيسي (حالة طبيعية)
+        // فتُعاد إعدادات عتيقة صامتةً. الآن يُقرأ عند تلف XML فقط.
+        val name = "bridge_bak_recovery_test"
+        val file = java.io.File(
+            context.applicationInfo.dataDir,
+            "shared_prefs/$name.xml"
+        )
+        val bak = java.io.File(
+            context.applicationInfo.dataDir,
+            "shared_prefs/$name.xml.bak"
+        )
+        file.parentFile?.mkdirs()
+        val healthy = "<map><int name=\"origin\" value=\"7\" /></map>"
+        val backup = "<map><int name=\"origin\" value=\"9\" /></map>"
+        try {
+            bak.writeText(backup)
+            file.writeText(healthy)
+            val bridge = MultiProcessPrefsBridge(context)
+            assertEquals(7, bridge.parse(name)["origin"])
+            file.writeText("not xml at all")
+            assertEquals(9, bridge.parse(name)["origin"])
+        } finally {
+            file.delete()
+            bak.delete()
+        }
+    }
+
+    @Test
+    fun parse_missingPrimaryIgnoresStaleBackup() {
+        val name = "bridge_missing_primary_test"
+        val bak = java.io.File(
+            context.applicationInfo.dataDir,
+            "shared_prefs/$name.xml.bak"
+        )
+        bak.parentFile?.mkdirs()
+        try {
+            bak.writeText(
+                "<map><int name=\"stale\" value=\"1\" /></map>"
+            )
+            val parsed = MultiProcessPrefsBridge(context)
+                .parse(name)
+            assertTrue("غياب الملف ليس تلفاً", parsed.isEmpty())
+        } finally {
+            bak.delete()
+        }
+    }
+
     private fun writeSamplePrefs() {
         context.getSharedPreferences("bridge_test_settings", 0).edit()
             .putBoolean("a_bool", true)

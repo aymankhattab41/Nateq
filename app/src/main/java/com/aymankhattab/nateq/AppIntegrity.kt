@@ -25,9 +25,8 @@ import java.util.Locale
  * 1. توقيع الحزمة (Package Signature) — SHA-256 مقارنة بقيمة مرجعية.
  * 2. فلاج debuggable — يجب أن يكون false في Release.
  * 3. كشف الجذر (Root) — فحص مسارات su الشائعة + /proc mount points.
- * 4. كشف Frida/Xposed/أدوات التعديل — مكتبات أصلية محددة، ملفات، خصائص.
+ * 4. كشف Frida/Xposed/أدوات التعديل — مكتبات أصلية محددة وملفات.
  * 5. Play Integrity API — تحقق تشخيصي غير حاجب.
- * 6. Anti-tamper: تحقق الـ APK checksum ذاتياً.
  */
 object AppIntegrity {
 
@@ -82,16 +81,6 @@ object AppIntegrity {
         "com.ramdroid.appquarantinepro",
         "com.koushikdutta.superuser",
         "com.android.vending.billing.InAppBillingService.COIN"
-    )
-
-    // خصائص نظام تشير إلى بيئة مخترقة
-    private val suspiciousProps = mapOf(
-        "ro.build.tags" to "test-keys",
-        "ro.debuggable" to "1",
-        "ro.secure" to "0",
-        "ro.kernel.qemu" to "1",
-        "ro.product.model" to "sdk",
-        "ro.product.brand" to "generic"
     )
 
     // مكتبات أدوات التعديل والحقن المؤكدة (مطابقة الاسم المجرد فقط)
@@ -152,7 +141,6 @@ object AppIntegrity {
         val nonDebuggablePassed: Boolean,
         val rootDetected: Boolean,
         val hookEvidence: HookEvidence,
-        val checksumPassed: Boolean,
         val playIntegrity: PlayIntegrityDiagnostic,
         val isOverallSafe: Boolean
     )
@@ -169,9 +157,6 @@ object AppIntegrity {
     // ===== نقطة الدخول الرئيسية =====
     @Volatile
     private var cachedResult: IntegrityResult? = null
-
-    @Volatile
-    private var cachedChecksum: Boolean? = null
 
     @Volatile
     private var lastLoggedSummary: String? = null
@@ -197,7 +182,6 @@ object AppIntegrity {
             val rootDetected = isRooted(context)
             val hookEvidence = detectHooks(context)
             val piDiag = checkPlayIntegrityDiagnostic(context)
-            val checksumOk = verifyApkChecksum(context)
 
             // الاشتباه التشخيصي لا يعد عبثاً قاطعاً
             val isHookConfirmed = hookEvidence is HookEvidence.Confirmed
@@ -208,7 +192,6 @@ object AppIntegrity {
                 nonDebuggablePassed = debuggableOk,
                 rootDetected = rootDetected,
                 hookEvidence = hookEvidence,
-                checksumPassed = checksumOk,
                 playIntegrity = piDiag,
                 isOverallSafe = allOk
             )
@@ -227,7 +210,6 @@ object AppIntegrity {
             "${result.nonDebuggablePassed}|" +
             "${result.rootDetected}|" +
             "${result.hookEvidence}|" +
-            "${result.checksumPassed}|" +
             "${result.playIntegrity.name}|" +
             "${result.isOverallSafe}"
 
@@ -239,7 +221,6 @@ object AppIntegrity {
             "nonDebuggablePassed=${result.nonDebuggablePassed} " +
             "rootDetected=${result.rootDetected} " +
             "hookEvidence=${result.hookEvidence} " +
-            "checksumPassed=${result.checksumPassed} " +
             "playIntegrity=${result.playIntegrity.name} => " +
             "isOverallSafe=${result.isOverallSafe}"
 
@@ -322,15 +303,19 @@ object AppIntegrity {
             }
         }
         if (checkSystemRwMount()) return true
-        for ((key, suspiciousValue) in suspiciousProps) {
-            val value = System.getProperty(key) ?: ""
-            if (value == suspiciousValue) {
-                Log.w(TAG, "Suspicious system prop: $key")
-                return true
-            }
+        if (hasTestKeysBuild() || hasDebugBuildType()) {
+            Log.w(TAG, "Suspicious build configuration detected")
+            return true
         }
         return false
     }
+
+    // Build.TAGS/Build.TYPE بديل موثوق لخصائص النظام الداخلية على أندرويد.
+    private fun hasTestKeysBuild(): Boolean =
+        Build.TAGS?.contains("test-keys", ignoreCase = true) == true
+
+    private fun hasDebugBuildType(): Boolean =
+        Build.TYPE.lowercase(Locale.ROOT) in setOf("eng", "userdebug")
 
     private fun checkSystemRwMount(): Boolean {
         return try {
@@ -354,8 +339,8 @@ object AppIntegrity {
         val filesEvidence = checkFridaFiles()
         if (filesEvidence is HookEvidence.Confirmed) return filesEvidence
 
-        val propsEvidence = checkXposedProps()
-        if (propsEvidence is HookEvidence.Confirmed) return propsEvidence
+        val xposedEvidence = checkXposedFiles()
+        if (xposedEvidence is HookEvidence.Confirmed) return xposedEvidence
 
         val pkgEvidence = checkFridaPackages(context)
         if (pkgEvidence is HookEvidence.Confirmed) return pkgEvidence
@@ -363,7 +348,7 @@ object AppIntegrity {
         // إن وُجد اشتباه من الـ maps يوثَّق تشخيصياً
         if (mapsEvidence is HookEvidence.Suspicion) return mapsEvidence
         if (filesEvidence is HookEvidence.Suspicion) return filesEvidence
-        if (propsEvidence is HookEvidence.Suspicion) return propsEvidence
+        if (xposedEvidence is HookEvidence.Suspicion) return xposedEvidence
 
         return HookEvidence.None
     }
@@ -450,18 +435,7 @@ object AppIntegrity {
         return HookEvidence.None
     }
 
-    private fun checkXposedProps(): HookEvidence {
-        val xposedProps = listOf(
-            "xposed",
-            "de.robv.android.xposed",
-            "com.saurik.substrate"
-        )
-        for (prop in xposedProps) {
-            val value = System.getProperty(prop) ?: ""
-            if (value.isNotEmpty()) {
-                return HookEvidence.Confirmed("XPOSED_PROP", prop)
-            }
-        }
+    internal fun checkXposedFiles(): HookEvidence {
         if (File("/system/bin/init.xposed").exists() ||
             File("/system/xbin/init.xposed").exists()
         ) {
@@ -574,35 +548,6 @@ object AppIntegrity {
         val bytes = ByteArray(16)
         java.security.SecureRandom().nextBytes(bytes)
         return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP)
-    }
-
-    // ===== 6. Anti-tamper: APK self-checksum =====
-    private fun verifyApkChecksum(context: Context): Boolean {
-        cachedChecksum?.let { return it }
-        return try {
-            val apkPath = context.applicationInfo.sourceDir
-            val file = File(apkPath)
-            if (!file.exists()) {
-                Log.e(TAG, "APK file not found: $apkPath")
-                return false
-            }
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(256 * 1024)
-            var bytesRead: Int
-            file.inputStream().use { input ->
-                while (input.read(buffer).also { bytesRead = it } != -1) {
-                    digest.update(buffer, 0, bytesRead)
-                }
-            }
-            val hash = digest.digest()
-            val hex = hash.joinToString(":") { "%02X".format(it) }
-            Log.i(TAG, "APK SHA-256: $hex")
-            cachedChecksum = true
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "APK checksum verification FAILED: ${e.message}")
-            false
-        }
     }
 }
 

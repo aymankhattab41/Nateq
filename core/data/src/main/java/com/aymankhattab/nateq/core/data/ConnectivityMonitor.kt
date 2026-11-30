@@ -43,22 +43,7 @@ class ConnectivityMonitor(context: Context) : AutoCloseable {
      */
     private val registered = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            // الحالة تُحسب حيّة من [isOnlineNow] فلا يحمل هذا
-            // إلا لوجستية التسجيل؛ الحفاظ على الـ callback معبّراً
-            // ومستقبلاً يخدم تفعيل "استشعار فوري".
-        }
-
-        override fun onLost(network: Network) = Unit
-
-        override fun onCapabilitiesChanged(
-            network: Network,
-            networkCapabilities: NetworkCapabilities
-        ) = Unit
-
-        override fun onUnavailable() = Unit
-    }
+    private val callback = object : ConnectivityManager.NetworkCallback() {}
 
     init {
         registerIfPossible()

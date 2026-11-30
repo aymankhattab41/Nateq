@@ -176,7 +176,6 @@ class AnnouncementSpeakerPoolWarmupDelayTest {
                     "com.warmup.tts",
                     true
                 )
-                speaker2.setSimulatedVoicesEmpty(true)
                 val startTimeout = System.currentTimeMillis()
                 speaker2.awaitWarmupReadyForTesting(locale, 1L, 1500L)
                 val elapsedTimeout = System.currentTimeMillis() - startTimeout

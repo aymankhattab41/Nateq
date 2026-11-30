@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Xml
 import java.io.File
 import java.io.FileInputStream
+import java.io.RandomAccessFile
 import org.xmlpull.v1.XmlPullParser
 
 /**
@@ -54,20 +55,52 @@ class MultiProcessPrefsBridge(private val appDataDir: File) {
      * و string-set/string.
      */
     fun parse(name: String): Map<String, Any?> {
-        // بند 5.1: ملفٌ غائب (أول تشغيل) يُعيد خريطة فارغة بدل
-        // FileNotFoundException تُسقط عملية :tts عند كل reload().
         val file = fileFor(name)
-        val targetFile = if (file.exists() && file.isFile) {
-            file
-        } else {
-            val bak = File(file.parentFile, "${file.name}.bak")
-            if (bak.exists() && bak.isFile) bak else null
+        // قفل ملف مشترك بين العملية الرئيسية و:tts: القراءة يحمي من
+        // هضم ملفٍ كُتب جزئياً (SharedPreferences.apply يكتب عبر إعادة
+        // تسمية، لكن النسخ الاحتياطي والكتابات اليدوية لا تضمن ذلك).
+        // إن لم يدعم النظام القفل نقرأ بلا قفل ولا نُسقط الإعدادات.
+        val lockFile = File(file.parentFile, "${file.name}.lock")
+        val channel = runCatching {
+            lockFile.parentFile?.mkdirs()
+            RandomAccessFile(lockFile, "rw").channel
+        }.getOrNull()
+        val lock = channel?.let { runCatching { it.lock() }.getOrNull() }
+        return try {
+            parseWithFallback(file)
+        } finally {
+            runCatching { lock?.release() }
+            runCatching { channel?.close() }
         }
-        if (targetFile == null) return emptyMap()
+    }
+
+    /**
+     * يقرأ الملف الرئيسي؛ `.bak` يُقرأ فقط عند تلف XML (لا عند غياب
+     * الملف). الغياب حالة طبيعية في أول تشغيل ولا يعني تلفاً، وإسقاط
+     * ملفٍ سليم لصالح نسخة قديمة كان يُعيد إعدادات عتيقة صامتةً.
+     */
+    private fun parseWithFallback(file: File): Map<String, Any?> {
+        if (!file.exists() || !file.isFile) return emptyMap()
+        if (!looksLikePrefsXml(file)) {
+            return parseBackupOrEmpty(file)
+        }
+        val primary = runCatching {
+            FileInputStream(file).use { parseFrom(it) }
+        }
+        if (primary.isSuccess) return primary.getOrNull() ?: emptyMap()
+        return parseBackupOrEmpty(file)
+    }
+
+    /** هل الملف يحمل جذر `<map>` الذي تكتبه SharedPreferences؟ */
+    private fun looksLikePrefsXml(file: File): Boolean = runCatching {
+        file.useLines { lines -> lines.any { it.contains("<map") } }
+    }.getOrDefault(false)
+
+    private fun parseBackupOrEmpty(file: File): Map<String, Any?> {
+        val bak = File(file.parentFile, "${file.name}.bak")
+        if (!bak.exists() || !bak.isFile) return emptyMap()
         return runCatching {
-            FileInputStream(targetFile).use { input ->
-                parseFrom(input)
-            }
+            FileInputStream(bak).use { parseFrom(it) }
         }.getOrDefault(emptyMap())
     }
 

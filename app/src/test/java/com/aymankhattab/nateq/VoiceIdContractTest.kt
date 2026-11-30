@@ -127,6 +127,53 @@ class VoiceIdContractTest {
     }
 
     @Test
+    fun isVoiceBelongingToEngine_blankInputsFailClosed() {
+        // الكان يُعيد true عند غياب المحرك أو المعرّف فيُثبت انتماءً بلا
+        // دليل، فيُحفظ صوت خاطئ تحت محرك آخر وينكسر النطق بصمت.
+        org.junit.Assert.assertFalse(
+            VoiceIdContract.isVoiceBelongingToEngine(null, "ar-EG")
+        )
+        org.junit.Assert.assertFalse(
+            VoiceIdContract.isVoiceBelongingToEngine("   ", "ar-EG")
+        )
+        org.junit.Assert.assertFalse(
+            VoiceIdContract.isVoiceBelongingToEngine("vocalizer", null)
+        )
+        org.junit.Assert.assertFalse(
+            VoiceIdContract.isVoiceBelongingToEngine("vocalizer", "  ")
+        )
+    }
+
+    @Test
+    fun isVoiceBelongingToEngine_fakeSystemIdRejectedEvenWhenListed() {
+        // قائمة knownVoices قد تكون مُعلَنة من المحرك نفسه وتحوي معرّف
+        // النظام ar-EG؛ الثقة العمياء بها كانت تُدخل معرّفاً نظامياً تحت
+        // محرك مدمج. حارس المعرّف المزيّف يسبق القائمة الآن.
+        for (engine in listOf(
+            "vocalizer_embedded", "microsoft_embedded",
+            "acapela_embedded"
+        )) {
+            org.junit.Assert.assertFalse(
+                "[$engine] قائمة معلنة لا تُشرعن المعرّف ar-EG",
+                VoiceIdContract.isVoiceBelongingToEngine(
+                    engine, "ar-EG", listOf("ar-EG", "Laila")
+                )
+            )
+        }
+        // الأسماء الحقيقية ما زالت تُقرَّن بالقائمة المعلنة.
+        assertTrue(
+            VoiceIdContract.isVoiceBelongingToEngine(
+                "vocalizer_embedded", "Laila", listOf("Laila")
+            )
+        )
+        org.junit.Assert.assertFalse(
+            VoiceIdContract.isVoiceBelongingToEngine(
+                "vocalizer_embedded", "Ava", listOf("Laila")
+            )
+        )
+    }
+
+    @Test
     fun isVoiceBelongingToEngine_differentiatesEmbeddedAndExternalAcapela() {
         val embEng = "acapela_embedded"
         val extEng = "com.acapela.tts"

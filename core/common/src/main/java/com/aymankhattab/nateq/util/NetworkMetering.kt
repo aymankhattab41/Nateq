@@ -5,22 +5,26 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 
 /**
- * كشف ما إذا كانت الشبكة الحالية مدفوعة (بيانات الهاتف) أم لا — يخدم
- * قرار «تنزيل التحديث عبر Wi-Fi افتراضياً» فيعرف التطبيق متى يستعلم
- * المستخدم صراحةً عن استهلاك بياناته.
+ * كشف ما إذا كانت الشبكة الحالية مدفوعة (بيانات الهاتف).
+ * يخدم قرار «تنزيل التحديث عبر Wi-Fi افتراضياً».
+ *
+ * الفشل مغلق: كل حالة شك تُعدّ شبكة مدفوعة:
+ * غياب المدير، غياب شبكة نشطة، غياب قدرات، أو استثناء.
+ * ولا يُعيد false إلا تأكيد عدم القياس:
+ * [NetworkCapabilities.NET_CAPABILITY_NOT_METERED].
  */
 object NetworkMetering {
 
-    /** هل الشبكة النشطة حالياً مدفوعة (مقيَّدة البيانات)؟ */
+    /** هل الشبكة النشطة مدفوعة (مقيَّدة البيانات)؟ */
     fun isMetered(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
-            as? ConnectivityManager ?: return false
+            as? ConnectivityManager ?: return true
         return try {
-            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-                ?: return false
+            val network = cm.activeNetwork ?: return true
+            val caps = cm.getNetworkCapabilities(network) ?: return true
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         } catch (t: Throwable) {
-            false
+            true
         }
     }
 }

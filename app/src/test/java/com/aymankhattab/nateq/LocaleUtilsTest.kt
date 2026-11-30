@@ -73,6 +73,21 @@ class LocaleUtilsTest {
     }
 
     @Test
+    fun normalizeCountryCode_sharesMapWithBcp47Region() {
+        // الخريطة كانت مكرَّرة في الدالتين فتفتقد MAR وتُطبِّع المغربي
+        // إلى MAR بينما toBcp47Tag يُنتج ar-MA. المصدر واحد الآن.
+        assertEquals("MA", LocaleUtils.normalizeCountryCode("MAR"))
+        assertEquals("EG", LocaleUtils.normalizeCountryCode("egy"))
+        assertEquals("SA", LocaleUtils.normalizeCountryCode("sau"))
+        assertEquals(
+            "ar-MA", LocaleUtils.toBcp47Tag("ara-MAR", false)
+        )
+        assertEquals(
+            "ar-EG", LocaleUtils.toBcp47Tag("ara-EGY", false)
+        )
+    }
+
+    @Test
     fun normalizeCountryCode_null_returnsNull() {
         assertEquals(null, LocaleUtils.normalizeCountryCode(null))
     }

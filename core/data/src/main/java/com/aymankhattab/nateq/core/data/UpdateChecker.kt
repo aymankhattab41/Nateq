@@ -7,6 +7,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import androidx.core.content.FileProvider
 import com.aymankhattab.nateq.core.common.AppDispatchers
 import com.aymankhattab.nateq.util.NateqJson
@@ -31,6 +32,7 @@ import kotlinx.coroutines.withContext
  */
 object UpdateChecker {
 
+    private const val TAG = "UpdateChecker"
     private const val REPO = "aymankhattab41/Nateq"
     private const val RELEASES_API =
         "https://api.github.com/repos/$REPO/releases/latest"
@@ -277,9 +279,8 @@ object UpdateChecker {
             val tag: String,
             val apkUrl: String,
             /** بصمة SHA-256 سداسية (بلا «sha256:») للـ APK المنشور، إن وردت
-             *  في `assets[].digest` من GitHub — تُفحص قبل التثبيت (بند الأمان
-             *  المتوسط). null عندما لا يوفّر GitHub digest فيُترك التثبيت بلا
-             *  تحقق (تُحمَّل الـ HTTPS من GitHub على كل حال). */
+             *  في `assets[].digest` من GitHub. مطلوبة قبل التثبيت، وغيابها أو
+             *  فراغها يُرفض صريحاً في `processCompletedDownload`. */
             val expectedSha256Hex: String? = null
         ) : CheckResult()
         object UpToDate : CheckResult()
@@ -593,6 +594,16 @@ object UpdateChecker {
         downloadId: Long,
         expectedSha256Hex: String?
     ): DownloadResult {
+        // بصمة مفقودة أو فارغة تعني أنه لا يوجد ما يُتحقَّق منه: رفض صريح
+        // بدل إرجاع نجاح غير موثّق (sha256Verified = false سابقاً).
+        if (expectedSha256Hex.isNullOrBlank()) {
+            Log.w(
+                TAG,
+                "Update rejected: expected SHA-256 digest is missing or blank"
+            )
+            return DownloadResult.ChecksumMismatch
+        }
+
         val dm = context.getSystemService(
             Context.DOWNLOAD_SERVICE
         ) as? DownloadManager ?: return DownloadResult.Failed(-1, -1)
@@ -648,20 +659,13 @@ object UpdateChecker {
             }
         }
 
-        val matches: Boolean
-        val sha256Verified: Boolean
-        if (expectedSha256Hex == null) {
-            matches = true
-            sha256Verified = false
-        } else if (computedDigest != null) {
-            matches = constantTimeEquals(
+        val matches = if (computedDigest != null) {
+            constantTimeEquals(
                 computedDigest.lowercase(),
                 expectedSha256Hex.trim().lowercase()
             )
-            sha256Verified = matches
         } else {
-            matches = verifyApkSha256(targetApk, expectedSha256Hex)
-            sha256Verified = matches
+            verifyApkSha256(targetApk, expectedSha256Hex)
         }
 
         if (!matches) {
@@ -675,7 +679,7 @@ object UpdateChecker {
         }
         return DownloadResult.Success(
             targetApk,
-            sha256Verified = sha256Verified
+            sha256Verified = matches
         )
     }
 
@@ -775,20 +779,43 @@ object UpdateChecker {
             return false
         }
 
-        // 2. فحص التوقيع المتوقع إن توفرت معلومات التوقيع
+        // 2. فحص التوقيع المتوقع: غياب أي طرف رفض، لا قبول صامت
         val currentSignatures = getPackageSignatures(
             context,
             context.packageName
         )
         val archiveSignatures = extractSignaturesFromArchive(archiveInfo)
+        return signaturesMatch(currentSignatures, archiveSignatures)
+    }
 
-        if (currentSignatures.isNotEmpty() && archiveSignatures.isNotEmpty()) {
-            val hasMatch = currentSignatures.any { cur ->
-                archiveSignatures.any { it.contentEquals(cur) }
-            }
-            if (!hasMatch) return false
+    /** مقارنة شهادات التوقيع: غياب أي طرف مقارنة رفضٌ صريح، ولا يُعدّ
+     *  غيابُ الطرفين تطابقاً. تُسجَّل أسباب الرفض فقط — لا بايتات الشهادات.
+     *  منطق نقي قابل للاختبار بلا أندرويد. */
+    internal fun signaturesMatch(
+        current: List<ByteArray>,
+        archive: List<ByteArray>
+    ): Boolean {
+        if (current.isEmpty()) {
+            Log.w(
+                TAG,
+                "Signature check rejected: local certificates absent"
+            )
+            return false
         }
-        return true
+        if (archive.isEmpty()) {
+            Log.w(
+                TAG,
+                "Signature check rejected: archive certificates absent"
+            )
+            return false
+        }
+        val matched = current.any { local ->
+            archive.any { it.contentEquals(local) }
+        }
+        if (!matched) {
+            Log.w(TAG, "Signature check rejected: certificates do not match")
+        }
+        return matched
     }
 
     private fun getPackageSignatures(

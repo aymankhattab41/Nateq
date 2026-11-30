@@ -72,9 +72,8 @@ object LocaleUtils {
         // رمز لغة صالح عادة 2-3 أحرف؛ وإلا قد يكون اسماً غير معروف.
         val langLooksCode = lang.length in 2..3 && lang.all { it.isLetter() }
         if (!langLooksCode) {
-            // جرّب كاسم عرضي جزئي/بديل أخير.
-            val fromName = DISPLAY_NAME_TO_BCP47[lower]
-            return fromName ?: if (fallbackToRaw) trimmed else null
+            // الاسم العرضي جُرّب في السطر الأول بنفس [lower]؛ لا حاجة لإعادة.
+            return if (fallbackToRaw) trimmed else null
         }
         if (parts.size == 1) return lang
         val regionRaw = parts[1]
@@ -108,24 +107,18 @@ object LocaleUtils {
         return ISO3_TO_ISO2[langPart] ?: langPart
     }
 
-    /** توحيد رمز البلد من الشكل ISO-3 (EGY, USA) إلى ISO-2 (EG, US). */
-    fun normalizeCountryCode(code: String?): String? =
-        // بند 6.2: Locale.ROOT — كرموزَ اللغة أعلاه لا تخضع لِقواعد المحلي.
-        code?.uppercase(Locale.ROOT)?.let {
-        when (it) {
-            "EGY" -> "EG"
-            "USA" -> "US"
-            "GBR" -> "GB"
-            "SAU" -> "SA"
-            "ARE" -> "AE"
-            "AUS" -> "AU"
-            "CAN" -> "CA"
-            "FRA" -> "FR"
-            "DEU" -> "DE"
-            "ESP" -> "ES"
-            "ITA" -> "IT"
-            else -> it
+    /**
+     * توحيد رمز البلد من الشكل ISO-3 (EGY, MAR, SAU) إلى ISO-2 (EG, MA, SA).
+     * المصدر الوحيد هو [ISO3_COUNTRY_TO_ISO2] الذي يستخدمه
+     * [normalizeRegionSubtag] أيضاً — فلا يختلف التطبيع بين الدالتين.
+     * Locale.ROOT يمنع قواعد المحلي أن تؤثر على رموز البلدان.
+     */
+    fun normalizeCountryCode(code: String?): String? {
+        val up = code?.trim()?.uppercase(Locale.ROOT) ?: return null
+        if (up.length == 3 && up.all { it.isLetter() }) {
+            return ISO3_COUNTRY_TO_ISO2[up] ?: up
         }
+        return up
     }
 
     /** الجذر اللغوي لرمزِ لغةٍ/اسمِ صوتٍ ("ar-EG"/"ara"/"fr" → ar/fr):

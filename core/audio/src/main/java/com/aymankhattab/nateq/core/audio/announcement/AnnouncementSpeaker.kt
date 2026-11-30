@@ -761,12 +761,6 @@ class AnnouncementSpeaker(
     // ===== VZ2 Test Helpers =====
     // تُستخدم فقط من الاختبارات لتحقّق من سلوك الاستطلاع وإعادة المحاولة
 
-    @Volatile
-    private var simulatedVoicesEmpty = false
-
-    @Volatile
-    private var ttsInitializedForTesting = false
-
     @VisibleForTesting
     internal fun getTtsForTesting(): TextToSpeech? = tts
 
@@ -809,50 +803,9 @@ class AnnouncementSpeaker(
         speakingLockTimeout != null
 
     @VisibleForTesting
-    internal fun setSimulatedVoicesEmpty(empty: Boolean) {
-        simulatedVoicesEmpty = empty
-    }
-
-    @VisibleForTesting
-    internal fun warmupIfNeeded(locale: Locale) {
-        // VZ2: بعد onInit(SUCCESS) وقبل أول نطق للمثيل فقط، استطلاع كل 100ms
-        // حتى tts.voices غير فارغة و isLanguageAvailable(locale)
-        // >= LANG_AVAILABLE
-        // المهلة القصوى 1500ms — عند انتهائها يُنطق على أي حال مرة واحدة
-        // + سجل "انتهاء مهلة الجاهزية"
-        if (ttsInitializedForTesting) return // wasWarm — لا ينتظر
-        
-        val startTime = System.currentTimeMillis()
-        val maxWaitMs = 1500L
-        val pollIntervalMs = 100L
-        
-        while (System.currentTimeMillis() - startTime < maxWaitMs) {
-            val currentTts = tts
-            if (currentTts != null) {
-                val voicesOk = if (simulatedVoicesEmpty) {
-                    false
-                } else {
-                    currentTts.voices?.isNotEmpty() == true
-                }
-                val langAvail = currentTts.isLanguageAvailable(locale)
-                if (voicesOk && langAvail >= TextToSpeech.LANG_AVAILABLE) {
-                    ttsInitializedForTesting = true
-                    return
-                }
-            }
-            Thread.sleep(pollIntervalMs)
-        }
-        // مهلة الانتهاء — يُنطق على أي حال مرة واحدة + سجل بدون نص منطوق
-        Log.w(TAG, "[VZ2] انتهاء مهلة الجاهزية — يُنطق على أي حال")
-        ttsInitializedForTesting = true
-    }
-
-    @VisibleForTesting
     internal fun prewarmTtsForTesting(locale: Locale) {
-        // محاكاة مثيل دافئ: نُهيئ TTS ونجعل wasWarm = true
-        ttsInitializedForTesting = true
+        // محاكاة مثيل دافئ: تهيئة سريعة للاختبار.
         if (tts == null) {
-            // تهيئة سريعة للاختبار
             val engine = "com.google.android.tts"
             tts = TextToSpeech(appContext, { _ -> }, engine)
         }

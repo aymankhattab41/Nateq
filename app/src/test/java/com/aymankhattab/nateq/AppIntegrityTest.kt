@@ -11,6 +11,8 @@ import org.junit.Test
  * - كشف وحدات الحقن المعروفة بدقة من خلال اسم المكتبة المجرد فقط.
  * - تصنيف الأنماط الغامضة كاشتباه تشخيصي لا يقطع الأمان العام.
  * - معالجة الأسطر المشوهة أو الفارغة بأمان.
+ * - خلو النتيجة من فحص checksum مضلّل بلا قيمة مرجعية.
+ * - عدم رمي فحوص الـ Hooks عند غياب الإشارات.
  */
 class AppIntegrityTest {
 
@@ -115,7 +117,10 @@ class AppIntegrityTest {
             rule = "SUSPICIOUS_MODULE_NAME",
             moduleName = "libcustom-xposed.so"
         )
-        val isHookConfirmed = susp is AppIntegrity.HookEvidence.Confirmed
+        // ارفع النوع إلى الواجهة حتى يبقى الفحص اختباراً حقيقياً لا
+        // مقارنةً يعلم المترجم نتيجتها سلفاً (تحذير always false).
+        val evidence: AppIntegrity.HookEvidence = susp
+        val isHookConfirmed = evidence is AppIntegrity.HookEvidence.Confirmed
         assertFalse(isHookConfirmed)
 
         val result = AppIntegrity.IntegrityResult(
@@ -123,13 +128,45 @@ class AppIntegrityTest {
             nonDebuggablePassed = true,
             rootDetected = false,
             hookEvidence = susp,
-            checksumPassed = true,
             playIntegrity = AppIntegrity.PlayIntegrityDiagnostic.UNAVAILABLE,
             isOverallSafe = true && true && !isHookConfirmed
         )
         assertTrue(
             "الاشتباه التشخيصي وحده لا يمنع isOverallSafe",
             result.isOverallSafe
+        )
+    }
+
+    @Test
+    fun integrityResult_hasNoMisleadingChecksumField() {
+        val fieldNames = AppIntegrity.IntegrityResult::class.java
+            .declaredFields.map { it.name }
+        assertFalse(
+            "يجب ألا تحمل النتيجة علماً بالـ checksum بلا قيمة مرجعية",
+            fieldNames.any { it.contains("checksum", ignoreCase = true) }
+        )
+    }
+
+    @Test
+    fun hookChecks_withoutSignals_doNotThrow() {
+        val mapsCheck = runCatching {
+            AppIntegrity.scanMapsForSuspiciousLibs()
+        }
+        assertTrue(
+            "فحص الخرائط دون إشارات لا يرمي استثناء",
+            mapsCheck.isSuccess
+        )
+
+        val xposedCheck = runCatching {
+            AppIntegrity.checkXposedFiles()
+        }
+        assertTrue(
+            "فحص Xposed دون ملفات لا يرمي استثناء",
+            xposedCheck.isSuccess
+        )
+        assertTrue(
+            "غياب ملفات Xposed يعيد None",
+            xposedCheck.getOrNull() is AppIntegrity.HookEvidence.None
         )
     }
 }

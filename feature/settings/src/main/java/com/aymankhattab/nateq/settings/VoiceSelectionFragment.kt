@@ -1732,12 +1732,12 @@ class VoiceSelectionFragment : Fragment(R.layout.fragment_voice_selection) {
  * حمايةً من إفراغ قوائم الأصوات إذا كان الفلتر مفعّلاً بلا اختيار.
  */
 internal fun activeEnginesOrNull(
-    allowed: Iterable<String>,
+    allowed: Iterable<String>?,
     candidates: Iterable<String?>,
     isVisible: (String) -> Boolean
 ): Set<String>? {
     val set = mutableSetOf<String>()
-    allowed.forEach { engine ->
+    allowed?.forEach { engine ->
         if (engine.isNotBlank() && isVisible(engine)) set.add(engine)
     }
     candidates.forEach { engine ->

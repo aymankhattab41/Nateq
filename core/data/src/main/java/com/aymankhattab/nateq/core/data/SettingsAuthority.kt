@@ -62,9 +62,20 @@ object SettingsAuthority {
     private const val TAG = "SettingsAuthority"
     private const val MAX_CHANGE_RECORDS = 128
 
+    /** ملف مستقل: مسح الإعدادات لا يمسّ أساس المراجعة أبداً. */
+    private const val REVISION_ANCHOR_PREFS = "nateq_revision_anchor"
+    private const val REVISION_ANCHOR_KEY = "revision_base"
+
     private val writeLock = Any()
+    private val revisionLock = Any()
     private val globalRevision = AtomicLong(1L)
     private val changeLog = ConcurrentLinkedQueue<ChangeRecord>()
+
+    @Volatile
+    private var revisionSeeded = false
+
+    @Volatile
+    private var authorityContext: Context? = null
 
     @androidx.annotation.VisibleForTesting
     @Volatile
@@ -142,7 +153,7 @@ object SettingsAuthority {
         if (isChild && !forceIpcForTesting) {
             return TransactionResult(
                 success = false,
-                revision = globalRevision.get(),
+                revision = currentRevision(appCtx),
                 snapshot = emptyMap()
             )
         }
@@ -166,7 +177,8 @@ object SettingsAuthority {
             changes.clear()
             changes.putAll(tx.puts.filterValues { it != null })
         }
-        val rev = globalRevision.incrementAndGet()
+        // لا سياق في توقيع هذه الدالة؛ يُستخدم السياق المخزّن عند البذر.
+        val rev = nextRevision(null)
         changeLog.add(ChangeRecord(rev, HashMap(changes), tx.clearFirst))
         while (changeLog.size > MAX_CHANGE_RECORDS) {
             changeLog.poll()
@@ -200,7 +212,7 @@ object SettingsAuthority {
         }
 
         val prefs = getAuthoritativePrefs(appCtx)
-        return Pair(globalRevision.get(), HashMap(prefs.all))
+        return Pair(currentRevision(appCtx), HashMap(prefs.all))
     }
 
     /**
@@ -226,7 +238,7 @@ object SettingsAuthority {
         if (b != null && b.containsKey(EXTRA_SUCCESS)) {
             return bundleToChanges(b)
         }
-        return Triple(globalRevision.get(), emptyMap(), false)
+        return Triple(currentRevision(appCtx), emptyMap(), false)
     }
 
     fun getChangesBundle(sinceRevision: Long): Bundle {
@@ -269,7 +281,7 @@ object SettingsAuthority {
         val prefs = getAuthoritativePrefs(context)
         val result = TransactionResult(
             success = true,
-            revision = globalRevision.get(),
+            revision = currentRevision(context),
             snapshot = HashMap(prefs.all)
         )
         return resultToBundle(result)
@@ -331,7 +343,7 @@ object SettingsAuthority {
             // apply بدل commit: لا fsync على خيط الاستدعاء. الإشعار يُرسل
             // بعد القفل حتى لا يجري IPC داخل synchronized.
             editor.apply()
-            val rev = globalRevision.incrementAndGet()
+            val rev = nextRevision(appCtx)
             if (tx.clearFirst) {
                 changes.clear()
                 changes.putAll(tx.puts.filterValues { it != null })
@@ -360,8 +372,75 @@ object SettingsAuthority {
         )
     }
 
+    /**
+     * حفظ سياق التطبيق مرة واحدة لكل عملية حتى يستطيع [recordLocalChanges]
+     * — بلا سياق صريح — الوصول إلى ملف أساس المراجعة.
+     */
+    private fun rememberContext(context: Context?) {
+        val app = context?.applicationContext ?: context ?: return
+        authorityContext = app
+    }
+
+    private fun anchorPrefs(context: Context?): SharedPreferences? {
+        rememberContext(context)
+        val app = context?.applicationContext ?: authorityContext
+            ?: return null
+        return app.getSharedPreferences(
+            REVISION_ANCHOR_PREFS,
+            Context.MODE_PRIVATE
+        )
+    }
+
+    /**
+     * البذر مرة واحدة لكل عملية من max(المحفوظ، الساعة). التحديث بـ max
+     * يمنع النكس حتى لو سبقت كتاباتٌ البذرَ في الذاكرة.
+     */
+    private fun seedRevisionLocked(prefs: SharedPreferences?) {
+        if (revisionSeeded) return
+        val stored = prefs?.getLong(REVISION_ANCHOR_KEY, 0L) ?: 0L
+        val floor = maxOf(stored, System.currentTimeMillis())
+        globalRevision.updateAndGet { maxOf(it, floor) }
+        if (prefs != null) {
+            prefs.edit()
+                .putLong(REVISION_ANCHOR_KEY, globalRevision.get())
+                .commit()
+            revisionSeeded = true
+        }
+    }
+
+    /** قراءة تضمن البذر قبل أي استخدام للمراجعة. */
+    private fun currentRevision(context: Context?): Long =
+        synchronized(revisionLock) {
+            seedRevisionLocked(anchorPrefs(context))
+            globalRevision.get()
+        }
+
+    /** زيادة تحفظ الأساس الجديد ليصمد أمام إعادة تشغيل العملية. */
+    private fun nextRevision(context: Context?): Long =
+        synchronized(revisionLock) {
+            val prefs = anchorPrefs(context)
+            seedRevisionLocked(prefs)
+            val rev = globalRevision.incrementAndGet()
+            prefs?.edit()?.putLong(REVISION_ANCHOR_KEY, rev)?.commit()
+            rev
+        }
+
+    /**
+     * محاكاة إقلاع عملية جديدة: يُصفّر البذر في الذاكرة ويُحذف الأساس
+     * المحفوظ، فيُعاد البذر من الساعة عند أول قراءة أو كتابة.
+     */
+    @androidx.annotation.VisibleForTesting
+    fun resetRevisionStateForTesting() {
+        synchronized(revisionLock) {
+            revisionSeeded = false
+            globalRevision.set(1L)
+            anchorPrefs(null)?.edit()?.clear()?.commit()
+        }
+    }
+
     fun getAuthoritativePrefs(context: Context): SharedPreferences {
         val appCtx = context.applicationContext ?: context
+        rememberContext(appCtx)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
             !isUserUnlocked(appCtx)
         ) {

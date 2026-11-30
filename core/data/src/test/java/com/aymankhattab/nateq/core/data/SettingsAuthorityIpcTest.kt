@@ -34,6 +34,9 @@ class SettingsAuthorityIpcTest {
         SettingsRepository.resetInstanceForTesting()
         context.getSharedPreferences("nateq_settings", Context.MODE_PRIVATE)
             .edit().clear().commit()
+        // تسجيل السياق قبل البذر حتى يُحفظ الأساس في ملفه المستقل
+        SettingsAuthority.getAuthoritativePrefs(context)
+        SettingsAuthority.resetRevisionStateForTesting()
         repo = SettingsRepository(context)
     }
 
@@ -237,5 +240,57 @@ class SettingsAuthorityIpcTest {
             SettingsAuthority.forceIpcForTesting = false
             ShadowContentResolver.reset()
         }
+    }
+
+    private fun nextRevisionForTest(value: String): Long =
+        SettingsAuthority.recordLocalChanges(
+            SettingsTransaction(puts = mapOf("revision_probe" to value))
+        )
+
+    private fun storedRevisionAnchor(): Long =
+        context.getSharedPreferences(
+            "nateq_revision_anchor",
+            Context.MODE_PRIVATE
+        ).getLong("revision_base", 0L)
+
+    @Test
+    fun revisionDoesNotRegressAcrossSimulatedProcessRestart() {
+        // إعادة تشغيل العملية تُصفّر العدّاد في الذاكرة؛ البذر من الساعة
+        // أو من الأساس المحفوظ يجب أن يمنع نكس المراجعة إلى الوراء.
+        val before = nextRevisionForTest("old")
+        assertTrue(
+            "الأساس يجب أن يُحفظ قبل المحاكاة",
+            storedRevisionAnchor() >= before
+        )
+
+        // ننتظر تقدّم الساعة صراحةً لأن حذف الأساس يجعل البذر من الساعة.
+        while (System.currentTimeMillis() <= before) {
+            Thread.sleep(1)
+        }
+        SettingsAuthority.resetRevisionStateForTesting()
+
+        val after = nextRevisionForTest("new")
+        assertTrue("after=$after before=$before", after > before)
+    }
+
+    @Test
+    fun revisionSurvivesSettingsReset() {
+        // مسح الإعدادات يمسح nateq_settings كاملاً، لكن أساس المراجعة
+        // في ملف مستقل فيجب أن يبقى والمراجعة أن تظل متزايدة رتيبياً.
+        val first = nextRevisionForTest("v1")
+        assertEquals(
+            "قبل=$first",
+            first,
+            SettingsAuthority.getSnapshot(context).first
+        )
+
+        repo.resetAllToDefault()
+
+        assertTrue(
+            "أساس المراجعة يجب أن ينجو من مسح الإعدادات",
+            storedRevisionAnchor() >= first
+        )
+        val after = nextRevisionForTest("v2")
+        assertTrue("after=$after first=$first", after > first)
     }
 }
