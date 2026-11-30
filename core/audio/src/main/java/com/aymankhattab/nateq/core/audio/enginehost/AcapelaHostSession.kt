@@ -17,6 +17,7 @@ import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaLicense
 import com.aymankhattab.nateq.core.audio.providers.AcapelaMetadataCodec
+import com.aymankhattab.nateq.core.audio.providers.AcapelaNativeElfProbe
 import com.aymankhattab.nateq.core.audio.providers.AcapelaPackageResolver
 import com.aymankhattab.nateq.core.audio.providers.AcapelaParameters
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
@@ -151,7 +152,10 @@ internal class AcapelaHostSession(
         /** نتيجة تحميل مكتبة Acapela الممتدة على مستوى العملية. */
         internal data class ExtendedLibraryLoadResult(
             val ok: Boolean,
-            val detail: String
+            val detail: String,
+            val code: String = if (ok) "OK" else "NATIVE_LOAD_ERROR",
+            val attempts: List<String> = emptyList(),
+            val evidence: AcapelaNativeElfProbe.BridgeEvidence? = null
         )
 
         @Volatile
@@ -167,6 +171,16 @@ internal class AcapelaHostSession(
         private var libraryLoaderForTests: ((String) -> Unit)? = null
 
         @Volatile
+        private var absoluteLoaderForTests: ((String) -> Unit)? = null
+
+        @Volatile
+        private var nativeEvidenceForTests:
+            AcapelaNativeElfProbe.BridgeEvidence? = null
+
+        @Volatile
+        private var nativeDirForTests: String? = null
+
+        @Volatile
         internal var lastNativeSymbolCheck: String =
             "لم يُجرَّ استدعاء nInit بعد"
 
@@ -175,10 +189,32 @@ internal class AcapelaHostSession(
             loader: ((String) -> Unit)?
         ) {
             libraryLoaderForTests = loader
+            absoluteLoaderForTests = null
+            nativeEvidenceForTests = null
+            nativeDirForTests = null
             extendedLibraryLoaded = false
             extendedLibraryAttempted = false
             extendedLibraryFailure = null
             lastNativeSymbolCheck = "لم يُجرَّ استدعاء nInit بعد"
+        }
+
+        /** حقن مجلد المكتبات للاختبارات بلا سياق أندرويد. */
+        internal fun installNativeDirForTests(path: String?) {
+            nativeDirForTests = path
+        }
+
+        /** حقن محمّل المسار المطلق للاختبارات. */
+        internal fun installAbsoluteLibraryLoaderForTests(
+            loader: ((String) -> Unit)?
+        ) {
+            absoluteLoaderForTests = loader
+        }
+
+        /** حقن دليل ELF للاختبارات، بلا قراءة ملفات أصلية حقيقية. */
+        internal fun installNativeEvidenceForTests(
+            evidence: AcapelaNativeElfProbe.BridgeEvidence?
+        ) {
+            nativeEvidenceForTests = evidence
         }
 
         internal fun isExtendedLibraryLoadedForTests(): Boolean =
@@ -189,8 +225,9 @@ internal class AcapelaHostSession(
          * صريحة تحمل نص الاستثناء. العلم يُضبط عند النجاح فقط، وفشل
          * المحاولة الأولى يُحفظ حتى لا تتكرر المحاولة بلا تشخيص.
          */
-        internal fun ensureExtendedLibraryLoaded():
-            ExtendedLibraryLoadResult {
+        internal fun ensureExtendedLibraryLoaded(
+            context: Context? = null
+        ): ExtendedLibraryLoadResult {
             if (extendedLibraryLoaded) {
                 return ExtendedLibraryLoadResult(
                     ok = true,
@@ -199,7 +236,7 @@ internal class AcapelaHostSession(
             }
             val cached = extendedLibraryFailure
             if (extendedLibraryAttempted && cached != null) {
-                return ExtendedLibraryLoadResult(ok = false, detail = cached)
+                return cachedLoadResult(cached)
             }
             return synchronized(this) {
                 if (extendedLibraryLoaded) {
@@ -210,48 +247,166 @@ internal class AcapelaHostSession(
                 } else {
                     val retry = extendedLibraryFailure
                     if (extendedLibraryAttempted && retry != null) {
-                        ExtendedLibraryLoadResult(
-                            ok = false,
-                            detail = retry
-                        )
+                        cachedLoadResult(retry)
                     } else {
-                        performExtendedLibraryLoad()
+                        performExtendedLibraryLoad(context)
                     }
                 }
             }
         }
 
-        private fun performExtendedLibraryLoad():
-            ExtendedLibraryLoadResult {
-            val loader = libraryLoaderForTests ?: { name: String ->
+        private fun cachedLoadResult(
+            detail: String
+        ): ExtendedLibraryLoadResult {
+            val mismatch = detail.startsWith(
+                AcapelaNativeElfProbe.MISMATCH_CODE
+            )
+            return ExtendedLibraryLoadResult(
+                ok = false,
+                detail = detail,
+                code = if (mismatch) {
+                    AcapelaNativeElfProbe.MISMATCH_CODE
+                } else "NATIVE_LOAD_ERROR"
+            )
+        }
+
+        /**
+         * سلسلة تحميل بديلة: الاسم ثم المسار المطلق من `nativeLibraryDir`
+         * ثم مكتبة الكلاس الصغير إن وُجدت. لا تُعدّ أي محاولة ناجحة قبل
+         * التحقق من أن الرمز المطلوب موجود فعلاً في جدول رموز ELF.
+         */
+        private fun performExtendedLibraryLoad(
+            context: Context?
+        ): ExtendedLibraryLoadResult {
+            val byName = libraryLoaderForTests ?: { name: String ->
                 System.loadLibrary(name)
             }
-            val result = runCatching {
-                loader("ttsacattsandroidextended")
+            val byPath = absoluteLoaderForTests ?: libraryLoaderForTests
+                ?: { path: String -> System.load(path) }
+            val nativeDir = nativeDirForTests
+                ?: context?.applicationInfo?.nativeLibraryDir
+            val attempts = mutableListOf<String>()
+
+            fun recordFailure(label: String, t: Throwable): String {
+                val text = "$label: ${t.javaClass.name} — " +
+                    (t.message ?: "بدون رسالة")
+                attempts += text
+                Log.e(TAG, text, t)
+                return text
+            }
+
+            fun verdictAfterLoad(): ExtendedLibraryLoadResult {
+                val evidence = bridgeEvidence(context, attempts, loaded = true)
+                val mismatch = bridgeMismatchDetail(evidence)
+                val detail = if (mismatch == null) {
+                    "libttsacattsandroidextended.so محمّلة — " +
+                        AcapelaNativeElfProbe.verdictLine(evidence)
+                } else {
+                    mismatch
+                }
+                extendedLibraryAttempted = true
+                extendedLibraryLoaded = mismatch == null
+                extendedLibraryFailure = if (mismatch == null) null else detail
+                lastNativeSymbolCheck = detail
+                if (mismatch != null) Log.e(TAG, detail)
+                return ExtendedLibraryLoadResult(
+                    ok = mismatch == null,
+                    detail = detail,
+                    code = mismatch?.let {
+                        AcapelaNativeElfProbe.MISMATCH_CODE
+                    } ?: "OK",
+                    attempts = attempts.toList(),
+                    evidence = evidence
+                )
+            }
+
+            val nameAttempt = runCatching {
+                byName("ttsacattsandroidextended")
+            }
+            if (nameAttempt.isFailure) {
+                recordFailure(
+                    "System.loadLibrary(ttsacattsandroidextended)",
+                    nameAttempt.exceptionOrNull()!!
+                )
+            } else {
+                return verdictAfterLoad()
+            }
+
+            val primary = nativeDir?.let {
+                File(it, AcapelaNativeElfProbe.LIBRARY_FILE)
+            }
+            if (primary?.isFile == true) {
+                val pathAttempt = runCatching {
+                    byPath(primary.absolutePath)
+                }
+                if (pathAttempt.isFailure) {
+                    recordFailure(
+                        "System.load(${primary.absolutePath})",
+                        pathAttempt.exceptionOrNull()!!
+                    )
+                } else {
+                    return verdictAfterLoad()
+                }
+            }
+
+            val small = nativeDir?.let {
+                File(it, AcapelaNativeElfProbe.SMALL_LIBRARY_FILE)
+            }
+            if (small?.isFile == true) {
+                val smallAttempt = runCatching {
+                    byPath(small.absolutePath)
+                }
+                if (smallAttempt.isFailure) {
+                    recordFailure(
+                        "System.load(${small.absolutePath})",
+                        smallAttempt.exceptionOrNull()!!
+                    )
+                } else {
+                    return verdictAfterLoad()
+                }
+            }
+
+            val detail = buildString {
+                append("فشل تحميل libttsacattsandroidextended.so: ")
+                val joined = attempts.joinToString(" | ")
+                if (joined.isEmpty()) {
+                    append("لا مسارات تحميل متاحة")
+                } else {
+                    append(joined)
+                }
             }
             extendedLibraryAttempted = true
-            return result.fold(
-                onSuccess = {
-                    extendedLibraryLoaded = true
-                    extendedLibraryFailure = null
-                    ExtendedLibraryLoadResult(
-                        ok = true,
-                        detail = "libttsacattsandroidextended.so محمّلة"
-                    )
-                },
-                onFailure = { t ->
-                    val detail = buildString {
-                        append("فشل تحميل libttsacattsandroidextended.so: ")
-                        append(t.javaClass.name)
-                        append(" — ")
-                        append(t.message ?: "بدون رسالة")
-                    }
-                    extendedLibraryLoaded = false
-                    extendedLibraryFailure = detail
-                    Log.e(TAG, detail, t)
-                    ExtendedLibraryLoadResult(ok = false, detail = detail)
-                }
+            extendedLibraryLoaded = false
+            extendedLibraryFailure = detail
+            lastNativeSymbolCheck = detail
+            Log.e(TAG, detail)
+            return ExtendedLibraryLoadResult(
+                ok = false,
+                detail = detail,
+                attempts = attempts.toList(),
+                evidence = bridgeEvidence(context, attempts, loaded = false)
             )
+        }
+
+        private fun bridgeEvidence(
+            context: Context?,
+            attempts: List<String>,
+            loaded: Boolean
+        ): AcapelaNativeElfProbe.BridgeEvidence =
+            (nativeEvidenceForTests
+                ?: AcapelaNativeElfProbe.inspect(context)).copy(
+                loaded = loaded,
+                loadAttempts = attempts.toList()
+            )
+
+        private fun bridgeMismatchDetail(
+            evidence: AcapelaNativeElfProbe.BridgeEvidence
+        ): String? {
+            val code = AcapelaNativeElfProbe.bridgeMismatchCode(evidence)
+                ?: return null
+            val exports = AcapelaNativeElfProbe.jniSymbolNames(evidence)
+            return "$code: المكتبة تصدّر ${exports.joinToString()} " +
+                "— لا يُستدعى nInit على AcattsandroidService"
         }
 
         /**
@@ -274,9 +429,20 @@ internal class AcapelaHostSession(
          * تمييز غياب رمز JNI عن باقي الأخطاء عند أول استدعاء nInit.
          */
         internal fun nativeInitFailure(
-            t: Throwable
+            t: Throwable,
+            context: Context? = null
         ): Pair<String, String>? {
             if (t !is UnsatisfiedLinkError) return null
+            val evidence = if (nativeEvidenceForTests != null) {
+                nativeEvidenceForTests!!
+            } else {
+                AcapelaNativeElfProbe.inspectAndSave(context)
+            }
+            val mismatch = bridgeMismatchDetail(evidence)
+            if (mismatch != null) {
+                Log.e(TAG, mismatch, t)
+                return AcapelaNativeElfProbe.MISMATCH_CODE to mismatch
+            }
             val message = buildString {
                 append("تعذّر استدعاء ")
                 append(AcattsandroidService::class.java.name)
@@ -742,9 +908,9 @@ internal class AcapelaHostSession(
         if (hasRegistered) {
             // تحميل حصري للمحرك الممتد عبر الحارس الموحد، ولا يُحمَّل
             // acattsandroid إطلاقاً لمنع تضارب الرموز الأصلية.
-            val load = ensureExtendedLibraryLoaded()
+            val load = ensureExtendedLibraryLoaded(context)
             if (!load.ok) {
-                return HostResult.failure("NATIVE_LOAD_ERROR", load.detail)
+                return HostResult.failure(load.code, load.detail)
             }
             acatts = null
             currentVoiceId = null
@@ -2367,9 +2533,9 @@ internal class AcapelaHostSession(
         cancelled: AtomicBoolean
     ): HostResult? {
         // لا يُفحص أي شيء قبل التأكد من تحميل المكتبة الممتدة ورموزها.
-        val load = ensureExtendedLibraryLoaded()
+        val load = ensureExtendedLibraryLoaded(context)
         if (!load.ok) {
-            return HostResult.failure("NATIVE_LOAD_ERROR", load.detail)
+            return HostResult.failure(load.code, load.detail)
         }
         if (voice.sampleRate != 22050) {
             return HostResult.failure(
@@ -2993,7 +3159,7 @@ internal class AcapelaHostSession(
         probeFiles: Boolean = false
     ): VoiceLoadTrialResult {
         // الفحص الأول قبل إنشاء أي خدمة أصلية أو استدعاء nInit.
-        val load = ensureExtendedLibraryLoaded()
+        val load = ensureExtendedLibraryLoaded(context)
         if (!load.ok) {
             return failedTrialBeforeInit(
                 label = label,
@@ -3001,7 +3167,7 @@ internal class AcapelaHostSession(
                 startedAtMs = startedAtMs,
                 path = directoryArgument(resolvedPackage.voiceDir),
                 report = load.detail,
-                failureCode = "NATIVE_LOAD_ERROR",
+                failureCode = load.code,
                 failureMessage = load.detail
             )
         }
@@ -3209,7 +3375,7 @@ internal class AcapelaHostSession(
                 "رمز nInit متاح (كود الرجوع=$initRes)"
         } catch (t: Throwable) {
             // UnsatisfiedLinkError يعني غياب الرمز الأصلي، لا فشل صوت.
-            val nativeFailure = nativeInitFailure(t)
+            val nativeFailure = nativeInitFailure(t, context)
             if (nativeFailure != null) {
                 lastNativeSymbolCheck = nativeFailure.second
                 Log.e(TAG, "[$label] ${nativeFailure.second}", t)

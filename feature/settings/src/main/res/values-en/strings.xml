@@ -752,7 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
-1.6.193 — تحصين ناقل relay-worker وتفعيل حد المعدل ومنع التكرار وتنظيف مخطط الكلام
+1.6.196 — تشخيص ذاتي لمكتبة Acapela الأصلية وسلسلة تحميل بديلة وحسم سبب فشل nInit
  • Unified the country-code map in LocaleUtils, made visibleSet return null when filtering is off to match isVisible, and deduplicated VoiceIdContract blocks while rejecting a faked system voice id under an embedded engine even when it appears in knownVoices.
  • Closed the fail-open path in NetworkMetering by treating any uncertainty as metered, and replaced silent Toast drops with a single deferred queue that shows the latest dropped message.
  • Seeded the settings revision from max(stored, System.currentTimeMillis()) through a dedicated anchor that survives a settings reset, guarded preference-file reads with a shared lock, and read .bak only on corrupt XML.

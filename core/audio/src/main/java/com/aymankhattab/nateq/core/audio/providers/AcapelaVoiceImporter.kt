@@ -48,6 +48,7 @@ object AcapelaVoiceImporter {
     private val UNVERIFIABLE_CODES = setOf(
         "NATIVE_LOAD_ERROR",
         "NATIVE_SYMBOL_MISSING",
+        "NATIVE_BRIDGE_MISMATCH",
         "HOST_UNAVAILABLE",
         "HOST_EOF",
         "HOST_ERROR",
@@ -1115,7 +1116,8 @@ object AcapelaVoiceImporter {
         if (!init.ok) {
             val code = init.code.orEmpty()
             if (code == "NATIVE_LOAD_ERROR" ||
-                code == "NATIVE_SYMBOL_MISSING"
+                code == "NATIVE_SYMBOL_MISSING" ||
+                code == "NATIVE_BRIDGE_MISMATCH"
             ) {
                 return NativeVerification.Unavailable(
                     nativeVerificationReason(code, init.message)

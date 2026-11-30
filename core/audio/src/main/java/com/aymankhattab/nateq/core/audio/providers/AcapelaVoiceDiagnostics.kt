@@ -2941,22 +2941,33 @@ object AcapelaVoiceDiagnostics {
             "- مدخلات lib/<abi> في الـAPK: " +
                 apkLibEntries.sorted().joinToString()
         )
-        val load = AcapelaHostSession.ensureExtendedLibraryLoaded()
+        val load = AcapelaHostSession.ensureExtendedLibraryLoaded(context)
         sb.appendLine(
             "- نتيجة ensureExtendedLibraryLoaded: " +
-                "${if (load.ok) "نجاح" else "فشل"} — ${load.detail}"
+                "${if (load.ok) "نجاح" else "فشل"} [${load.code}] — " +
+                load.detail
         )
-        val reflected = runCatching {
-            Class.forName(
-                "com.acapelagroup.android.tts.AcattsandroidService"
-            ).getDeclaredMethod("nInit", String::class.java)
-            "موجود في الكلاس (توقيع String)"
-        }.getOrElse { "غير موجود: ${it.javaClass.simpleName}" }
-        sb.appendLine("- فحص رمز nInit بالانعكاس: $reflected")
+        val evidence = load.evidence
+            ?: AcapelaNativeElfProbe.inspect(context)
+        val checked = evidence.copy(
+            loaded = evidence.loaded || load.ok,
+            loadAttempts = evidence.loadAttempts.ifEmpty { load.attempts }
+        )
+        sb.appendLine("- نتيجة فحص الرمز الحقيقي (ELF) أثناء التشغيل:")
+        AcapelaNativeElfProbe.reportBlock(checked).lines().forEach { line ->
+            sb.appendLine("  $line")
+        }
         sb.appendLine(
             "- نتيجة فحص الرمز أثناء التشغيل: " +
                 AcapelaHostSession.lastNativeSymbolCheck
         )
+        if (AcapelaNativeElfProbe.bridgeMismatchCode(checked) != null) {
+            Log.e(
+                TAG,
+                AcapelaNativeElfProbe.MISMATCH_CODE +
+                    ": ${AcapelaNativeElfProbe.jniSymbolNames(checked)}"
+            )
+        }
         return sb.toString().trimEnd()
     }
 
@@ -3078,6 +3089,11 @@ object AcapelaVoiceDiagnostics {
      */
     suspend fun runDiagnosticProbe(context: Context) {
         clearOldLogs(context)
+        val nativeVerdict = runCatching {
+            AcapelaNativeElfProbe.verdictLine(
+                AcapelaNativeElfProbe.inspectAndSave(context)
+            )
+        }.getOrDefault("حكم المكتبة الأصلية: تعذّر إتمام الفحص الذاتي")
         try {
             val searchDirs = EmbeddedStorage.allSearchDirs(
                 context,
@@ -3092,6 +3108,7 @@ object AcapelaVoiceDiagnostics {
             if (voicesToProbe.isEmpty()) {
                 val file = File(context.cacheDir, ACAPELA_FULL_DIAGNOSTIC_FILE)
                 val msg = buildString {
+                    appendLine(nativeVerdict)
                     appendLine("=== محاولة تشخيص Acapela (لا صوت) ===")
                     appendLine("لا يوجد صوت مستورد")
                     appendLine("لم يُعثر على أي صوت Acapela متاح.")
@@ -3263,6 +3280,7 @@ object AcapelaVoiceDiagnostics {
             }
 
             val reportSb = StringBuilder()
+            reportSb.appendLine(nativeVerdict)
             reportSb.appendLine("=== [تقرير تشخيص ومعاينة أصوات Acapela] ===")
             reportSb.appendLine("عدد الأصوات المفحوصة: ${voicesToProbe.size}")
             reportSb.appendLine("")
@@ -3410,6 +3428,7 @@ object AcapelaVoiceDiagnostics {
             val sw = java.io.StringWriter()
             t.printStackTrace(java.io.PrintWriter(sw))
             val errText = buildString {
+                appendLine(nativeVerdict)
                 appendLine("=== محاولة تشخيص Acapela (استثناء) ===")
                 appendLine("النوع: ${t.javaClass.name}")
                 appendLine("الرسالة: ${t.message ?: "بدون رسالة"}")
@@ -3436,6 +3455,9 @@ object AcapelaVoiceDiagnostics {
      * حقيقية فاشلة إن وجدت.
      */
     fun buildAcapelaFullReport(context: Context): String {
+        // الفحص الذاتي يعمل عند بناء التقرير أيضاً، ويُحفظ في ملف مستقل
+        // دون تغيير نص التقرير المستقر (يُقرأ كما هو من ملف الكاش).
+        runCatching { AcapelaNativeElfProbe.inspectAndSave(context) }
         val diagFile = File(context.cacheDir, ACAPELA_FULL_DIAGNOSTIC_FILE)
         val mainReport = if (diagFile.isFile && diagFile.length() > 0L) {
             val text = runCatching {
