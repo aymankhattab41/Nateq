@@ -70,6 +70,7 @@ import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.engine.TtsDiagnosticsProvider
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.engine.SpeechFallbackTracker
 import com.aymankhattab.nateq.util.announceCompat
 import com.aymankhattab.nateq.util.LanguageCode
@@ -935,6 +936,19 @@ internal suspend fun VoiceSelectionFragment.buildDiagnosticsInfo(
                 )
             }
         }
+        sb.appendLine("")
+
+        // ── عملاء TTS المشتركون (حيّ/منشأ/مُعاد استخدامه) ────────────────
+        sb.appendLine("--- عملاء TTS المشتركون ---")
+        sb.appendLine(
+            ttsSnapshot?.getString(
+                TtsDiagnosticsProvider.KEY_SHARED_TTS_REPORT
+            ) ?: SharedTtsClient.diagnosticSummary()
+        )
+        sb.appendLine(
+            "استثناء مستقل: VocalizerEmbeddedVoiceProvider" +
+                " (تنبيه فشل بدورة حياة خاصة)"
+        )
         sb.appendLine("")
 
         // ── المحركات المدمجة (ع٢٩-8 بند 5) ──────────────────────────────

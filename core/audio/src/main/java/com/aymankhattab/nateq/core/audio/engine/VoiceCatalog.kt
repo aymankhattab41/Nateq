@@ -896,15 +896,18 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
             }
             return withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine<List<Voice>> { cont ->
-                    @Suppress("DEPRECATION")
                     var probe: TextToSpeech? = null
                     val finished = AtomicBoolean(false)
                     val mainHandler = Handler(Looper.getMainLooper())
                     val created = runCatching {
-                        probe = TextToSpeech(context, { status ->
+                        probe = SharedTtsClient.acquire(
+                            context, enginePackage
+                        ) { status ->
                             mainHandler.post {
                                 if (finished.getAndSet(true)) {
-                                    runCatching { probe?.shutdown() }
+                                    runCatching {
+                                        SharedTtsClient.release(probe)
+                                    }
                                     return@post
                                 }
                                 try {
@@ -928,10 +931,12 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
                                 } catch (_: Throwable) {
                                     if (cont.isActive) cont.resume(emptyList())
                                 } finally {
-                                    runCatching { probe?.shutdown() }
+                                    runCatching {
+                                        SharedTtsClient.release(probe)
+                                    }
                                 }
                             }
-                        }, enginePackage)
+                        }
                     }
                     if (created.isFailure) {
                         onDefinitiveFailure()
@@ -941,7 +946,7 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
                         if (finished.getAndSet(true)) {
                             return@invokeOnCancellation
                         }
-                        runCatching { probe?.shutdown() }
+                        runCatching { SharedTtsClient.release(probe) }
                     }
                 }
             }

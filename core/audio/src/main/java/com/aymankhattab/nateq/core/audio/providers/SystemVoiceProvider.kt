@@ -14,6 +14,7 @@ import android.widget.Toast
 import com.aymankhattab.nateq.core.audio.R
 import com.aymankhattab.nateq.core.audio.engine.BytePool
 import com.aymankhattab.nateq.core.audio.engine.PcmEqualizer
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.engine.SpeechFlowDiagnostics
 import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.engine.quirks.EngineQuirks
@@ -396,8 +397,8 @@ class SystemVoiceProvider(
     override fun isConfigured(): Boolean = true // متاح دائمًا
 
     /**
-     * إغلاق نهائي لكل موارد المزوّد عند تدمير الخدمة: يحرر رابط الـ IPC
-     * للمحرك المربوط ([TextToSpeech.shutdown])، يوقف منفّذ الخلفية، يلغي
+     * إغلاق نهائي لكل موارد المزوّد عند تدمير الخدمة: يحرر مراجع العملاء
+     * المشتركة (فلا يُغلق مثيلٌ تستخدمه شاشة أخرى)، يوقف منفّذ الخلفية، يلغي
      * مهلات التهيئة المعلقة، ويفرّغ كاش PCM. يُستدعى مرة واحدة من
      * [NateqTtsService.onDestroy] — استدعاءات لاحقة لا تفعل شيئاً.
      */
@@ -410,7 +411,7 @@ class SystemVoiceProvider(
         synchronized(ttsLock) {
             for (engine in enginePool.values) {
                 runCatching { engine.stop() }
-                runCatching { engine.shutdown() }
+                SharedTtsClient.release(engine)
             }
             enginePool.clear()
             prewarmingEngines.clear()
@@ -995,11 +996,12 @@ class SystemVoiceProvider(
                                 } else {
                                     INIT_TIMEOUT_COLD_MS
                                 }
-                                hold[0] = TextToSpeech(
-                                    context, { status ->
+                                hold[0] = SharedTtsClient.acquire(
+                                    context, currentEngine
+                                ) { status ->
                                     val built = hold[0]
                                     if (built == null) {
-                                        return@TextToSpeech
+                                        return@acquire
                                     }
                                     val eng = currentEngine
                                     val timedOut = initSettled.getAndSet(true)
@@ -1035,21 +1037,19 @@ class SystemVoiceProvider(
                                                                 "pool: $eng"
                                                             )
                                                         } else {
-                                                            runCatching {
-                                                                built.shutdown()
-                                                            }
+                                                            SharedTtsClient
+                                                                .release(built)
                                                         }
                                                     }
                                                 } else {
-                                                    runCatching {
-                                                        built.shutdown()
-                                                    }
+                                                    SharedTtsClient
+                                                        .release(built)
                                                 }
                                             }
                                         } else {
-                                            runCatching { built.shutdown() }
+                                            SharedTtsClient.release(built)
                                         }
-                                        return@TextToSpeech
+                                        return@acquire
                                     }
                                     if (status == TextToSpeech.SUCCESS
                                         && !cancelled.get()
@@ -1067,9 +1067,8 @@ class SystemVoiceProvider(
                                             ) {
                                                 synchronized(ttsLock) {
                                                     if (shutdownCalled) {
-                                                        runCatching {
-                                                            built.shutdown()
-                                                        }
+                                                        SharedTtsClient
+                                                            .release(built)
                                                     } else {
                                                         enginePool[eng] = built
                                                         initializedEngines.add(
@@ -1114,6 +1113,12 @@ class SystemVoiceProvider(
                                                         rebindAttempts
                                                     )
                                                 ) {
+                                                    // إعادة الربط بمثيل جديد:
+                                                    // إعادة استخدام المثيل
+                                                    // المُرصَد خطأً لا تُصلحه.
+                                                    SharedTtsClient.invalidate(
+                                                        eng
+                                                    )
                                                     attemptWith(
                                                         eng, rebindAttempts + 1
                                                     )
@@ -1157,6 +1162,7 @@ class SystemVoiceProvider(
                                                 "[Provider] retrying init" +
                                                 " once for same engine: $eng"
                                             )
+                                            SharedTtsClient.invalidate(eng)
                                             attemptWith(eng, 1)
                                         } else {
                                             notifyEngineFailedOnce(eng)
@@ -1175,7 +1181,7 @@ class SystemVoiceProvider(
                                             }
                                         }
                                     }
-                                }, currentEngine)
+                                }
                                 val created = hold[0]!!
                                 mainHandler.postDelayed({
                                     if (!initSettled.getAndSet(true)
@@ -1204,6 +1210,9 @@ class SystemVoiceProvider(
                                                 " $currentEngine"
                                             )
                                             done.set(false)
+                                            SharedTtsClient.invalidate(
+                                                currentEngine
+                                            )
                                             attemptWith(currentEngine, 1)
                                         } else {
                                             notifyEngineFailedOnce(
@@ -1237,7 +1246,7 @@ class SystemVoiceProvider(
     }
 
     /**
-     * يُسقط مثيل محركٍ معطوباً (فشلت تهيئته أو نطقه) من المسبح ويغلقه —
+     * يُسقط مثيل محركٍ معطوباً (فشلت تهيئته أو نطقه) من المسبح ويحرّره —
      * حتى لا يُعاد استخدامه في طلباتٍ لاحقة. يُستدعى على كل مسارات الفشل
      * الخاصّة بالمثيل بعينه (لا بمعرّف الحزمة): يُزال من المسبح بمطابقة
      * الهوية مهما كان مفتاحه الحالي. آمن التزامن تحت [ttsLock]. لا
@@ -1246,7 +1255,7 @@ class SystemVoiceProvider(
     private fun dropBrokenEngine(instance: TextToSpeech) {
         synchronized(ttsLock) {
             runCatching { instance.stop() }
-            runCatching { instance.shutdown() }
+            SharedTtsClient.release(instance)
             enginePool.entries.removeAll { e -> e.value === instance }
             engineVoiceConfigs.remove(instance)
             engineLocks.remove(instance)
@@ -1741,7 +1750,8 @@ class SystemVoiceProvider(
             // القصيرة 1.5–3 ثوانٍ فقط (لا يحتمل قارئ
             // الشاشة 30 ثانية انتظار) وللطويلة أوسع
             // ليكتمل كتابة الملف.
-            val isCold = enginePackage !in synthesizedEngines
+            val isCold = enginePackage == null ||
+                enginePackage !in synthesizedEngines
             val waitMs = synthesisTimeoutMs(text.length, isColdStart = isCold)
             var deadline = SystemClock.elapsedRealtime() + waitMs
             // **بثّ مجزّأ أثناء الكتابة (بند ب.txt 3.2):** بدل انتظار اكتمال
@@ -2225,8 +2235,8 @@ class SystemVoiceProvider(
                 // attemptWith في انتظار نضوجه بلا سقف (حلقة 100ms).
                 val initSettled = AtomicBoolean(false)
                 val instance = try {
-                    TextToSpeech(context, { status ->
-                        if (initSettled.getAndSet(true)) return@TextToSpeech
+                    SharedTtsClient.acquire(context, engine) { status ->
+                        if (initSettled.getAndSet(true)) return@acquire
                         mainHandler.post {
                             val built = hold[0]
                             synchronized(ttsLock) {
@@ -2236,17 +2246,17 @@ class SystemVoiceProvider(
                                 }
                                 when {
                                     shutdownCalled -> {
-                                        runCatching { built.shutdown() }
+                                        SharedTtsClient.release(built)
                                     }
                                     status == TextToSpeech.SUCCESS -> {
                                         enginePool[engine] = built
                                     }
-                                    else -> runCatching { built.shutdown() }
+                                    else -> SharedTtsClient.release(built)
                                 }
                                 prewarmingEngines.remove(engine)
                             }
                         }
-                    }, engine)
+                    }
                 } catch (t: Throwable) {
                     Log.e(
                         TAG,
@@ -2267,7 +2277,7 @@ class SystemVoiceProvider(
                         synchronized(ttsLock) {
                             prewarmingEngines.remove(engine)
                         }
-                        runCatching { instance.shutdown() }
+                        SharedTtsClient.release(instance)
                     }
                 }, INIT_TIMEOUT_MS)
             }

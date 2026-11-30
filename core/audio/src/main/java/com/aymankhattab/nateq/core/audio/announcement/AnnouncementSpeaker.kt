@@ -27,6 +27,7 @@ import com.aymankhattab.nateq.core.audio.accessibility.RepeatSpellController
 import com.aymankhattab.nateq.core.audio.engine.AudioEffectManager
 import com.aymankhattab.nateq.core.audio.engine.LastSpokenTextsTracker
 import com.aymankhattab.nateq.core.audio.engine.SalmaSpeechTracker
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.engine.SpeechEntryPoints
 import com.aymankhattab.nateq.core.audio.engine.SpeechRatePolicy
 import com.aymankhattab.nateq.core.audio.engine.SpeechChunker
@@ -807,7 +808,7 @@ class AnnouncementSpeaker(
         // محاكاة مثيل دافئ: تهيئة سريعة للاختبار.
         if (tts == null) {
             val engine = "com.google.android.tts"
-            tts = TextToSpeech(appContext, { _ -> }, engine)
+            tts = SharedTtsClient.acquire(appContext, engine)
         }
     }
 
@@ -1197,7 +1198,7 @@ class AnnouncementSpeaker(
         val timeoutRunnable = Runnable {
             if (!initSettled.compareAndSet(false, true)) return@Runnable
             Log.w(TAG, "[Speaker] Engine $engine init timed out")
-            runCatching { newTts?.shutdown() }
+            SharedTtsClient.release(newTts)
             if (tts === newTts) tts = null
             if (boundEngine == engine) boundEngine = null
             removeFromWarmPool(engine)
@@ -1240,13 +1241,14 @@ class AnnouncementSpeaker(
                 )
             }
         }
-        // **المنشئ الثلاثي الصريح** TextToSpeech(context, listener, engine):
-        // الربط المباشر بحزمة المحرك المحسومة صراحة يمنع الحلقات الذاتية.
-        newTts = TextToSpeech(appContext, { status ->
+        // استحواذ صريح على المحرك المحسوم عبر العميل المشترك: الربط
+        // مباشر بحزمة المحرك نفسها فيمنع الحلقات الذاتية، ويمنع إغلاق
+        // المثيل من مسار آخر ما دام هذا المتحدث لا يزال يستخدمه.
+        newTts = SharedTtsClient.acquire(appContext, engine) { status ->
             if (!initSettled.compareAndSet(false, true)) {
                 mainHandler.removeCallbacks(timeoutRunnable)
-                runCatching { newTts?.shutdown() }
-                return@TextToSpeech
+                SharedTtsClient.release(newTts)
+                return@acquire
             }
             mainHandler.removeCallbacks(timeoutRunnable)
             var success = status == TextToSpeech.SUCCESS
@@ -1269,7 +1271,10 @@ class AnnouncementSpeaker(
                                 "wrongly bound to Google" +
                                 " — retry rebind once"
                         )
-                        newTts?.shutdown()
+                        SharedTtsClient.release(newTts)
+                        // إعادة الربط تحتاج مثيلاً جديداً، لا المثيل الذي
+                        // ثبت أنه مُربط بالمحرك الخطأ.
+                        SharedTtsClient.invalidate(engine)
                         tts = null
                         startInit(
                             finalEngine,
@@ -1277,7 +1282,7 @@ class AnnouncementSpeaker(
                             fallbackEngine,
                             locale
                         )
-                        return@TextToSpeech
+                        return@acquire
                     } else {
                         Log.e(
                             TAG,
@@ -1306,7 +1311,7 @@ class AnnouncementSpeaker(
                 if (boundEngine == engine) boundEngine = null
                 removeFromWarmPool(engine)
                 resetWarmupFlag(engine)
-                runCatching { newTts?.shutdown() }
+                SharedTtsClient.release(newTts)
             }
             // تصفية البوابة خارجها: تُصرف النداءات المطابقة لمحرك هذه
             // التهيئة فقط، وما بقي بمحركٍ مختلف يُعاد تهيئته بعدها.
@@ -1326,7 +1331,7 @@ class AnnouncementSpeaker(
                     locale
                 )
             }
-        }, engine)
+        }
         // Robolectric/بعض البيئات قد تستدعي onInit تزامناً أثناء المنشئ،
         // قبل إسناد newTts؛ أصلح مرجع tts الفعلي هنا إن نجحت التهيئة.
         if (initSettled.get() && initSuccess.get() && tts == null) {
@@ -2363,7 +2368,8 @@ class AnnouncementSpeaker(
         val startTime = SystemClock.elapsedRealtime()
         var pollIntervalMs = 50L
         var voices: Collection<Voice>? = null
-        while (SystemClock.elapsedRealtime() - startTime < effectiveTimeoutMs) {
+        while (SystemClock.elapsedRealtime() - startTime
+            < effectiveTimeoutMs) {
             if (gen != speechGeneration.get()) return false
             val ttsInstance = tts ?: return false
             if (voices.isNullOrEmpty()) {
@@ -3920,7 +3926,10 @@ speechCycle.incrementAndGet()
         shutdownCurrentTts(removeFromPool = true)
     }
 
-    /** بند 25: إيقاف مثيل TTS النشط الحالي فقط (مع إزالة اختياري من المسبح). */
+    /**
+     * بند 25: إيقاف مثيل TTS النشط الحالي فقط
+     * (مع إزالة اختياري من المسبح).
+     */
     private fun shutdownCurrentTts(removeFromPool: Boolean) {
         embeddedSpeechJob?.cancel()
         embeddedSpeechJob = null
@@ -3931,7 +3940,7 @@ speechCycle.incrementAndGet()
             removeFromWarmPool(currentEngine)
         }
         try {
-            currentTts?.shutdown()
+            SharedTtsClient.release(currentTts)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Log.w(
@@ -3958,9 +3967,7 @@ speechCycle.incrementAndGet()
             entries
         }
         pooled.forEach { entry ->
-            if (entry.tts !== tts) {
-                runCatching { entry.tts.shutdown() }
-            }
+            SharedTtsClient.release(entry.tts)
             resetWarmupFlag(entry.engine)
         }
         warmupReadyLanguages.clear()
@@ -4016,7 +4023,7 @@ speechCycle.incrementAndGet()
                 .minByOrNull { it.value.lastUsedMs }
                 ?.key ?: return
             val evicted = warmTtsPool.remove(lruKey) ?: return
-            runCatching { evicted.tts.shutdown() }
+            SharedTtsClient.release(evicted.tts)
             resetWarmupFlag(evicted.engine)
         }
     }

@@ -325,7 +325,7 @@ internal object VoiceProfileEditorDialog {
             .setNegativeButton(android.R.string.cancel, null)
             .setOnDismissListener {
                 loadScope.cancel()
-                runCatching { tts?.shutdown() }
+                SharedTtsClient.release(tts)
                 tts = null
                 previewHelper.release()
             }

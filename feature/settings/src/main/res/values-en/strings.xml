@@ -752,6 +752,10 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.197 — إكمال ترحيل عملاء TextToSpeech إلى العميل المشترك
+  • Migrated both AnnouncementSpeaker constructors, the VoiceCatalog probe, both SystemVoiceProvider paths and TtsSettingsAutomation to SharedTtsClient, releasing references through the ref counter instead of direct shutdown.
+  • Added client invalidation on rebind after failure or timeout so a fresh engine bind replaces a stuck client, while keeping the Vocalizer failure alert standalone for its dedicated lifecycle.
+  • Printed the client counters (active/created since boot/reused) in the diagnostic report, and fixed a remaining direct shutdown and a nullability warning in SystemVoiceProvider.
 1.6.196 — تشخيص ذاتي لمكتبة Acapela الأصلية وسلسلة تحميل بديلة وحسم سبب فشل nInit
  • Unified the country-code map in LocaleUtils, made visibleSet return null when filtering is off to match isVisible, and deduplicated VoiceIdContract blocks while rejecting a faked system voice id under an embedded engine even when it appears in knownVoices.
  • Closed the fail-open path in NetworkMetering by treating any uncertainty as metered, and replaced silent Toast drops with a single deferred queue that shows the latest dropped message.

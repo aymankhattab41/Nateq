@@ -73,6 +73,12 @@ class VocalizerEmbeddedVoiceProvider(
                     ).show()
                 }
                 runCatching {
+                    // استثناء مقصود من SharedTtsClient: هذا تنبيه فشل لمرة
+                    // واحدة يملك دورة حياة خاصة (stop/shutdown بعد 6000ms
+                    // من الخيط الرئيسي). مشاركته تعني أن إغلاق
+                    // مرجع واحد من شاشة أخرى قد يقطع تنبيه الفشل أو يُبقي
+                    // المستمع مسجلاً بعد انتهاء الخدمة. يُسجَّل في تقرير
+                    // التشخيص كعميل مستقل وحيد.
                     var tts: TextToSpeech? = null
                     tts = TextToSpeech(appCtx) { status ->
                         if (status == TextToSpeech.SUCCESS) {
@@ -456,7 +462,8 @@ class VocalizerEmbeddedVoiceProvider(
                     }?.id ?: resolution.name
                 }
                 VocalizerHostSession.isLanguageOnlyVoiceId(rawName) ||
-                    VocalizerHostSession.isLanguageOnlyVoiceId(requestedId) -> {
+                    VocalizerHostSession
+                        .isLanguageOnlyVoiceId(requestedId) -> {
                     val msg = "معرّف لغة فقط بلا صوت محدد: $requestedId"
                     Log.e(TAG, msg)
                     EngineStatusRegistry.noteFailure(

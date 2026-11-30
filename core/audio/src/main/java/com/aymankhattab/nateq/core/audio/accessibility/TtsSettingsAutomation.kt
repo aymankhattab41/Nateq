@@ -22,6 +22,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.TextView
+import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.phone.CallRecordManager
 import com.aymankhattab.nateq.core.audio.phone.LordInCallService
 import com.aymankhattab.nateq.core.data.SettingsRepository
@@ -202,24 +203,25 @@ object TtsSettingsAutomation {
         labels.add(targetPackage)
 
         // 1. TextToSpeech EngineInfo label.
-        // نسخة مستقلة مقصودة: هذا الاستعلام يُعدّد محركات النظام ثم يُغلق في
-        // نفس الاستدعاء، فلا تُشارك في المجمع الدافئ كي لا تُغلق مثيلاً
-        // تستخدمه شاشة أخرى ولا تُغيّر لغته.
+        // استحواذ مشترك بالمحرك الافتراضي: العدّاد يمنع إغلاق مثيلٍ
+        // تستخدمه شاشة أخرى، والتحرير يحدث في نفس الاستدعاء.
+        var tts: TextToSpeech? = null
         try {
-            val tts = TextToSpeech(context, null)
+            tts = SharedTtsClient.acquire(context)
             for (info in tts.engines) {
                 if (info.name.equals(targetPackage, ignoreCase = true)) {
                     if (info.label.isNotBlank()) labels.add(info.label)
                 }
             }
-            tts.shutdown()
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(
                 TAG,
-                "استثناء إغلاق tts أثناء استعلام التسمية: " +
+                "استثناء استعلام تسمية المحرك: " +
                     "${e.javaClass.simpleName}: ${e.message}"
             )
+        } finally {
+            SharedTtsClient.release(tts)
         }
 
         // 2. PackageManager label
