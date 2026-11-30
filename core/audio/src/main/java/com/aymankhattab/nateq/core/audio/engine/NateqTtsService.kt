@@ -1238,7 +1238,6 @@ class NateqTtsService : TextToSpeechService() {
                     secondaryLanguage = secondaryLanguage,
                     numberLanguage = numberLanguage,
                     emojiPronunciationEnabled = emojiEnabled,
-                    dictionary = pronunciationDictionary,
                     settings = settings,
                     defaultRate = effectiveDefaultRate,
                     segmenter = segmenter

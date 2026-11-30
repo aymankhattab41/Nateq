@@ -2,7 +2,6 @@ package com.aymankhattab.nateq.core.audio.engine
 
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.core.data.VoicePrefsProvider
-import com.aymankhattab.nateq.engine.PronunciationDictionary
 import com.aymankhattab.nateq.util.LanguageCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -624,5 +623,45 @@ class SpeechPlannerTest {
         assertEquals(0.9f, dlg.volume, 0.001f)
         assertEquals(0.9f, nar.volume, 0.001f)
         assertEquals(dlg.volume, nar.volume, 0.001f)
+    }
+
+    @Test
+    fun plan_sharedSegmenterDoesNotLeakNumberLanguageAcrossCalls() {
+        // المقسّم المشترك يُعاد استخدامه، لكن لغة الأرقام تُمرَّر في كل نداء
+        // صراحةً فلا تنتقل قيمة من نداء سابق (سلوك مطابق لإنشاء مقسّم جديد).
+        val prefs = FakeVoicePrefs(
+            voices = mapOf(
+                "ar" to "voice-ar",
+                "en" to "voice-en"
+            ),
+            categoryVoices = mapOf(
+                SettingsRepository.VOICE_CATEGORY_NUMBERS to "voice-num"
+            )
+        )
+        val arabicNumbers = SpeechPlanner.plan(
+            rawText = "رقم 5",
+            fallbackLanguage = LanguageCode.AR.tag,
+            numberLanguage = LanguageCode.AR.tag,
+            settings = prefs
+        )
+        val englishNumbers = SpeechPlanner.plan(
+            rawText = "رقم 5",
+            fallbackLanguage = LanguageCode.AR.tag,
+            numberLanguage = LanguageCode.EN.tag,
+            settings = prefs
+        )
+
+        assertEquals(1, arabicNumbers.size)
+        assertEquals(2, englishNumbers.size)
+        assertEquals(
+            "النداء الأول لا يتأثر بالثاني",
+            "ar",
+            arabicNumbers.first().languageTag
+        )
+        assertEquals(
+            "النداء الثاني يستخدم لغته الصريحة لا لغة المقسّم القديمة",
+            "en",
+            englishNumbers.first { it.role == SpeechRole.NUMBER }.languageTag
+        )
     }
 }

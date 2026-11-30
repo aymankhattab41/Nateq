@@ -6,12 +6,30 @@ import {
   stripHtml,
   splitIntoChunks,
   rateLimitDecision,
+  enforceRateLimit,
   buildRelayMessages,
   extractSenderContent,
+  oversizedAttachment,
+  MAX_ATTACHMENT_SIZE,
   forwardMessage,
   sendWithParseFallback,
   checkAndMarkUpdateId,
 } from "../src/index.js";
+
+// KV مقلَّد للاختبارات التي لا تختبر العدّاد نفسه.
+function kvEnv(extra = {}) {
+  const map = new Map();
+  return {
+    TELEGRAM_BOT_TOKEN: "dummy_token",
+    SUPPORT_CHAT_ID: "999",
+    RATE_LIMITS: {
+      get: async (key) => (map.has(key) ? JSON.parse(map.get(key)) : null),
+      put: async (key, value) => map.set(key, value),
+    },
+    map,
+    ...extra,
+  };
+}
 
 // ── escapeHtml / stripHtml ───────────────────────────────────────────────
 
@@ -264,10 +282,7 @@ test("fetch: تجاوز المعدل يُسلَّم 200 OK بصمت (بند 8.1)
 // ── فحص المستندات والملفات: الحدود والتوجيه ────────────────────────────
 
 test("forwardMessage: يرفض الملفات التي تتجاوز 10 ميجابايت وينبه المستخدم", async () => {
-  const env = {
-    TELEGRAM_BOT_TOKEN: "dummy_token",
-    SUPPORT_CHAT_ID: "999",
-  };
+  const env = kvEnv();
   const calls = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -298,10 +313,7 @@ test("forwardMessage: يرفض الملفات التي تتجاوز 10 ميجا�
 });
 
 test("forwardMessage: يقبل ملف السجل (أقل من 10 ميجابايت) ويوجهه للمطور مع تأكيد", async () => {
-  const env = {
-    TELEGRAM_BOT_TOKEN: "dummy_token",
-    SUPPORT_CHAT_ID: "999",
-  };
+  const env = kvEnv();
   const calls = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -346,10 +358,7 @@ test("forwardMessage: يقبل ملف السجل (أقل من 10 ميجاباي�
 });
 
 test("forwardMessage: يستقبل الرسائل الصوتية (msg.voice) ويوجهها للمطور عبر sendVoice", async () => {
-  const env = {
-    TELEGRAM_BOT_TOKEN: "dummy_token",
-    SUPPORT_CHAT_ID: "999",
-  };
+  const env = kvEnv();
   const calls = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -383,10 +392,7 @@ test("forwardMessage: يستقبل الرسائل الصوتية (msg.voice) و�
 });
 
 test("forwardMessage: فشل sendDocument HTTP500 وعدم إرسال نجاح", async () => {
-  const env = {
-    TELEGRAM_BOT_TOKEN: "dummy_token",
-    SUPPORT_CHAT_ID: "999",
-  };
+  const env = kvEnv();
   const calls = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -765,6 +771,291 @@ test("fetch: الفشل العابر (مثل فشل إرسال الوسائط) �
     });
     const response = await handler(request, env);
     assert.equal(response.status, 502, "الرد 502 عند الفشل العابر لتحفيز إعادة المحاولة");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+
+// ── الفشل مغلقاً عند غياب/فشل KV ────────────────────────────────────────
+
+test("enforceRateLimit: غياب الربط أو فشل القراءة يرفض صراحةً", async () => {
+  const missing = await enforceRateLimit({}, 1);
+  assert.equal(missing.allowed, false);
+  assert.equal(missing.reason, "kv_missing");
+
+  const failing = await enforceRateLimit(
+    {
+      RATE_LIMITS: {
+        get: async () => {
+          throw new Error("KV unavailable");
+        },
+        put: async () => {},
+      },
+    },
+    1
+  );
+  assert.equal(failing.allowed, false);
+  assert.equal(failing.reason, "kv_read_error");
+});
+
+test("checkAndMarkUpdateId: غياب الربط يمنع المعالجة بدل تمريرها", async () => {
+  const res = await checkAndMarkUpdateId({}, 7001);
+  assert.equal(res.isDuplicate, true);
+  assert.equal(res.reason, "kv_missing");
+});
+
+test("fetch: غياب ربط KV يرفض الطلب 503 ويسجّل السبب بوضوح", async () => {
+  const mod = await import("../src/index.js");
+  const realError = console.error;
+  const errors = [];
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const response = await mod.default.fetch(
+      new Request("https://relay.example/webhook", {
+        method: "POST",
+        headers: { "X-Telegram-Bot-Api-Secret-Token": "s3cr3t" },
+        body: JSON.stringify({ message: { text: "مرحبا" } }),
+      }),
+      { WEBHOOK_SECRET: "s3cr3t" }
+    );
+    assert.equal(response.status, 503, "لا يمرّ الطلب بلا ربط KV");
+    const body = await response.json();
+    assert.equal(body.error, "configuration_error");
+    assert.ok(
+      errors.some((line) => line.includes("RATE_LIMITS")),
+      "يُسجَّل سبب الرفض صراحةً"
+    );
+  } finally {
+    console.error = realError;
+  }
+});
+
+// ── حدّ المعدل الفعّال: الرسالة 21 تُرفض ─────────────────────────────────
+
+test("forwardMessage: الرسالة 21 في الدقيقة نفسها تُرفض", async () => {
+  const env = kvEnv();
+  let sends = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    sends++;
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const update = (i) => ({
+    message: {
+      text: `رسالة ${i}`,
+      from: { id: 777, first_name: "مختبر" },
+      chat: { id: 777 },
+      date: i,
+    },
+  });
+  try {
+    for (let i = 1; i <= 20; i++) {
+      assert.equal(await forwardMessage(env, update(i)), "forwarded");
+    }
+    assert.equal(sends, 20, "الرسائل العشرون الأولى تُوجَّه كلها");
+    assert.equal(
+      await forwardMessage(env, update(21)),
+      "rate_limited",
+      "الرسالة الحادية والعشرون تُرفض داخل النافذة"
+    );
+    assert.equal(sends, 20, "لا تُرسل أي رسالة إضافية بعد التجاوز");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ── منع التكرار: نفس update_id تُعالَج مرة واحدة ─────────────────────────
+
+test("forwardMessage: نفس update_id تُعالَج مرة واحدة فقط", async () => {
+  const env = kvEnv();
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, body: options.body.toString() });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const update = {
+    update_id: 88001,
+    message: {
+      document: {
+        file_id: "ONCE_DOC_ID",
+        file_name: "once.txt",
+        file_size: 1024,
+      },
+      from: { id: 880, first_name: "نورة" },
+      chat: { id: 880 },
+      date: 1000,
+    },
+  };
+  try {
+    assert.equal(await forwardMessage(env, update), "forwarded");
+    const firstCount = calls.length;
+    assert.ok(firstCount >= 3);
+    assert.equal(
+      await forwardMessage(env, update),
+      "duplicate_update",
+      "المرة الثانية تُرفض صراحةً"
+    );
+    assert.equal(calls.length, firstCount, "لا يتكرر أي إرسال");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ── الأنواع الجديدة: video / video_note / sticker / animation ───────────
+
+test("extractSenderContent: يصف video وsticker وanimation بلا إسقاط", () => {
+  const cases = [
+    ["video", { file_id: "V1" }],
+    ["animation", { file_id: "A1" }],
+    ["sticker", { file_id: "S1" }],
+  ];
+  for (const [kind, file] of cases) {
+    const result = extractSenderContent({ [kind]: file });
+    assert.ok(result.attachment, `لا وصف لنوع ${kind}`);
+    assert.ok(result.attachment.includes("V1") || result.attachment.includes("A1") ||
+      result.attachment.includes("S1"), `معرّف ملف ${kind} مفقود`);
+  }
+});
+
+test("forwardMessage: video وvideo_note وsticker وanimation تُوجَّه كمستند", async () => {
+  const cases = [
+    ["video", "VIDEO_ID"],
+    ["video_note", "VIDEO_NOTE_ID"],
+    ["sticker", "STICKER_ID"],
+    ["animation", "ANIMATION_ID"],
+  ];
+  const realFetch = globalThis.fetch;
+  try {
+    for (const [kind, fileId] of cases) {
+      const env = kvEnv();
+      const calls = [];
+      globalThis.fetch = async (url, options) => {
+        calls.push({ url, body: options.body.toString() });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      };
+      const result = await forwardMessage(env, {
+        message: {
+          [kind]: { file_id: fileId, file_name: `${kind}.bin`, file_size: 2048 },
+          from: { id: 900, first_name: "اختبار" },
+          chat: { id: 900 },
+          date: 1100,
+        },
+      });
+      assert.equal(result, "forwarded", `فشل توجيه ${kind}`);
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.url.includes("/sendDocument") &&
+            c.body.includes(`document=${fileId}`) &&
+            c.body.includes("chat_id=999")
+        ),
+        `${kind} لم يُوجَّه كمستند إلى محادثة الدعم`
+      );
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.url.includes("/sendMessage") &&
+            c.body.includes("chat_id=900") &&
+            decodeURIComponent(c.body.replace(/\+/g, " ")).includes("تم استلام")
+        ),
+        `${kind} بلا تأكيد استلام صريح للمستخدم`
+      );
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ── الحجم: يُطبَّق على كل المرفقات ───────────────────────────────────────
+
+test("oversizedAttachment: يتجاوز الحدّ كل أنواع المرفقات", () => {
+  const big = MAX_ATTACHMENT_SIZE + 1;
+  for (const kind of [
+    "document",
+    "voice",
+    "audio",
+    "video",
+    "video_note",
+    "sticker",
+    "animation",
+  ]) {
+    assert.equal(oversizedAttachment({ [kind]: { file_size: big } }), true);
+    assert.equal(
+      oversizedAttachment({ [kind]: { file_size: MAX_ATTACHMENT_SIZE } }),
+      false
+    );
+  }
+  assert.equal(oversizedAttachment({ photo: [{ file_size: big }] }), true);
+});
+
+test("forwardMessage: يرفض الصورة والصوت المتجاوزين للحجم برسالة واضحة", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    for (const kind of ["photo", "voice"]) {
+      const env = kvEnv();
+      const calls = [];
+      globalThis.fetch = async (url, options) => {
+        calls.push({ url, body: options.body.toString() });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      };
+      const file =
+        kind === "photo"
+          ? [{ file_id: "BIG_PHOTO", file_size: MAX_ATTACHMENT_SIZE + 1 }]
+          : { file_id: "BIG_VOICE", file_size: MAX_ATTACHMENT_SIZE + 1 };
+      const result = await forwardMessage(env, {
+        message: {
+          [kind]: file,
+          from: { id: 910, first_name: "اختبار" },
+          chat: { id: 910 },
+          date: 1200,
+        },
+      });
+      assert.equal(result, "file_too_large", `${kind} تجاوز الحدّ`);
+      assert.equal(calls.length, 1, "رسالة رفض واحدة للمستخدم فقط");
+      assert.ok(calls[0].body.includes("chat_id=910"));
+      assert.ok(calls[0].body.includes("10"), "يذكر حدّ 10 ميجابايت");
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ── تأكيد الاستلام للصورة والصوت ────────────────────────────────────────
+
+test("forwardMessage: يرسل تأكيد استلام للصورة والصوت", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    for (const [kind, file] of [
+      ["photo", [{ file_id: "OK_PHOTO" }]],
+      ["voice", { file_id: "OK_VOICE" }],
+    ]) {
+      const env = kvEnv();
+      const calls = [];
+      globalThis.fetch = async (url, options) => {
+        calls.push({ url, body: options.body.toString() });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      };
+      const result = await forwardMessage(env, {
+        message: {
+          [kind]: file,
+          from: { id: 920, first_name: "اختبار" },
+          chat: { id: 920 },
+          date: 1300,
+        },
+      });
+      assert.equal(result, "forwarded");
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.url.includes("/sendMessage") &&
+            c.body.includes("chat_id=920") &&
+            decodeURIComponent(c.body.replace(/\+/g, " ")).includes("تم استلام")
+        ),
+        `${kind} بلا تأكيد استلام`
+      );
+    }
   } finally {
     globalThis.fetch = realFetch;
   }

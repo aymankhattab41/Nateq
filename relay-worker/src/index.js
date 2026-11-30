@@ -18,8 +18,8 @@
 //      مع إشعار «طويل — N أجزاء»، دون قطع كيان HTML أو زوج سيروغيت (إيموجي).
 //   2) قيود معدل: عداد لكل مرسل عبر Cloudflare KV (نافذة 60 ث / حدّ 20
 //      رسالة) يمنع إغراق الناقل واستهلاك حصة Cloudflare أو حظْر البوت
-//      من تليجرام. اختياريّ: الربط معلّق في wrangler.toml (انظر التعليمات
-//      هناك) — وإن لم يُربط لا يُوقف الناقل ويُسمح للجميع.
+//      من تليجرام. الربط إلزامي: أي طلب يصل بلا RATE_LIMITS يُرفض صراحةً
+//      (fail-closed) مع تسجيل خطأ واضح — لا مرور بلا حماية.
 //   3) شرح المرفقات (msg.caption): يُقرأ مع النص المباشر فلا يضيع الشرح
 //      المكتوب مع الصورة/الملف/الصوت، ويُصرَّح بنوع المرفق إضافةً لنصه.
 //   4) تراجع تلقائي للنص العادي: إن اعترض تليجرام على تنسيق HTML (Parse
@@ -107,9 +107,9 @@ const WELCOME_HTML =
   "مرحباً 👋 أنا بوت الدعم الرسمي لتطبيق <b>Lord TTS</b>.\n\n" +
   "اكتب رسالتك وسيصلني نصها مباشرةً. شكراً لتواصلك!";
 
-// الحد الأقصى لحجم ملفات المستندات والسجلات المقبولة (10 ميجابايت) — كافٍ جداً
-// لملفات السجلات النصية والتشخيص مع حماية البوت من الملفات الضخمة.
-const MAX_DOCUMENT_SIZE = 10 * 1024 * 1024;
+// الحد الأقصى لحجم كل المرفقات (صورة/صوت/فيديو/ملف/ملصق/متحرك) — 10 ميجابايت،
+// كافٍ لملفات السجلات والتشخيص مع حماية البوت من الملفات الضخمة.
+const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 
 async function sendToTelegram(env, chatId, text, parseMode) {
   const body = new URLSearchParams({ chat_id: chatId, text });
@@ -216,22 +216,23 @@ function rateLimitDecision(record, nowSeconds) {
 
 /**
  * تطبيق قيود المعدل عبر Cloudflare KV (مفتاح لكل مرسل).
- * سياسة واضحة لغياب أو فشل KV:
- * - إن لم يُربط namespace (env.RATE_LIMITS غير موجود)، يُسمح بالطلب كسياسة
- *   عدم حظر (fail-open) دون ادعاء حماية وهمية.
- * - عمليات get وput في Cloudflare KV تتبع الاتساق النهائي (eventually consistent)
- *   وليست عمليات ذرية (non-atomic).
+ * سياسة الفشل مغلقة (fail-closed): غياب الربط أو فشل أي عملية KV يمنع
+ * الطلب صراحةً بدل تمريره بلا عدّاد. عمليات KV متّسقة في النهاية، لذا
+ * العدّاد تقريبي تحت التزامن الشديد لكنه لا يتحول إلى إلغاء حماية.
  */
 async function enforceRateLimit(env, senderId) {
-  if (!env || !env.RATE_LIMITS) return { allowed: true, kvConfigured: false };
+  if (!env || !env.RATE_LIMITS) {
+    console.error("rate limit: RATE_LIMITS binding missing — refusing request");
+    return { allowed: false, reason: "kv_missing" };
+  }
   const now = Math.floor(Date.now() / 1000);
   const key = `rate:${senderId}`;
   let record = null;
   try {
     record = await env.RATE_LIMITS.get(key, "json");
   } catch (err) {
-    console.error("rate limit get failed (eventual consistency):", err);
-    return { allowed: true, kvError: true };
+    console.error("rate limit get failed — refusing request:", err);
+    return { allowed: false, reason: "kv_read_error" };
   }
   const decision = rateLimitDecision(record, now);
   if (decision.record !== record) {
@@ -240,10 +241,11 @@ async function enforceRateLimit(env, senderId) {
         expirationTtl: RATE_LIMIT_WINDOW_SECONDS + 60,
       });
     } catch (err) {
-      console.error("rate limit put failed (eventual consistency):", err);
+      console.error("rate limit put failed — refusing request:", err);
+      return { allowed: false, reason: "kv_write_error" };
     }
   }
-  return { allowed: decision.allowed, kvConfigured: true };
+  return { allowed: decision.allowed };
 }
 
 /**
@@ -262,7 +264,10 @@ async function checkAndMarkUpdateId(env, updateId) {
     return { isDuplicate: false, resumeState: null };
   }
   if (!env || !env.RATE_LIMITS) {
-    return { isDuplicate: false, resumeState: null };
+    console.error(
+      "update_id dedup: RATE_LIMITS binding missing — refusing request"
+    );
+    return { isDuplicate: true, reason: "kv_missing" };
   }
   const key = `update:${updateId}`;
   const now = Math.floor(Date.now() / 1000);
@@ -315,8 +320,8 @@ async function checkAndMarkUpdateId(env, updateId) {
     });
     return { isDuplicate: false, resumeState: initial };
   } catch (err) {
-    console.error("update_id dedup check failed:", err);
-    return { isDuplicate: false, resumeState: null };
+    console.error("update_id dedup check failed — refusing request:", err);
+    return { isDuplicate: true, reason: "kv_error" };
   }
 }
 
@@ -395,6 +400,16 @@ function extractSenderContent(msg) {
     attachment = `🎵 ملف صوتي: ${escapeHtml(msg.audio.file_name || msg.audio.title || "صوت")} (File ID: ${msg.audio.file_id})`;
   } else if (msg.video_note) {
     attachment = `⏺️ رسالة فيديو (File ID: ${msg.video_note.file_id})`;
+  } else if (msg.video) {
+    attachment =
+      `🎬 فيديو: ${escapeHtml(msg.video.file_name || "فيديو")} ` +
+      `(File ID: ${msg.video.file_id})`;
+  } else if (msg.animation) {
+    attachment =
+      `🎞️ متحرك: ${escapeHtml(msg.animation.file_name || "متحرك")} ` +
+      `(File ID: ${msg.animation.file_id})`;
+  } else if (msg.sticker) {
+    attachment = `😀 ملصق (File ID: ${msg.sticker.file_id})`;
   }
 
   const isText = text !== null;
@@ -434,6 +449,29 @@ function buildRelayMessages(header, bodyLabel, bodyParts) {
   return messages;
 }
 
+/**
+ * أي مرفق يتجاوز الحد يُرفض صراحةً — لا يُمرَّر ولا يُسقَط بصمت.
+ * يشمل المستند والصورة والصوت والفيديو والملصق والمتحرك.
+ */
+function oversizedAttachment(msg) {
+  const attachments = [
+    msg.document,
+    msg.voice,
+    msg.audio,
+    msg.video,
+    msg.video_note,
+    msg.sticker,
+    msg.animation,
+    ...(Array.isArray(msg.photo) ? msg.photo : []),
+  ];
+  return attachments.some(
+    (file) =>
+      file &&
+      typeof file.file_size === "number" &&
+      file.file_size > MAX_ATTACHMENT_SIZE,
+  );
+}
+
 // توجيه رسالة مستخدم إلى معرّفك الرقمي بصيغة واضحة.
 async function forwardMessage(env, update) {
   const msg = update.message;
@@ -444,6 +482,7 @@ async function forwardMessage(env, update) {
   if (update.update_id !== undefined && update.update_id !== null) {
     const dedup = await checkAndMarkUpdateId(env, update.update_id);
     if (dedup.isDuplicate) {
+      if (dedup.reason) return "dedup_unavailable";
       if (dedup.inProgress) {
         return "in_progress";
       }
@@ -461,7 +500,7 @@ async function forwardMessage(env, update) {
   if (from.id !== undefined && from.id !== null) {
     const rate = await enforceRateLimit(env, String(from.id));
     if (!rate.allowed) {
-      return "rate_limited";
+      return rate.reason ? "rate_limit_unavailable" : "rate_limited";
     }
   }
 
@@ -471,12 +510,8 @@ async function forwardMessage(env, update) {
     return "welcomed";
   }
 
-  // فحص حجم الملفات المرفقة: منع تجاوز الحد الأقصى (10 ميجابايت) — كافٍ للسجلات
-  if (
-    msg.document &&
-    typeof msg.document.file_size === "number" &&
-    msg.document.file_size > MAX_DOCUMENT_SIZE
-  ) {
+  // فحص حجم كل المرفقات: منع تجاوز الحد الأقصى (10 ميجابايت) بلا استثناء
+  if (oversizedAttachment(msg)) {
     const rejectMsg =
       "⚠️ عذراً، حجم الملف يتجاوز الحد الأقصى المسموح به (10 ميجابايت).\n\n" +
       "يُرجى إرسال ملف السجل النصي فقط لضمان سهولة الفحص والتشخيص.";
@@ -573,6 +608,11 @@ async function forwardMessage(env, update) {
         console.error("sendPhoto failed:", photoRes.status, await photoRes.text());
         return "photo_send_failed";
       }
+      await sendWithParseFallback(
+        env,
+        msg.chat.id,
+        "تم استلام الصورة وإرسالها للمطور بنجاح ✅ شكراً لتعاونك!"
+      );
     }
   } else if (msg.voice && msg.voice.file_id) {
     if (!resumeState?.mediaDelivered) {
@@ -595,6 +635,11 @@ async function forwardMessage(env, update) {
         console.error("sendVoice failed:", voiceRes.status, await voiceRes.text());
         return "voice_send_failed";
       }
+      await sendWithParseFallback(
+        env,
+        msg.chat.id,
+        "تم استلام الرسالة الصوتية وإرسالها للمطور بنجاح ✅ شكراً لتعاونك!"
+      );
     }
   } else if (msg.audio && msg.audio.file_id) {
     if (!resumeState?.mediaDelivered) {
@@ -617,6 +662,53 @@ async function forwardMessage(env, update) {
         console.error("sendAudio failed:", audioRes.status, await audioRes.text());
         return "audio_send_failed";
       }
+      await sendWithParseFallback(
+        env,
+        msg.chat.id,
+        "تم استلام الملف الصوتي وإرساله للمطور بنجاح ✅ شكراً لتعاونك!"
+      );
+    }
+  } else if (msg.video || msg.video_note || msg.sticker || msg.animation) {
+    // الأنواع الأربعة تُوجَّه كمستند بمعرّف الملف نفسه مع تسمية صريحة
+    // للنوع في الشرح — فلا تُسقَط صامتةً كترويسة نصية فقط.
+    const media =
+      msg.video || msg.video_note || msg.sticker || msg.animation;
+    const kind = msg.video
+      ? "فيديو"
+      : msg.video_note
+        ? "رسالة فيديو"
+        : msg.sticker
+          ? "ملصق"
+          : "متحرك";
+    if (!resumeState?.mediaDelivered) {
+      const mediaCaption = msg.caption
+        ? `${msg.caption} (من: ${senderName})`
+        : `🎬 ${kind} من ${senderName}`;
+      let mediaRes;
+      try {
+        mediaRes = await sendDocumentToTelegram(
+          env,
+          env.SUPPORT_CHAT_ID,
+          media.file_id,
+          mediaCaption
+        );
+      } catch (networkErr) {
+        console.error("sendMediaDocument network error:", networkErr);
+        return "media_send_failed";
+      }
+      if (!mediaRes.ok) {
+        console.error(
+          "sendMediaDocument failed:",
+          mediaRes.status,
+          await mediaRes.text()
+        );
+        return "media_send_failed";
+      }
+      await sendWithParseFallback(
+        env,
+        msg.chat.id,
+        `تم استلام ${kind} وإرساله للمطور بنجاح ✅ شكراً لتعاونك!`
+      );
     }
   }
 
@@ -656,6 +748,22 @@ export default {
       return new Response(JSON.stringify({ ok: false }), { status: 401 });
     }
 
+    // الفشل مغلقاً: بلا ربط KV لا يوجد عدّاد ولا منع تكرار، فيُرفض الطلب
+    // صراحةً مع تسجيل واضح بدل تمرير الناقل بلا حماية.
+    if (!env || !env.RATE_LIMITS) {
+      console.error(
+        "webhook rejected: RATE_LIMITS KV binding is missing " +
+          "(rate limit and update dedup are mandatory)"
+      );
+      return new Response(
+        JSON.stringify({ ok: false, error: "configuration_error" }),
+        {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
+
     try {
       const update = await request.json();
       const result = await forwardMessage(env, update);
@@ -675,6 +783,14 @@ export default {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      // تعذّر تطبيق الحماية (KV غائب/فاشل): رفض صريح بخطأ ظاهر في السجلّ
+      if (result === "rate_limit_unavailable" || result === "dedup_unavailable") {
+        console.error("webhook rejected: protection unavailable:", result);
+        return new Response(
+          JSON.stringify({ ok: false, error: result }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      }
       // فشل عابر (5xx أو خطأ شبكة أو فشل وسائط): نرد 502 ليعيد تليجرام إرسال التحديث
       if (
         result === "forward_failed_500" ||
@@ -682,7 +798,8 @@ export default {
         result === "document_send_failed" ||
         result === "photo_send_failed" ||
         result === "voice_send_failed" ||
-        result === "audio_send_failed"
+        result === "audio_send_failed" ||
+        result === "media_send_failed"
       ) {
         return new Response(
           JSON.stringify({ ok: false, error: result }),
@@ -704,7 +821,8 @@ export default {
 
 // دوال نقية مستخرَجة لاختبارات Node (node:test) — بلا أي تأثير على النشر.
 export {
-  MAX_DOCUMENT_SIZE,
+  MAX_ATTACHMENT_SIZE,
+  oversizedAttachment,
   UPDATE_STATE_PROCESSING,
   UPDATE_STATE_DELIVERED,
   UPDATE_STATE_PERMANENT_FAIL,

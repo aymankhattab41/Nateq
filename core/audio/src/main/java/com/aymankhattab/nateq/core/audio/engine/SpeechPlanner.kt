@@ -5,7 +5,6 @@ import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.core.data.VoicePrefsProvider
 import com.aymankhattab.nateq.core.engine.EngineMarkers
 import com.aymankhattab.nateq.engine.EmojiSpeech
-import com.aymankhattab.nateq.engine.PronunciationDictionary
 import com.aymankhattab.nateq.engine.SpeechPart
 import com.aymankhattab.nateq.util.LanguageCode
 import com.aymankhattab.nateq.util.TextLogFingerprint
@@ -43,6 +42,10 @@ data class VoiceResolution(
  */
 object SpeechPlanner {
     private const val TAG = "SpeechPlanner"
+
+    // مقسّم واحد يُعاد استخدامه في كل نداءات plan، ما لم يُحقن مقسّم مخصّص.
+    // اللغة تُمرَّر صراحةً إلى segment لذا لا حالة متغيرة بين النداءات.
+    private val sharedSegmenter = LanguageSegmenter()
 
     /**
      * حلّ الصوت في دالة واحدة مشتركة لكل المسارات (الخدمة والإعلانات).
@@ -237,7 +240,8 @@ object SpeechPlanner {
 
     /**
      * يخطط النطق بالكامل:
-     * 1. تطبيق القاموس أولاً على النص الخام (لحماية مخصصات الإيموجي).
+     * 1. القاموس مطبَّق قبل هذا المستوى عبر TextProcessor وDictionaryStep،
+     *    فالنص المستلم هنا نهائي ولا يوجد معامل قاموس ميت هنا.
      * 2. تقسيم الإيموجي إن كان مفعلاً.
      * 3. تقسيم المقاطع اللغوية والأرقام عبر LanguageSegmenter.
      * 4. حل الأصوات والمحركات موحداً.
@@ -249,7 +253,6 @@ object SpeechPlanner {
         secondaryLanguage: String = LanguageCode.EN.tag,
         numberLanguage: String = LanguageCode.AR.tag,
         emojiPronunciationEnabled: Boolean = false,
-        dictionary: PronunciationDictionary? = null,
         settings: VoicePrefsProvider? = null,
         defaultEngine: String? = null,
         defaultVoiceId: String? = null,
@@ -259,9 +262,6 @@ object SpeechPlanner {
         segmenter: LanguageSegmenter? = null
     ): List<SpeechPlanItem> {
         if (rawText.isEmpty()) return emptyList()
-
-        @Suppress("UNUSED_VARIABLE")
-        val unusedDict = dictionary
 
         val emojiSetting = runCatching {
             settings?.getEmojiPronunciationLanguage()
@@ -288,7 +288,7 @@ object SpeechPlanner {
             listOf(SpeechPart(rawText, false))
         }
 
-        val activeSegmenter = segmenter ?: LanguageSegmenter { numberLanguage }
+        val activeSegmenter = segmenter ?: sharedSegmenter
         val diagnostics = runCatching {
             settings?.isLanguageDiagnosticsEnabled() ?: false
         }.getOrDefault(false)
