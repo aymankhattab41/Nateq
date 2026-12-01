@@ -453,6 +453,7 @@ internal class VoicePreviewHelper(private val context: Context) {
             var track: AudioTrack? = null
             var totalFramesWritten = 0L
             var bytesPerFrame = 2
+            var speechCorrelationId: String? = null
             var timedOut = false
             var errored = false
             try {
@@ -523,8 +524,16 @@ internal class VoicePreviewHelper(private val context: Context) {
                                 validLength > 0
                             ) {
                                 if (totalFramesWritten == 0L) {
-                                    SalmaSpeechTracker.noteFirstTrackWrite()
-                                    UnifiedSpeechTracker.noteFirstTrackWrite()
+                                    speechCorrelationId =
+                                        provider.currentSpeechCorrelationId()
+                                    SalmaSpeechTracker.noteFirstTrackWrite(
+                                        speechCorrelationId
+                                    )
+                                    UnifiedSpeechTracker
+                                        .noteFirstTrackWrite(
+                                            correlationId =
+                                                speechCorrelationId
+                                        )
                                 }
                                 current.write(
                                     chunk,
@@ -557,8 +566,15 @@ internal class VoicePreviewHelper(private val context: Context) {
                         ) {
                             if (!headNoted && t.playbackHeadPosition > 0) {
                                 headNoted = true
-                                SalmaSpeechTracker.notePlaybackHeadAdvance()
-                                UnifiedSpeechTracker.notePlaybackHeadAdvance()
+                                SalmaSpeechTracker
+                                    .notePlaybackHeadAdvance(
+                                        speechCorrelationId
+                                    )
+                                UnifiedSpeechTracker
+                                    .notePlaybackHeadAdvance(
+                                        correlationId =
+                                            speechCorrelationId
+                                    )
                             }
                             Thread.sleep(25)
                         }

@@ -181,6 +181,93 @@ class AcapelaNativeElfProbeTest {
         }
     }
 
+    @Test
+    fun verdict_loadedTrue_neverClaimsLoadFailureAndPrintsAttempts() {
+        val facts = AcapelaNativeElfProbe.parse(
+            elf64(listOf(PREFIX + "AcattsandroidService_nInit"), true),
+            "loaded.so"
+        )
+        val evidence = AcapelaNativeElfProbe.BridgeEvidence(
+            libraryFound = true,
+            libraryPath = "loaded.so",
+            elf = facts,
+            loadAttempts = listOf(
+                "System.loadLibrary: java.lang.UnsatisfiedLinkError — ما زال"
+            ),
+            loaded = true
+        )
+
+        val verdict = AcapelaNativeElfProbe.verdictLine(evidence)
+        val block = AcapelaNativeElfProbe.reportBlock(evidence)
+
+        assertTrue(verdict.contains("محمّلة"))
+        assertFalse(verdict.contains("فشل تحميل المكتبة"))
+        assertFalse(block.contains("فشل تحميل المكتبة أو التحقق من رمزها"))
+        assertTrue(
+            block.contains(
+                "System.loadLibrary: java.lang.UnsatisfiedLinkError"
+            )
+        )
+    }
+
+    @Test
+    fun inspectAndSave_usesRealLoadResult_notBareElfScan() {
+        val facts = AcapelaNativeElfProbe.parse(
+            elf64(listOf(PREFIX + "AcattsandroidService_nInit"), true),
+            "real.so"
+        )
+        AcapelaHostSession.installLibraryLoaderForTests { }
+        AcapelaHostSession.installNativeEvidenceForTests(
+            AcapelaNativeElfProbe.BridgeEvidence(
+                libraryFound = true,
+                libraryPath = "real.so",
+                elf = facts
+            )
+        )
+
+        val evidence = AcapelaNativeElfProbe.inspectAndSave(null)
+
+        assertTrue(evidence.loaded)
+        assertTrue(
+            AcapelaNativeElfProbe.verdictLine(evidence)
+                .contains("محمّلة")
+        )
+        assertFalse(
+            AcapelaNativeElfProbe.verdictLine(evidence)
+                .contains("فشل تحميل المكتبة")
+        )
+    }
+
+    @Test
+    fun inspectAndSave_failureAttemptsCarryExceptionTypeAndMessage() {
+        val facts = AcapelaNativeElfProbe.parse(
+            elf64(listOf(PREFIX + "AcattsandroidService_nInit"), true),
+            "failed.so"
+        )
+        AcapelaHostSession.installLibraryLoaderForTests {
+            throw UnsatisfiedLinkError("رمز nInit غير موجود")
+        }
+        AcapelaHostSession.installNativeEvidenceForTests(
+            AcapelaNativeElfProbe.BridgeEvidence(
+                libraryFound = true,
+                libraryPath = "failed.so",
+                elf = facts
+            )
+        )
+
+        val evidence = AcapelaNativeElfProbe.inspectAndSave(null)
+        val block = AcapelaNativeElfProbe.reportBlock(evidence)
+
+        assertFalse(evidence.loaded)
+        assertTrue(
+            evidence.loadAttempts.any {
+                it.contains("UnsatisfiedLinkError") &&
+                    it.contains("رمز nInit غير موجود")
+            }
+        )
+        assertTrue(block.contains("UnsatisfiedLinkError"))
+    }
+
     companion object {
         private const val PREFIX = "Java_com_acapelagroup_android_tts_"
         private const val SUFFIX = "__Ljava_lang_String_2"

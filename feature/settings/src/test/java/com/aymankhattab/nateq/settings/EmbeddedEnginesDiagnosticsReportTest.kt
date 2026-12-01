@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -74,4 +75,102 @@ class EmbeddedEnginesDiagnosticsReportTest {
                 acapelaSection.contains("آخر خطأ: لا يوجد")
             )
         }
+
+    @Test
+    fun discoverVoices_nestedBvcuPackages_excludesGenericVoiceRoot() =
+        kotlinx.coroutines.runBlocking {
+            val baseDir = EmbeddedStorage.baseDir(
+                context,
+                EmbeddedStorage.Engine.ACAPELA
+            )
+            baseDir.mkdirs()
+            val generic = File(baseDir, "voice").apply { mkdirs() }
+            val leila = File(generic, "ara-sau-Leila").apply { mkdirs() }
+            val salma = File(generic, "ara-egy-Salma").apply { mkdirs() }
+            listOf(leila, salma).forEach { dir ->
+                val name = dir.name.substringAfterLast('-')
+                File(dir, "$name.inf").writeText(
+                    "[Voice]\nSpeaker=$name\nLanguage=arabic\n"
+                )
+                File(dir, "$name.bvcu").writeBytes(byteArrayOf(1, 2, 3))
+                File(dir, "config.yaml").writeText(
+                    "param: $name,user@example.com,abcdef1234567890\n"
+                )
+            }
+
+            val dirs = discoverAcapelaDiagnosticVoiceDirs(listOf(baseDir))
+
+            assertEquals(
+                "يجب عدّ الصوتين الحقيقيين لا مجلد voice العام",
+                2,
+                dirs.size
+            )
+            assertTrue(dirs.any { it.name == "ara-sau-Leila" })
+            assertTrue(dirs.any { it.name == "ara-egy-Salma" })
+            assertTrue(dirs.none { it.name == "voice" })
+        }
+
+    @Test
+    fun bvcuInventory_doesNotReportFixedListPhantomFiles() {
+        val dir = java.nio.file.Files.createTempDirectory("bvcu_inventory")
+            .toFile()
+        try {
+            File(dir, "Leila.inf").writeText("[Voice]\nSpeaker=Leila\n")
+            File(dir, "Leila.bvcu").writeBytes(byteArrayOf(1, 2, 3))
+            File(dir, "config.yaml").writeText(
+                "param: Leila,user@example.com,abcdef1234567890\n"
+            )
+
+            val compared = com.aymankhattab.nateq.core.audio.providers
+                .AcapelaVoiceManifest
+                .compareVoiceFilesWithActualFormat(dir, "Leila")
+
+            assertEquals(3, compared.expectedCount)
+            assertTrue(compared.missingFiles.isEmpty())
+            assertEquals(3, compared.presentCount)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fileInventory_keepsRelativeNames_hidesAbsolutePathsAndRegistrations() {
+        val relative = "Leila.bvcu"
+        val absolute = "/data/user/0/com.example/voices/Leila.bvcu"
+        val shown = com.aymankhattab.nateq.core.audio.providers
+            .AcapelaVoiceDiagnostics.safeRelativeFileName(absolute)
+
+        assertEquals(relative, shown)
+        assertEquals(
+            relative,
+            com.aymankhattab.nateq.core.audio.providers
+                .AcapelaVoiceDiagnostics.safeRelativeFileName(relative)
+        )
+        assertEquals(
+            "[محجوب]",
+            com.aymankhattab.nateq.core.audio.providers
+                .AcapelaVoiceDiagnostics.safeRelativeFileName(
+                    "abcdef0123456789abcdef0123456789"
+                )
+        )
+    }
+
+    @Test
+    fun independentTtsLine_onlyPrintedWhenClientWasReallyCreated() {
+        val unused = independentTtsExceptionLine(false)
+        val used = independentTtsExceptionLine(true)
+
+        assertEquals("", unused)
+        assertFalse(unused.contains("استثناء مستقل"))
+        assertTrue(used.contains("استثناء مستقل"))
+        assertTrue(used.contains("VocalizerEmbeddedVoiceProvider"))
+
+        val provider = com.aymankhattab.nateq.core.audio.providers
+            .VocalizerEmbeddedVoiceProvider
+        provider.resetIndependentFailureTtsForTest()
+        assertFalse(provider.independentFailureTtsWasUsed())
+        provider.markIndependentFailureTtsUsed()
+        assertTrue(provider.independentFailureTtsWasUsed())
+        provider.resetIndependentFailureTtsForTest()
+    }
 }

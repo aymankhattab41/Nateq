@@ -298,11 +298,7 @@ object EngineHostClient {
         if (text.isEmpty()) {
             return HostResult.failure("EMPTY_TEXT", "نصّ فارغ")
         }
-        val call = callHost(
-            context,
-            id,
-            bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS
-        ) { svc ->
+        val speak: suspend (IEmbeddedEngineHost) -> Unit = { svc ->
             val (readFd, writeFd) = ParcelFileDescriptor.createPipe()
             val raw = try {
                 svc.synthesize(
@@ -347,7 +343,39 @@ object EngineHostClient {
                 cancelRequest(id, svc, requestId)
             }
         }
-        return call.toHostResult()
+
+        var result = callHost(
+            context,
+            id,
+            bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS,
+            body = speak
+        ).toHostResult()
+
+        // بند ٩: انتهاء الأنبوب بلا إطار نهاية يعني غالباً أن المضيف
+        // انهار أثناء التخليق. سجّل رمز الخروج وآخر ٢٠ سطر stderr
+        // (منقّاة) ثم أعد المحاولة **مرة واحدة** بجلسة مضيف جديدة؛
+        // إعادة البناء وحدها كافية عند انهيارٍ عابر، وإلا يعود الرمز
+        // كما هو بعد المحاولة الثانية بلا حلقات لا نهائية.
+        if (!result.ok && result.code == "HOST_EOF") {
+            val exitInfo = HostCrashDiagnostics.collectExitInfo(context)
+            val stderr = HostCrashDiagnostics.collectStderr(
+                context,
+                exitInfo.trace
+            )
+            HostLog.e(
+                id,
+                HostCrashDiagnostics.hostEofBrief(exitInfo, stderr)
+            )
+            initializedEngines.remove(id)
+            connection(context, id).invalidate()
+            result = callHost(
+                context,
+                id,
+                bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS,
+                body = speak
+            ).toHostResult()
+        }
+        return result
     }
 
     /**
@@ -784,7 +812,7 @@ object EngineHostClient {
         val startAt = SystemClock.uptimeMillis()
         while (true) {
             if (completion.isCompleted) {
-                return completion.getCompleted()
+                return completion.await()
             }
             val now = SystemClock.uptimeMillis()
             val idleLimit = SynthesisBudget.idleTimeoutMs(

@@ -77,4 +77,69 @@ class CategoryPanelLogicTest {
             assertTrue(categoryHasDedicatedEngine(key))
         }
     }
+
+    // ===== بند ٧: لا بديل إلا بغيابٍ ثابت من جرد المحرك الكامل =====
+
+    @Test
+    fun savedVoiceInFullInventory_isNotReplacedByLanguageFilteredList() {
+        // الصوت موجود في جرد المحرك لكنه خارج لغة اللوحة الحالية.
+        val decision = analyzeSavedVoiceAbsence(
+            savedName = "Leila",
+            fullEngineNames = listOf("Leila", "Salma", "Mehdi"),
+            availableNames = listOf("Salma", "Mehdi")
+        )
+
+        assertFalse(decision.replacementAllowed)
+        assertEquals(3, decision.engineListSize)
+        assertEquals(2, decision.availableListSize)
+        assertTrue(
+            decision.matchKeys.any { it.startsWith("exact:") }
+        )
+        assertTrue(decision.summary.contains("مفاتيح المطابقة"))
+        assertTrue(decision.summary.contains("exact:Leila"))
+    }
+
+    @Test
+    fun savedVoiceTrulyAbsentFromInventory_replacementAllowed() {
+        val decision = analyzeSavedVoiceAbsence(
+            savedName = "GhostVoice",
+            fullEngineNames = listOf("Salma", "Mehdi"),
+            availableNames = emptyList()
+        )
+
+        assertTrue(decision.replacementAllowed)
+        assertEquals(2, decision.engineListSize)
+        assertTrue(decision.matchKeys.isEmpty())
+        assertTrue(decision.summary.contains("البديل مسموح=true"))
+    }
+
+    @Test
+    fun inventoryNotLoaded_neverAuthorizesReplacement() {
+        val decision = analyzeSavedVoiceAbsence(
+            savedName = "Leila",
+            fullEngineNames = null,
+            availableNames = listOf("Salma")
+        )
+
+        assertFalse(decision.replacementAllowed)
+        assertEquals(-1, decision.engineListSize)
+        assertTrue(decision.summary.contains("جرد المحرك=غير محمّل"))
+    }
+
+    @Test
+    fun canonicalAliasInInventory_alsoBlocksReplacement() {
+        // الاسم المحفوظ «Laila» والجرد يعيد «Leila» (تهجئة بديلة).
+        val decision = analyzeSavedVoiceAbsence(
+            savedName = "Laila",
+            fullEngineNames = listOf("Leila", "Salma"),
+            availableNames = listOf("Salma")
+        )
+
+        assertFalse(decision.replacementAllowed)
+        assertTrue(
+            decision.matchKeys.any {
+                it.startsWith("canonical:") || it.startsWith("family:")
+            }
+        )
+    }
 }

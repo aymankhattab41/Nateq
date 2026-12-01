@@ -4372,7 +4372,7 @@ internal class AcapelaHostSession(
             if (iniToken != null && speakerToken != null &&
                 iniToken != speakerToken
             ) {
-                val mismatchReason = "ملف ini المتحقق " +
+                val mismatchReason = "ini-identity: ملف ini المتحقق " +
                     "(${verifiedIni?.name}) لا يطابق " +
                     "هوية الصوت المطلوب ($expectedSpeaker)"
                 Log.e(TAG, mismatchReason)
@@ -4609,9 +4609,9 @@ internal class AcapelaHostSession(
                 if (metaVoiceToken != null && speakerToken != null &&
                     metaVoiceToken != speakerToken
                 ) {
-                    val mismatchReason = "رمز الصوت في metadata " +
-                        "(${decodedReg.voiceCode}) لا يطابق هوية " +
-                        "الصوت المطلوب ($expectedSpeaker)"
+                    val mismatchReason = "metadata-voice-code: رمز الصوت " +
+                        "في metadata (${decodedReg.voiceCode}) لا يطابق " +
+                        "هوية الصوت المطلوب ($expectedSpeaker)"
                     Log.e(TAG, mismatchReason)
                     return HostResult.failure(
                         "IDENTITY_MISMATCH",
@@ -4629,9 +4629,9 @@ internal class AcapelaHostSession(
                 if (yamlToken != null && speakerToken != null &&
                     yamlToken != speakerToken
                 ) {
-                    val mismatchReason = "اسم الصوت في config.yaml " +
-                        "($yamlSpeaker) لا يطابق هوية الصوت " +
-                        "المطلوب ($expectedSpeaker)"
+                    val mismatchReason = "config-yaml-speaker: اسم الصوت " +
+                        "في config.yaml ($yamlSpeaker) لا يطابق هوية " +
+                        "الصوت المطلوب ($expectedSpeaker)"
                     Log.e(TAG, mismatchReason)
                     return HostResult.failure(
                         "IDENTITY_MISMATCH",

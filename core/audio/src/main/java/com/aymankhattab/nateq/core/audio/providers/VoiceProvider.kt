@@ -16,6 +16,13 @@ interface VoiceProvider {
     /** اسم المزود المعروض للمستخدم (يُقرأ عبر قارئ الشاشة) */
     val displayName: String
 
+    /**
+     * معرّف الطلب الذي أنتج الصوت حالياً. يربط قياسات AudioTrack
+     * (أول كتابة/تقدّم الرأس) بالطلب الصحيح بدل إسنادها لسجل قديم.
+     * الافتراضي null للمزوّدين الذين لا يقيسون زمن الاستجابة.
+     */
+    fun currentSpeechCorrelationId(): String? = null
+
     /** هل المزود جاهز للعمل الآن */
     fun isConfigured(): Boolean
 

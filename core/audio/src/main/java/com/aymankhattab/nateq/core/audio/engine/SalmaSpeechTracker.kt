@@ -645,41 +645,79 @@ object SalmaSpeechTracker {
         return sorted[index].toDouble()
     }
 
-    fun noteFirstTrackWrite() {
+    /**
+     * معرّف الطلب النشط الذي أنتج الصوت الآن. يُمرَّر إلى قياسات
+     * AudioTrack لئلّا تُنسب علامة كتابة متأخرة لسجلٍ قديم.
+     */
+    fun currentRequestId(): String? = currentActiveRequest
+        ?.takeIf { !it.isCompletedRequest }
+        ?.correlationId
+
+    /**
+     * علامة أول كتابة في AudioTrack. عند توفّر [correlationId] لا تُلَمس
+     * إلا السجلات التي تحمل المعرّف نفسه، والقيمة تُقطَع عند الزمن الكلي
+     * للطلب (كانت تحسب من بدء طلب قديم فتُعرض ١٢ دقيقة لطلبٍ استغرق
+     * ثوانٍ).
+     */
+    fun noteFirstTrackWrite(correlationId: String? = null) {
         val active = currentActiveRequest
-        if (active != null && !active.isCompletedRequest) {
-            active.markFirstTrackWrite()
-        }
+        val activeMatches = active != null &&
+            !active.isCompletedRequest &&
+            (correlationId == null || active.correlationId == correlationId)
+        if (activeMatches) active.markFirstTrackWrite()
         synchronized(history) {
-            val last = history.lastOrNull() ?: return
-            if (last.firstTrackWriteMs < 0L) {
-                val writeMs =
-                    SystemClock.elapsedRealtime() - last.requestStartTimeMs
-                val updated = last.copy(firstTrackWriteMs = writeMs)
-                history[history.size - 1] = updated
-                UnifiedSpeechTracker.noteFirstTrackWrite(
-                    UnifiedSpeechTracker.Engine.ACAPELA
-                )
+            val target = if (correlationId == null) {
+                history.lastOrNull()
+            } else {
+                history.lastOrNull { it.correlationId == correlationId }
             }
+            if (target != null && target.firstTrackWriteMs < 0L) {
+                val writeMs = (SystemClock.elapsedRealtime() -
+                    target.requestStartTimeMs)
+                    .coerceIn(0L, target.totalDurationMs)
+                val idx = history.indexOf(target)
+                if (idx >= 0) {
+                    history[idx] = target.copy(firstTrackWriteMs = writeMs)
+                }
+            }
+        }
+        if (activeMatches) {
+            UnifiedSpeechTracker.noteFirstTrackWrite(
+                UnifiedSpeechTracker.Engine.ACAPELA,
+                correlationId
+            )
         }
     }
 
-    fun notePlaybackHeadAdvance() {
+    /** كـ[noteFirstTrackWrite] لكن لتقدّم رأس التشغيل الفعلي. */
+    fun notePlaybackHeadAdvance(correlationId: String? = null) {
         val active = currentActiveRequest
-        if (active != null && !active.isCompletedRequest) {
-            active.markPlaybackHeadStarted()
-        }
+        val activeMatches = active != null &&
+            !active.isCompletedRequest &&
+            (correlationId == null || active.correlationId == correlationId)
+        if (activeMatches) active.markPlaybackHeadStarted()
         synchronized(history) {
-            val last = history.lastOrNull() ?: return
-            if (last.playbackHeadStartMs < 0L) {
-                val advanceMs =
-                    SystemClock.elapsedRealtime() - last.requestStartTimeMs
-                val updated = last.copy(playbackHeadStartMs = advanceMs)
-                history[history.size - 1] = updated
-                UnifiedSpeechTracker.notePlaybackHeadAdvance(
-                    UnifiedSpeechTracker.Engine.ACAPELA
-                )
+            val target = if (correlationId == null) {
+                history.lastOrNull()
+            } else {
+                history.lastOrNull { it.correlationId == correlationId }
             }
+            if (target != null && target.playbackHeadStartMs < 0L) {
+                val advanceMs = (SystemClock.elapsedRealtime() -
+                    target.requestStartTimeMs)
+                    .coerceIn(0L, target.totalDurationMs)
+                val idx = history.indexOf(target)
+                if (idx >= 0) {
+                    history[idx] =
+                        target.copy(playbackHeadStartMs = advanceMs)
+                }
+            }
+        }
+        if (activeMatches) {
+            UnifiedSpeechTracker.notePlaybackHeadAdvance(
+                UnifiedSpeechTracker.Engine.ACAPELA,
+                correlationId
+            )
         }
     }
 

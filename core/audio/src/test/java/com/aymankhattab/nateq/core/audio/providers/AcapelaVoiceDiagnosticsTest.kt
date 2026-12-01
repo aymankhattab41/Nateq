@@ -1862,4 +1862,61 @@ class AcapelaVoiceDiagnosticsTest {
             assertFalse(text.contains("Mehdi [Mehdi]"))
             assertFalse(text.contains("--- صوت (1/1): Mehdi"))
         }
+
+    @Test
+    fun failureDetail_identityMismatch_namesTheFailedCheckInFull() {
+        val message = "ini-identity: ملف ini المتحقق (Salma.ini) لا يطابق " +
+            "هوية الصوت المطلوب (Leila)"
+
+        val detail = AcapelaVoiceDiagnostics.failureDetail(
+            "IDENTITY_MISMATCH",
+            message
+        )
+
+        assertTrue(detail.contains("IDENTITY_MISMATCH"))
+        assertTrue(detail.contains("الفحص الذي رسب: ini-identity"))
+        assertTrue(detail.contains(message))
+    }
+
+    @Test
+    fun failureDetail_otherCodes_keepOriginalMessage() {
+        val detail = AcapelaVoiceDiagnostics.failureDetail(
+            "HOST_EOF",
+            "انتهى الأنبوب قبل إطار النهاية"
+        )
+        assertTrue(detail.contains("HOST_EOF"))
+        assertTrue(detail.contains("انتهى الأنبوب قبل إطار النهاية"))
+        assertFalse(detail.contains("الفحص الذي رسب"))
+    }
+
+    @Test
+    fun configYaml_unifiedCheck_rejectsForeignSpeakerConsistently() {
+        val yaml = Files.createTempFile("acapela_config", ".yaml").toFile()
+        try {
+            yaml.writeText(
+                "param: ara-egy-Salma,user@example.com,abcdef1234567890\n",
+                StandardCharsets.UTF_8
+            )
+
+            val manifestParam =
+                AcapelaVoiceManifest.readConfigYamlParam(yaml)
+            val importerParam = AcapelaVoiceImporter.readParamFromFile(yaml)
+            assertEquals(importerParam, manifestParam)
+
+            assertFalse(
+                AcapelaVoiceManifest.isValidConfigYaml(yaml, "Leila")
+            )
+            assertFalse(
+                AcapelaVoiceImporter.isValidConfigYaml(yaml, "Leila")
+            )
+            assertTrue(
+                AcapelaVoiceManifest.isValidConfigYaml(yaml, "Salma")
+            )
+            assertTrue(
+                AcapelaVoiceImporter.isValidConfigYaml(yaml, "Salma")
+            )
+        } finally {
+            yaml.delete()
+        }
+    }
 }

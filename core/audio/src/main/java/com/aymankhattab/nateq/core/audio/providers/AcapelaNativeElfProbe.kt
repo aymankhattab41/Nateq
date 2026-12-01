@@ -1,6 +1,7 @@
 package com.aymankhattab.nateq.core.audio.providers
 
 import android.content.Context
+import com.aymankhattab.nateq.core.audio.enginehost.AcapelaHostSession
 import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -219,9 +220,26 @@ object AcapelaNativeElfProbe {
         file
     }.getOrNull()
 
-    /** فحص كامل يُستدعى عند بناء التقرير وعند أول فشل nInit. */
+    /**
+     * فحص كامل يُستدعى عند بناء التقرير وعند أول فشل nInit.
+     * الحكم النهائي يأتي من نتيجة التحميل الحقيقية في هذه العملية،
+     * لا من قراءة ELF وحدها: قراءة الرموز لا تُثبت أن المكتبة حُمّلت.
+     * كل محاولة فاشلة تُحفظ مع نوع الاستثناء ورسالته.
+     */
     fun inspectAndSave(context: Context?): BridgeEvidence {
-        val evidence = inspect(context)
+        val scanned = inspect(context)
+        val load = runCatching {
+            AcapelaHostSession.ensureExtendedLibraryLoaded(context)
+        }.getOrNull()
+        val evidence = if (load == null) {
+            scanned
+        } else {
+            val base = load.evidence ?: scanned
+            base.copy(
+                loaded = base.loaded || load.ok,
+                loadAttempts = base.loadAttempts.ifEmpty { load.attempts }
+            )
+        }
         if (bridgeMismatchCode(evidence) == MISMATCH_CODE) {
             android.util.Log.e(
                 "AcapelaNativeElfProbe",

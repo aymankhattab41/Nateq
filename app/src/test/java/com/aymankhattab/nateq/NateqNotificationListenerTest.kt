@@ -2,6 +2,7 @@ package com.aymankhattab.nateq
 
 import android.app.Notification
 import android.os.Bundle
+import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.audio.announcement.NateqNotificationListener
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -86,7 +87,8 @@ class NateqNotificationListenerTest {
     fun bodyText_messagingStyleContentIsUsedForText() {
         // بند ١٧: كان محتوى MessagingStyle يُستخدم للمرسل فقط، فيُقرأ
         // EXTRA_TEXT المختصر بدل نص الرسالة الكامل داخل النمط.
-        val context = org.robolectric.RuntimeEnvironment.application
+        val context =
+            ApplicationProvider.getApplicationContext<android.content.Context>()
         if (android.os.Build.VERSION.SDK_INT >= 26) {
             val channel = android.app.NotificationChannel(
                 "test-channel", "test",

@@ -244,59 +244,25 @@ object AcapelaVoiceImporter {
         }
     }
 
-    private val CONFIG_YAML_PARAM_REGEX = Regex(
-        """(?:^|\n)\s*"?param"?\s*[:=]\s*"?([^"\r\n#]+)"?""",
-        setOf(RegexOption.MULTILINE)
-    )
-
     /**
      * قراءة قيمة param مباشرة من ملف config.yaml محدد.
+     * المصدر الوحيد للتحقق هو [AcapelaVoiceManifest]، فيُمنع تعارض
+     * حكم المستورد مع حكم قارئ البيان بعد استعادة الملف.
      */
-    fun readParamFromFile(yamlFile: File): String? {
-        if (!yamlFile.isFile || !yamlFile.exists() || yamlFile.length() <= 0L) {
-            return null
-        }
-        if (yamlFile.length() > 512 * 1024L) return null
-        return runCatching {
-            val content = yamlFile.readText(StandardCharsets.UTF_8)
-            CONFIG_YAML_PARAM_REGEX.find(content)
-                ?.groupValues?.getOrNull(1)?.trim()
-        }.getOrNull()?.takeIf { it.isNotBlank() }
-    }
+    fun readParamFromFile(yamlFile: File): String? =
+        AcapelaVoiceManifest.readConfigYamlParam(yamlFile)
 
     /**
-     * التحقق من صلاحية ملف config.yaml:
-     * صالح فقط إذا كان طوله أكبر من صفر، ويحوي سطر param صالحاً،
-     * ويطابق المتحدث المطلوب.
+     * التحقق من صلاحية ملف config.yaml: طولٌ أكبر من صفر، سطر `param`
+     * صالح، ومطابقة لهوية المتحدث المطلوب. الحكم مشترك مع قارئ البيان.
      */
     fun isValidConfigYaml(
         yamlFile: File,
         expectedSpeaker: String? = null
-    ): Boolean {
-        if (!yamlFile.isFile || !yamlFile.exists() || yamlFile.length() <= 0L) {
-            return false
-        }
-        val rawParam = readParamFromFile(yamlFile) ?: return false
-        if (expectedSpeaker.isNullOrBlank()) return true
-        val targetSpeaker = AcapelaVoiceManifest
-            .cleanAcapelaSpeaker(expectedSpeaker)
-            .lowercase(Locale.ROOT)
-        if (targetSpeaker.isBlank()) return true
-        val parsed = AcapelaVoiceManifest.splitConfigYamlParam(rawParam)
-        val speakerCandidate = parsed?.first ?: rawParam
-        val speaker = AcapelaVoiceManifest
-            .cleanAcapelaSpeaker(speakerCandidate)
-            .lowercase(Locale.ROOT)
-        if (speaker.isBlank()) return false
-        val pToken = AcapelaVoiceManifest.tokenOfIdentity(speaker)
-        val tToken = AcapelaVoiceManifest.tokenOfIdentity(targetSpeaker)
-        if (pToken != null && tToken != null) {
-            return pToken == tToken
-        }
-        return speaker == targetSpeaker ||
-            targetSpeaker.contains(speaker) ||
-            speaker.contains(targetSpeaker)
-    }
+    ): Boolean = AcapelaVoiceManifest.isValidConfigYaml(
+        yamlFile,
+        expectedSpeaker
+    )
 
     /**
      * نسخ ملف تهيئة بأمان عبر ملف مؤقت ثم إعادة تسمية، والتحقق من تطابق الحجم.

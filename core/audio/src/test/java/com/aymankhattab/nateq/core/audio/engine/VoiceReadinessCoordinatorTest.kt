@@ -293,7 +293,7 @@ class VoiceReadinessCoordinatorTest {
         VoiceReadinessCoordinator.prepareActiveVoices(context).join()
 
         VoiceReadinessCoordinator.onTrimMemory(
-            android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            10 // TRIM_MEMORY_RUNNING_LOW
         )
 
         assertTrue(

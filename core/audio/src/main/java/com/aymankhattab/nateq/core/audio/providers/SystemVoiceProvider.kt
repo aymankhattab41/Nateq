@@ -1426,8 +1426,13 @@ class SystemVoiceProvider(
             val needsLangFirstQ = quirks?.needsSetLanguageBeforeSetVoice == true
             val needsRegionQ = quirks?.requiresLocaleWithRegion == true
             val effectiveLocale = if (needsRegionQ) {
+                // ISO-3 (eng) وISO-2 (en) لغتان متطابقتان للمحرك؛
+                // المقارنة الخام كانت تُسقط اشتقاق locale ذي المنطقة.
                 engine.voices?.firstOrNull {
-                    it.locale.language == targetLocale.language
+                    LocaleUtils.sameLanguageCode(
+                        it.locale.language,
+                        targetLocale.language
+                    )
                 }?.locale ?: target.locale ?: targetLocale
             } else {
                 target.locale ?: targetLocale

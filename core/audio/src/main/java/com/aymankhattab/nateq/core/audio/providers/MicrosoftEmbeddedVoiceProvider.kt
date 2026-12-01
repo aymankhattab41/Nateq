@@ -47,6 +47,12 @@ class MicrosoftEmbeddedVoiceProvider(
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Microsoft (مدمج)"
 
+    /** معرّف الطلب الجاري — لربط قياسات المشغل به لا بسجلٍ قديم. */
+    @Volatile
+    private var activeRequestId: String? = null
+
+    override fun currentSpeechCorrelationId(): String? = activeRequestId
+
     fun resolveDataDir(): File? {
         val base = customVoiceDir ?: MicrosoftDownloader.getMicrosoftBaseDir(
             context
@@ -219,6 +225,7 @@ class MicrosoftEmbeddedVoiceProvider(
                 voiceName = targetVoiceName,
                 textLength = text.length
             )
+            activeRequestId = tracker.correlationId
             try {
                 tracker.markSpeakCallStart()
                 var firstPcmRecorded = false
@@ -266,6 +273,7 @@ class MicrosoftEmbeddedVoiceProvider(
                     )
                 }
             } finally {
+                activeRequestId = null
                 if (!tracker.isCompletedRequest) {
                     tracker.complete(
                         UnifiedSpeechTracker.Status.CANCELLED,

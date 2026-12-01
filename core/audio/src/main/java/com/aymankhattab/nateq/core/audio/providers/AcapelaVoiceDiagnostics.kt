@@ -1130,6 +1130,9 @@ object AcapelaVoiceDiagnostics {
     private val emailRegex =
         Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
 
+    // قيمة تسجيل سداسية عشرية بلا امتداد أو شرطة: ليست اسم ملف.
+    private val hexSecretName = Regex("""^[0-9a-fA-F]{16,}$""")
+
     private val sensitiveRegexes = listOf(
         Regex(
             """(?i)\b(nInit(?:Callbacks)?|nSetLicense|""" +
@@ -1187,6 +1190,37 @@ object AcapelaVoiceDiagnostics {
             (if (hasLower) 1 else 0) +
             (if (hasDigit) 1 else 0)
         return variety >= 2
+    }
+
+    /**
+     * عرض سبب الفشل كاملاً مع اسم الفحص الذي رسب. كان التقرير يكتفي
+     * برمز `IDENTITY_MISMATCH` فيخفي أيّ فحص هوية فشل بالضبط.
+     */
+    fun failureDetail(code: String?, message: String?): String {
+        val body = message?.takeIf { it.isNotBlank() }
+            ?: return "${code ?: "UNKNOWN"} — بدون سبب مُعلن"
+        if (code == "IDENTITY_MISMATCH") {
+            val check = body.substringBefore(':').ifBlank { "غير محدد" }
+            return "$code [الفحص الذي رسب: $check] — $body"
+        }
+        return "$code — $body"
+    }
+
+    /**
+     * اسم ملف نسبي آمن للعرض في الجرد: يُحجب المسار المطلق والدلائل،
+     * لكن يبقى اسم الملف نفسه ظاهراً حتى يكون الجرد ذا قيمة.
+     */
+    fun safeRelativeFileName(value: String?): String {
+        val raw = value?.trim().orEmpty()
+        if (raw.isEmpty()) return "(غير محدد)"
+        val name = raw.substringAfterLast('/').substringAfterLast('\\')
+        if (name.isEmpty() || name.length > 120 ||
+            name.none { it.isLetterOrDigit() } ||
+            hexSecretName.matches(name) || isLikelyBlob(name)
+        ) {
+            return "[محجوب]"
+        }
+        return name
     }
 
     /**
@@ -3089,11 +3123,15 @@ object AcapelaVoiceDiagnostics {
      */
     suspend fun runDiagnosticProbe(context: Context) {
         clearOldLogs(context)
+        val nativeEvidence = runCatching {
+            AcapelaNativeElfProbe.inspectAndSave(context)
+        }.getOrElse { AcapelaNativeElfProbe.inspect(context) }
         val nativeVerdict = runCatching {
-            AcapelaNativeElfProbe.verdictLine(
-                AcapelaNativeElfProbe.inspectAndSave(context)
-            )
+            AcapelaNativeElfProbe.verdictLine(nativeEvidence)
         }.getOrDefault("حكم المكتبة الأصلية: تعذّر إتمام الفحص الذاتي")
+        val nativeReport = runCatching {
+            AcapelaNativeElfProbe.reportBlock(nativeEvidence)
+        }.getOrDefault(nativeVerdict)
         try {
             val searchDirs = EmbeddedStorage.allSearchDirs(
                 context,
@@ -3108,7 +3146,7 @@ object AcapelaVoiceDiagnostics {
             if (voicesToProbe.isEmpty()) {
                 val file = File(context.cacheDir, ACAPELA_FULL_DIAGNOSTIC_FILE)
                 val msg = buildString {
-                    appendLine(nativeVerdict)
+                    appendLine(nativeReport)
                     appendLine("=== محاولة تشخيص Acapela (لا صوت) ===")
                     appendLine("لا يوجد صوت مستورد")
                     appendLine("لم يُعثر على أي صوت Acapela متاح.")
@@ -3263,8 +3301,8 @@ object AcapelaVoiceDiagnostics {
                     val msg = buildString {
                         appendLine("=== محاولة تشخيص Acapela (فشل تهيئة) ===")
                         appendLine(
-                            "فشل EngineHostClient.init [${initRes.code}]: " +
-                                (initRes.message ?: "")
+                            "فشل EngineHostClient.init: " +
+                                failureDetail(initRes.code, initRes.message)
                         )
                         appendLine("nSpeak: لم يُستدعَ (غير مقيس)")
                         appendLine("PCM: غير مقيس")
@@ -3372,8 +3410,8 @@ object AcapelaVoiceDiagnostics {
                 val ttfbDesc = ttfbMeasuredMs?.let { " | TTFB=${it}ms" } ?: ""
                 reportSb.appendLine(
                     "2. التخليق: $synthStatusDesc " +
-                        "(كود=${synthRes.code}, عينات=$estSamples, " +
-                        "بايتات=$totalBytes$ttfbDesc)"
+                        "(${failureDetail(synthRes.code, synthRes.message)}, " +
+                        "عينات=$estSamples, بايتات=$totalBytes$ttfbDesc)"
                 )
 
                 // 3 & 4. تسليم PCM للمشغل والمعاينة الصوتية
@@ -3428,7 +3466,7 @@ object AcapelaVoiceDiagnostics {
             val sw = java.io.StringWriter()
             t.printStackTrace(java.io.PrintWriter(sw))
             val errText = buildString {
-                appendLine(nativeVerdict)
+                appendLine(nativeReport)
                 appendLine("=== محاولة تشخيص Acapela (استثناء) ===")
                 appendLine("النوع: ${t.javaClass.name}")
                 appendLine("الرسالة: ${t.message ?: "بدون رسالة"}")

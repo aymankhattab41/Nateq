@@ -61,6 +61,7 @@ import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.core.data.CategoryLoudnessConfig
 import com.aymankhattab.nateq.core.data.SpeechLock
 import com.aymankhattab.nateq.util.LanguageCode
+import com.aymankhattab.nateq.util.LocaleUtils
 import com.aymankhattab.nateq.util.TextLogFingerprint
 import com.aymankhattab.nateq.util.VoiceIdContract
 import java.util.Locale
@@ -2734,6 +2735,10 @@ speechCycle.incrementAndGet()
                     var track: AudioTrack? = null
                     var totalFramesWritten = 0L
                     var bytesPerFrame = 2
+                    // يُلتقط معرّف الطلب من المزوّد وقت أول كتابة فعلية،
+                    // قبل أن يُفرغ المزوّد معرّفه في كتلة finally.
+                    var speechCorrelationId: String? = null
+                    var playbackHeadNoted = false
 
                     provider.synthesize(
                         text = cleanText,
@@ -2791,8 +2796,16 @@ speechCycle.incrementAndGet()
                                 validLength > 0
                             ) {
                                 if (totalFramesWritten == 0L) {
-                                    SalmaSpeechTracker.noteFirstTrackWrite()
-                                    UnifiedSpeechTracker.noteFirstTrackWrite()
+                                    speechCorrelationId =
+                                        provider.currentSpeechCorrelationId()
+                                    SalmaSpeechTracker.noteFirstTrackWrite(
+                                        speechCorrelationId
+                                    )
+                                    UnifiedSpeechTracker
+                                        .noteFirstTrackWrite(
+                                            correlationId =
+                                                speechCorrelationId
+                                        )
                                 }
                                 currentTrack.write(chunk, 0, validLength)
                                 totalFramesWritten +=
@@ -2830,6 +2843,20 @@ speechCycle.incrementAndGet()
                             gen == speechGeneration.get() &&
                             nowSpeaking
                         ) {
+                            if (!playbackHeadNoted &&
+                                activeTrack.playbackHeadPosition > 0L
+                            ) {
+                                playbackHeadNoted = true
+                                SalmaSpeechTracker
+                                    .notePlaybackHeadAdvance(
+                                        speechCorrelationId
+                                    )
+                                UnifiedSpeechTracker
+                                    .notePlaybackHeadAdvance(
+                                        correlationId =
+                                            speechCorrelationId
+                                    )
+                            }
                             delay(20L)
                         }
                         if (android.os.Build.VERSION.SDK_INT >=
@@ -3279,8 +3306,13 @@ speechCycle.incrementAndGet()
                     .getOrNull()?.name
                 val langOk = runCatching {
                     tts.voice?.locale?.language
-                }.getOrNull()?.let {
-                    it.equals(locale.language, true)
+                }.getOrNull()?.let { appliedLang ->
+                    // المحرك يعيد أحياناً ISO-3 (eng) للغة المطلوبة
+                    // ISO-2 (en)؛ المقارنة الخام تجعل التحقق يفشل ظلماً.
+                    LocaleUtils.sameLanguageCode(
+                        appliedLang,
+                        locale.language
+                    )
                 } != false
                 if (setOk && appliedVoiceNow == chosen.name && langOk) {
                     voiceApplied = true

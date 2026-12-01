@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -118,21 +119,45 @@ object HostCrashDiagnostics {
         )
     }
 
+    /** بند ٩: عدد أسطر stderr المُرفقة عند HOST_EOF (آخر ٢٠ سطر). */
+    const val STDERR_TAIL_LINES = 20
+
     fun collectStderr(context: Context, exitTrace: String): String {
         val stderrFile = File(context.cacheDir, "engine_host_stderr.log")
         if (stderrFile.exists() && stderrFile.length() > 0L) {
             val lines = runCatching {
-                stderrFile.readLines(StandardCharsets.UTF_8).takeLast(100)
+                stderrFile.readLines(StandardCharsets.UTF_8)
+                    .takeLast(STDERR_TAIL_LINES)
             }.getOrNull()
             if (!lines.isNullOrEmpty()) {
                 return lines.joinToString("\n")
             }
         }
         if (exitTrace.isNotBlank()) {
-            val lines = exitTrace.lines().takeLast(100)
+            val lines = exitTrace.lines().takeLast(STDERR_TAIL_LINES)
             return lines.joinToString("\n")
         }
         return "(لم يُسجّل أي نص في stderr أو traceInputStream)"
+    }
+
+    /**
+     * بند ٩: سطر HOST_EOF المختصر — رمز خروج العملية المضيفة مع آخر
+     * ٢٠ سطر stderr بعد تنقيتها من النص المنطوق وقيم الترخيص/التسجيل.
+     * يُسجَّل قبل إعادة المحاولة بجلسة جديدة كي يبقى سبب الانهيار مرئياً
+     * حتى إن نجحت المحاولة الثانية.
+     */
+    fun hostEofBrief(exitInfo: HostExitInfo, stderr: String): String {
+        val tail = stderr.lines()
+            .takeLast(STDERR_TAIL_LINES)
+            .map { line ->
+                SpeechTextRedactor.redactQuotedText(
+                    AcapelaVoiceDiagnostics.redactSensitiveText(line)
+                )
+            }
+        return "HOST_EOF: رمز الخروج=${exitInfo.statusCode} " +
+            "(${exitInfo.statusString}) | سبب=${exitInfo.reasonCode} " +
+            "(${exitInfo.reasonString}) | " +
+            "stderr[${tail.size}]={${tail.joinToString(" | ")}}"
     }
 
     fun getArchInfo(): String {

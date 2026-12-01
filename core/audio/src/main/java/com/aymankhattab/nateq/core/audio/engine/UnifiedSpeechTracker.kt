@@ -424,14 +424,24 @@ object UnifiedSpeechTracker {
         return sorted[index].toDouble()
     }
 
-    fun noteFirstTrackWrite(engine: Engine? = null) {
+    /**
+     * علامة الكتابة تُسند إلى الطلب المطابق بمعرّفه، والقيمة تُقطَع عند
+     * زمنه الكلي. سابقاً كانت تُلصق بأحدث سجل غير مقيس فتُنسب لطلب قديم.
+     */
+    fun noteFirstTrackWrite(
+        engine: Engine? = null,
+        correlationId: String? = null
+    ) {
         synchronized(history) {
             val candidate = history.lastOrNull { r ->
                 (engine == null || r.engine == engine) &&
+                    (correlationId == null ||
+                        r.correlationId == correlationId) &&
                     r.firstTrackWriteMs < 0L
             } ?: return
-            val writeMs =
-                SystemClock.elapsedRealtime() - candidate.requestStartTimeMs
+            val writeMs = (SystemClock.elapsedRealtime() -
+                candidate.requestStartTimeMs)
+                .coerceIn(0L, candidate.totalDurationMs)
             val idx = history.indexOf(candidate)
             if (idx >= 0) {
                 history[idx] = candidate.copy(firstTrackWriteMs = writeMs)
@@ -439,17 +449,25 @@ object UnifiedSpeechTracker {
         }
     }
 
-    fun notePlaybackHeadAdvance(engine: Engine? = null) {
+    /** كـ[noteFirstTrackWrite] لكن لتقدّم رأس التشغيل الفعلي. */
+    fun notePlaybackHeadAdvance(
+        engine: Engine? = null,
+        correlationId: String? = null
+    ) {
         synchronized(history) {
             val candidate = history.lastOrNull { r ->
                 (engine == null || r.engine == engine) &&
+                    (correlationId == null ||
+                        r.correlationId == correlationId) &&
                     r.playbackHeadStartMs < 0L
             } ?: return
-            val advanceMs =
-                SystemClock.elapsedRealtime() - candidate.requestStartTimeMs
+            val advanceMs = (SystemClock.elapsedRealtime() -
+                candidate.requestStartTimeMs)
+                .coerceIn(0L, candidate.totalDurationMs)
             val idx = history.indexOf(candidate)
             if (idx >= 0) {
-                history[idx] = candidate.copy(playbackHeadStartMs = advanceMs)
+                history[idx] =
+                    candidate.copy(playbackHeadStartMs = advanceMs)
             }
         }
     }

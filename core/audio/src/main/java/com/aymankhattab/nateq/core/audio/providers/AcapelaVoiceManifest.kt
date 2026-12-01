@@ -36,6 +36,52 @@ object AcapelaVoiceManifest {
         "bvcu", "dat", "bnf", "pho", "mdd", "hdr"
     )
 
+    /** التعريف الوحيد لسطر `param` — يستخدمه المستورد وقارئ البيان معاً. */
+    val CONFIG_YAML_PARAM_REGEX = Regex(
+        """(?:^|\n)\s*"?param"?\s*[:=]\s*"?([^"\r\n#]+)"?""",
+        setOf(RegexOption.MULTILINE)
+    )
+
+    /**
+     * تحقق واحد من صلاحية `config.yaml`: ملف غير فارغ يحوي `param`
+     * صالحاً ويطابق هوية المتحدث المطلوب إن وُجدت هوية.
+     * كان المستورد يقرر «مفقود أو تالف» ثم يعود قارئ البيان بعد 0.1 ثانية
+     * ليقرأ الـ`param` نفسه — فأصبح القراران من دالة واحدة.
+     */
+    fun readConfigYamlParam(file: File): String? {
+        if (!file.isFile || !file.exists() || file.length() <= 0L ||
+            file.length() > MAX_KEY_FILE_BYTES
+        ) {
+            return null
+        }
+        return runCatching {
+            CONFIG_YAML_PARAM_REGEX.find(
+                file.readText(StandardCharsets.UTF_8)
+            )?.groupValues?.getOrNull(1)?.trim()
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    fun isValidConfigYaml(
+        file: File,
+        expectedSpeaker: String? = null
+    ): Boolean {
+        val rawParam = readConfigYamlParam(file) ?: return false
+        if (expectedSpeaker.isNullOrBlank()) return true
+        val target = cleanAcapelaSpeaker(expectedSpeaker)
+            .lowercase(Locale.ROOT)
+        if (target.isBlank()) return true
+        val parsed = splitConfigYamlParam(rawParam)
+        val speaker = cleanAcapelaSpeaker(parsed?.first ?: rawParam)
+            .lowercase(Locale.ROOT)
+        if (speaker.isBlank()) return false
+        val pToken = tokenOfIdentity(speaker)
+        val tToken = tokenOfIdentity(target)
+        if (pToken != null && tToken != null) return pToken == tToken
+        return speaker == target ||
+            target.contains(speaker) ||
+            speaker.contains(target)
+    }
+
     /** امتداد ملف البيانات ← مفتاح التوجيه المقابل في `<stem>.ini`. */
     private val INI_KEY_BY_EXTENSION = linkedMapOf(
         "bvcu" to "FILEMAP",
@@ -2230,10 +2276,7 @@ object AcapelaVoiceManifest {
      * مقيد بهوية المتحدث لحظر ربط ملفات صوت آخر (مثل Salma لـ Leila).
      */
     fun findConfigYamlWithParam(dir: File): Pair<File, String>? {
-        val paramRegex = Regex(
-            """(?:^|\n)\s*"?param"?\s*[:=]\s*"?([^"\r\n#]+)"?""",
-            setOf(RegexOption.MULTILINE)
-        )
+        val paramRegex = CONFIG_YAML_PARAM_REGEX
 
         fun paramFrom(file: File): Pair<File, String>? {
             if (!file.isFile || !file.exists()) return null
@@ -2983,6 +3026,62 @@ object AcapelaVoiceManifest {
             expectedCount = expected.size,
             presentFiles = presentFiles,
             missingFiles = missing
+        )
+    }
+
+    /**
+     * جرد يعتمد على **الصيغة الفعلية** للحزمة لا على قائمة الـ50 ملفاً
+     * الثابتة. حزمة بصيغة `bvcu` لا تُنتظر فيها ملفات `.dat/.hdr` ولا
+     * قواميس NLP، فاعتبارها ناقصة يُنشئ 23 بنداً وهمياً في التقرير.
+     */
+    fun compareVoiceFilesWithActualFormat(
+        voiceDir: File,
+        speakerHint: String = ""
+    ): VoiceFileComparison {
+        val presentFiles = if (!voiceDir.isDirectory) {
+            emptyList()
+        } else {
+            voiceDir.walkTopDown()
+                .filter { it.isFile && !it.name.startsWith(".") }
+                .map { file ->
+                    val rel = file.relativeToOrSelf(voiceDir).path
+                        .replace('\\', '/')
+                    Pair(rel, file.length())
+                }
+                .sortedBy { it.first }
+                .toList()
+        }
+        val names = presentFiles.map {
+            it.first.substringAfterLast('/').lowercase(Locale.ROOT)
+        }
+        val hasBvcu = names.any {
+            it.endsWith(".bvcu") && !it.endsWith(".nuul")
+        }
+        val hasDat = names.any {
+            it.endsWith(".dat") || it.endsWith(".hdr")
+        }
+        val hasInf = names.any {
+            it.endsWith(".inf") || it.endsWith(".ini")
+        }
+        val hasRegistration =
+            findConfigYamlWithParam(voiceDir) != null ||
+                names.any { it.startsWith("0x") }
+        val required = buildList {
+            add("ملف تهيئة الصوت (.inf/.ini)" to hasInf)
+            if (hasBvcu) {
+                add("بيانات الصوت bvcu" to true)
+            } else if (hasDat) {
+                add("بيانات الصوت dat/hdr" to true)
+            } else {
+                add("بيانات الصوت (bvcu أو dat/hdr)" to false)
+            }
+            add("مصدر التسجيل (config.yaml/param أو 0x*)" to hasRegistration)
+        }
+        return VoiceFileComparison(
+            presentCount = presentFiles.size,
+            expectedCount = required.size,
+            presentFiles = presentFiles,
+            missingFiles = required.filterNot { it.second }.map { it.first }
         )
     }
 }

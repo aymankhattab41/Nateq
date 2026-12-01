@@ -945,9 +945,11 @@ internal suspend fun VoiceSelectionFragment.buildDiagnosticsInfo(
                 TtsDiagnosticsProvider.KEY_SHARED_TTS_REPORT
             ) ?: SharedTtsClient.diagnosticSummary()
         )
-        sb.appendLine(
-            "استثناء مستقل: VocalizerEmbeddedVoiceProvider" +
-                " (تنبيه فشل بدورة حياة خاصة)"
+        sb.append(
+            independentTtsExceptionLine(
+                VocalizerEmbeddedVoiceProvider
+                    .independentFailureTtsWasUsed()
+            )
         )
         sb.appendLine("")
 
@@ -1516,6 +1518,60 @@ internal fun VoiceSelectionFragment.retryEngineSwitch(ctx: Context) {
     }
 }
 
+/**
+ * بند ٨: سطر «العميل المستقل» في التقرير. يظهر فقط إذا أُنشئ فعلاً
+ * عميل TTS المستقل لتنبيه الفشل؛ غير ذلك يُطبع سطر فارغ فلا يُوهم
+ * القارئ بوجود عميل ثانٍ لا يعيش في هذه العملية.
+ */
+internal fun independentTtsExceptionLine(used: Boolean): String =
+    if (used) {
+        "استثناء مستقل: VocalizerEmbeddedVoiceProvider" +
+            " (تنبيه فشل بدورة حياة خاصة)\n"
+    } else {
+        ""
+    }
+
+/**
+ * تعداد أصوات Acapela في بطاقة المحرك من المصدر نفسه الذي يستخدمه
+ * الفحص: [AcapelaVoiceManifest]. لا يُعتمد على مجلدات المستوى الأول
+ * (كان مجلد `voice` يُحسب صوتاً واحدةً فتُخفى الأصوات الحقيقية أعمق)،
+ * وتُستبعد الجذور العامة `voice` و`userdicos`.
+ */
+internal suspend fun discoverAcapelaDiagnosticVoiceDirs(
+    searchDirs: List<File>
+): List<File> {
+    val found = linkedSetOf<File>()
+    for (root in searchDirs) {
+        if (!root.isDirectory) continue
+        AcapelaVoiceManifest.cachedVoices(root).forEach {
+            found.add(it.dir)
+        }
+        AcapelaVoiceManifest.completeVoiceDirs(root).forEach {
+            found.add(it)
+        }
+        // مجلدات الجذور العامة لا تُحسب أصواتاً حتى لو حوت ملفات تهيئة.
+        root.walkTopDown().maxDepth(4)
+            .filter { dir ->
+                dir.isDirectory &&
+                    !AcapelaVoiceManifest.isIgnoredOrNonVoiceDirectory(dir) &&
+                    dir.listFiles { f ->
+                        f.isFile && (
+                            f.extension.equals("inf", ignoreCase = true) ||
+                                f.extension.equals("ini", ignoreCase = true)
+                            )
+                    }?.isNotEmpty() == true
+            }.forEach { found.add(it) }
+    }
+    return found.filter { dir ->
+        val name = dir.name.lowercase(Locale.ROOT)
+        name != "voice" && name != "userdicos" &&
+            !AcapelaVoiceManifest.isIgnoredOrNonVoiceDirectory(dir) &&
+            dir.isDirectory
+    }.distinctBy {
+        runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+    }
+}
+
 internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
     context: Context,
     ttsSnapshot: Bundle? = null
@@ -1566,22 +1622,12 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
 
         val voiceReports = mutableListOf<String>()
         if (diag.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID) {
-            val voiceDirs = searchDirs.asSequence()
-                .filter { it.isDirectory }
-                .flatMap { dir ->
-                    dir.listFiles { f -> f.isDirectory }?.asSequence()
-                        ?: emptySequence()
-                }
-                .filter { vd ->
-                    !vd.name.equals("userdicos", ignoreCase = true)
-                }
-                .distinctBy { it.name.lowercase(Locale.ROOT) }
-                .toList()
+            val voiceDirs =
+                discoverAcapelaDiagnosticVoiceDirs(searchDirs)
 
             val voiceFileCounts = voiceDirs.associateWith { vd ->
                 vd.walkTopDown().filter { it.isFile }.count()
             }
-            val maxFiles = voiceFileCounts.values.maxOrNull() ?: 0
             val failedVoices =
                 mutableListOf<Pair<String, Pair<String, String>>>()
 
@@ -1659,29 +1705,24 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
                     exists && isRegValid -> "قابل للتحميل"
                     else -> "غير قابل للتحميل"
                 }
-                val diffDesc = if (maxFiles > 0 && count < maxFiles) {
-                    "$count ملف (ناقص ${maxFiles - count} مقارنة " +
-                        "بالأصوات الكاملة: $count/$maxFiles)"
-                } else {
-                    "$count ملف"
-                }
+                val diffDesc = "$count ملف (الجرد بحسب صيغة الحزمة الفعلية)"
 
                 val comp = AcapelaVoiceManifest
-                    .compareVoiceFilesWithManifest(vDir, vName)
+                    .compareVoiceFilesWithActualFormat(vDir, vName)
                 val presentList = comp.presentFiles
                     .joinToString("\n") { pair ->
-                        val redName = AcapelaVoiceDiagnostics
-                            .redactSensitiveText(pair.first)
+                        val shown = AcapelaVoiceDiagnostics
+                            .safeRelativeFileName(pair.first)
                         val size = pair.second
-                        "        - $redName ($size بايت)"
+                        "        - $shown ($size بايت)"
                     }
                 val missingList = if (comp.missingFiles.isEmpty()) {
                     "        (لا توجد ملفات ناقصة)"
                 } else {
                     comp.missingFiles.joinToString("\n") { mName ->
-                        val redM = AcapelaVoiceDiagnostics
-                            .redactSensitiveText(mName)
-                        "        - $redM"
+                        "        - " +
+                            AcapelaVoiceDiagnostics
+                                .safeRelativeFileName(mName)
                     }
                 }
                 val compDesc = "    - مقارنة حزمة الملفات " +
@@ -1698,8 +1739,10 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
                         "    - config.yaml: موجود=" +
                         (if (exists) "نعم" else "لا") +
                         " | حجم=$yamlDesc | " +
-                        "مسار=${yamlFile.absolutePath} | " +
-                        "التسجيل=$masked\n" +
+                        "مسار=" +
+                        AcapelaVoiceDiagnostics
+                            .safeRelativeFileName(yamlFile.absolutePath) +
+                        " | التسجيل=$masked\n" +
                         "    - حالة تسجيل $vName: $regDesc\n" +
                         "    - اكتمال الملفات: $diffDesc\n" +
                         "    - إمكانية التحميل: $loadableDesc\n" +

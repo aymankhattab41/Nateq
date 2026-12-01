@@ -752,6 +752,16 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.199 — حكم صادق للمكتبة الأصلية وتعداد أصوات Acapela وسبب IDENTITY_MISMATCH وإصلاح مقاييس المشغل
+  • Judged native-library loading by real evidence, with load attempts and verdict in the no-voices branch.
+  • Enumerated Acapela voices from its actual bvcu catalog, excluding voice/userdicos while keeping failed voices visible.
+  • Shown relative file names and hidden absolute paths, license values and registration data in reports.
+  • Explained IDENTITY_MISMATCH in full with the failing check name and unified the config.yaml check across catalog and importer.
+  • Attributed AudioTrack write/head markers to the request id and capped displayed timing at total duration.
+  • Normalized eng/en before voice language comparisons in announcement and system-provider paths.
+  • Blocked substitute voice writes unless absence is proven by the full engine inventory, logging list size and match keys.
+  • Made the standalone-client line conditional on an actual independent failure-alert client creation.
+  • Logged host exit code and last 20 sanitized stderr lines on HOST_EOF, then retried once with a fresh session.
 1.6.198 — إخراج قراءة القرص من أقفال القاموس واختبارات حارسة لمراجعة الإعدادات وملف .bak
   • Moved dictionary file fingerprinting and Aho-Corasick matcher construction outside the state lock, with CAS publishing and a test guard against disk access under the lock.
   • Added guards for settings revision after a simulated process restart and for reading .bak only on corrupt XML under the shared lock.
@@ -762,135 +772,135 @@
 1.6.196 — تشخيص ذاتي لمكتبة Acapela الأصلية وسلسلة تحميل بديلة وحسم سبب فشل nInit
  • Unified the country-code map in LocaleUtils, made visibleSet return null when filtering is off to match isVisible, and deduplicated VoiceIdContract blocks while rejecting a faked system voice id under an embedded engine even when it appears in knownVoices.
  • Closed the fail-open path in NetworkMetering by treating any uncertainty as metered, and replaced silent Toast drops with a single deferred queue that shows the latest dropped message.
- • Seeded the settings revision from max(stored, System.currentTimeMillis()) through a dedicated anchor that survives a settings reset, guarded preference-file reads with a shared lock, and read .bak only on corrupt XML.
- • Rejected missing or empty SHA-256 with ChecksumMismatch, refused a signature match when either list is empty, and unified protected-app encoding on NateqJson.
- • Removed the misleading APK checksum verdict and System.getProperty probes in favour of Build.TAGS and Build.TYPE, and deleted the confirmed dead code: warmupIfNeeded, empty NetworkCallback overrides, exportToJson and the Egyptian dictionary count helpers, with guard tests for every change.
+ • Seeded the settings revision from max(stored
+ • Rejected missing or empty SHA-256 with ChecksumMismatch
+ • Removed the misleading APK checksum verdict and System
 1.6.191 — تسريع مسارات الإعلان والتخليق ومنع تسجيل نص الرسائل
- • Removed the runningAppProcesses query from app lookup, cached the contact map with invalidation on change, and reused processing step lists instead of rebuilding them per utterance.
- • Moved dictionary disk work out of the lock with a shared segmenter, switched to a 5/10/20 ms backoff poll, verified Acapela once before the loop, and hoisted Regex and hex constants.
- • Added a reference-counted shared TextToSpeech client for phone, in-call, speed dial, keyboard and preview screens, with justified standalone instances for one-shot queries.
- • Redacted announcement and sentence texts, caller names and numbers from logs, replacing them with a len/bytes/sha fingerprint; full text is only available behind an explicit diagnostics flag.
- • Added guards against rebuilding steps, leaking text to logs and stale contact caches, plus a one-announcement timing measure: 0.960 ms before and 0.915 ms after.
+ • Removed the runningAppProcesses query from app lookup
+ • Moved dictionary disk work out of the lock with a shared segmenter
+ • Added a reference-counted shared TextToSpeech client for phone
+ • Redacted announcement and sentence texts
+ • Added guards against rebuilding steps
  1.6.192 — تسريع مسار كتابة الإعدادات وإزالة الكتابة المتزامنة على الخيط الرئيسي
-• Replaced commit with apply across write paths, keeping immediate durability only where it prevents a stale-file deletion race; the in-memory snapshot now updates with changed keys alone instead of rereading every key after each write.
-• The boot mirror is written once after a debounce using changed keys, while the full build remains for first initialization and unlock only.
-• :tts receives partial changes through a revision log instead of parsing XML and comparing two full maps, with one IPC retry and a warning naming the key instead of a silent drop.
-• Moved speed dial into the unified settings store with a one-time migration, so backup, sync and the boot mirror include it without a separate preferences file.
-• Made Read Later duplicate detection linear with a hash set, moved fsync out of the lock, and removed deprecation warnings in notifications and calls.
-• Added a test measuring the time and disk operations of one settings write and guarding against synchronous writes on the UI thread.
+• Replaced commit with apply across write paths
+• The boot mirror is written once after a debounce using changed keys
+• :tts receives partial changes through a revision log instead of parsing XML and …
+• Moved speed dial into the unified settings store with a one-time migration
+• Made Read Later duplicate detection linear with a hash set
+• Added a test measuring the time and disk operations of one settings write and gu…
 1.6.189 — Measured speech-rate stability and its cause
-• One level-I trace line per utterance: category, category rate, resolved voice rate, boost, post-boost rate, final rate, engine, voice id and text length — with no spoken text.
-• A single clamp in SpeechRatePolicy passed unchanged to every provider, with notices emitted only when the clamped or overridden value changes, plus a log of the value actually sent to the engine and its unit.
-• Measured samplesPerSecond and drift from PCM with the longest gap and chunk count, detection of intra-utterance rate shifts above 10%% with position and both chunk sizes, and a "Speech-rate stability" report section with mean, median, p95, largest drift and request id, clamp and override counts, and "not measured" when no samples exist.
+• One level-I trace line per utterance: category
+• A single clamp in SpeechRatePolicy passed unchanged to every provider
+• Measured samplesPerSecond and drift from PCM with the longest gap and chunk coun…
 1.6.190 — Removed Acapela diagnostic deprecation warnings and corrected the ini guard
-• Replaced the deprecated value and constant in AcapelaVoiceDiagnostics with explicit non-deprecated equivalents and removed fixed-size claims from reports; the pre-nInit guard rejects every size as a validity proof, including an empty file, and its stale documentation was corrected.
-• Removed the deprecation marker from writeIniTargets, which writes no files at all, and added a test rejecting an empty ini and any expected-size claim; the Release build now compiles without Kotlin warnings.
+• Replaced the deprecated value and constant in AcapelaVoiceDiagnostics with expli…
+• Removed the deprecation marker from writeIniTargets
 1.6.189 — Guaranteed extended Acapela library load and symbol check before nInit
-• Unified process-wide guard for libttsacattsandroidextended.so: a single attempt, a flag set only on success, and an explicit result carrying the exception text; invoked before every check in openExtendedEngine and before creating an nInit service, returning NATIVE_LOAD_ERROR with no service and no native call on failure.
-• Distinguished UnsatisfiedLinkError at the first nInit and returned NATIVE_SYMBOL_MISSING with the class and method names logged at level E; the provider no longer replaces either code with VOICE_LOAD_FAILED, while "nSpeak was not called" stays informational rather than causal.
-• Unified the registered decision between init and trials through a hex license file or registration data, added a "Native libraries loaded" report section (maps, nativeLibraryDir, APK entries, load result and symbol check), and corrected log-line headings to name the actual path.
-• Added unit tests for a missing library, a missing symbol, original-code inheritance in the provider, and agreement between hasRegistered and the extended path, plus removal of a redundant condition that raised a compiler warning in the importer.
+• Unified process-wide guard for libttsacattsandroidextended
+• Distinguished UnsatisfiedLinkError at the first nInit and returned NATIVE_SYMBOL…
+• Unified the registered decision between init and trials through a hex license fi…
+• Added unit tests for a missing library
 1.6.188
-• Fixed alternative hex candidate trials: track only license files copied during the trial, drop each failed candidate copy immediately, keep only the winner on success or restore the original when all candidates fail, without touching pre-existing files, preventing later MULTIPLE_CANDIDATES rejection.
-• Released the failed first-trial service when an alternative wins, exactly like the failure path: markPoisoned, safeRelease, PCM drain and reference clearing, plus releasing each failed attempt before the next, with JVM tests for both cases.
-• Removed a redundant null check on a non-null voice directory in AcapelaHostSession and its compiler warning.
+• Fixed alternative hex candidate trials: track only license files copied during t…
+• Released the failed first-trial service when an alternative wins
+• Removed a redundant null check on a non-null voice directory in AcapelaHostSessi…
 1.6.187
-• Unified manual call recording check: added CallRecordManager.isManualRecordMode helper to unify manual recording state and tab visibility across LordInCallActivity and LordPhoneActivity with unit test coverage.
-• Removed dead VocalizerDebugWavSaver class in enginehost package with zero usages across main and live paths.
-• Removed dead formatNumberByMode function in TimeAnnouncementManager in favor of NumberSpeech.formatByMode.
-• Removed unused numbersMatch in RingCallerIdentity in favor of unified callerNumbersMatch.
-• Removed unused logHdrAndXmlDetails and logLayoutDetails diagnostic probes in VocalizerHdrParser and VocalizerLayoutProbe.
-• Cleaned up AcapelaVoiceDiagnostics by removing uncalled readFirstFailure, readEngineHostLogcatLines, appendCachedDiagnosticFile, and collectMeasuredIniFiles.
-• Removed unused statusFileName in EngineStatusRegistry in favor of direct file resolution in statusFile and writeStatusFile.
-• Removed unused stripLockMarkers in LanguageSegmenter as segment processing flows through segmenter directly.
-• Documented retention of public SettingsRepository APIs, voice manifest specifications, dictionary queries, and accessibility helpers as active public contracts and test hooks.
+• Unified manual call recording check: added CallRecordManager
+• Removed dead VocalizerDebugWavSaver class in enginehost package with zero usages…
+• Removed dead formatNumberByMode function in TimeAnnouncementManager in favor of …
+• Removed unused numbersMatch in RingCallerIdentity in favor of unified callerNumb…
+• Removed unused logHdrAndXmlDetails and logLayoutDetails diagnostic probes in Voc…
+• Cleaned up AcapelaVoiceDiagnostics by removing uncalled readFirstFailure
+• Removed unused statusFileName in EngineStatusRegistry in favor of direct file re…
+• Removed unused stripLockMarkers in LanguageSegmenter as segment processing flows…
+• Documented retention of public SettingsRepository APIs
 
 1.6.186
-• Xiaomi Guidance: Connected openScheduleExactAlarm, openNotificationListener, and openBatteryOptimization to accessible action buttons in Xiaomi OEM guidance card with safe fallback to app details on failure and complete unit test coverage.
-• Unified Call Auto-Record: Delegated auto-record decision in LordInCallService directly to CallRecordManager.shouldAutoRecord, eliminating redundant logic while strictly preserving behavior across all modes (manual, all, unsaved, disabled) with unit test verification.
-• Removed dead LongTextSpeedup implementations across core/audio dsp and engine packages along with their unit test suites.
-• Removed unused repeatSchedule and announceIncomingCall in CallerAnnouncementReceiver in favor of production repeat loop and onReceive.
-• Removed unused deleteRecording in CallRecordManager in favor of deleteRecordingWithResult.
-• Removed unused exportModesToJson and importModesFromJson in PronunciationDictionary.
+• Xiaomi Guidance: Connected openScheduleExactAlarm
+• Unified Call Auto-Record: Delegated auto-record decision in LordInCallService di…
+• Removed dead LongTextSpeedup implementations across core/audio dsp and engine pa…
+• Removed unused repeatSchedule and announceIncomingCall in CallerAnnouncementRece…
+• Removed unused deleteRecording in CallRecordManager in favor of deleteRecordingW…
+• Removed unused exportModesToJson and importModesFromJson in PronunciationDiction…
 • Removed unused speakNumber in TimeAnnouncementManager.
 • Removed unused clearEngineCalibration in SystemVoiceProvider.
 • Removed unused resumeService in ScreenServicesCardController.
 • Removed unused restoreSelectorToCurrent in CategoryVoicePanelController.
-• Cleaned up diagnostic utilities in AcapelaVoiceDiagnostics: removed obsolete research methods (findSalmaBvcuFile, buildNestedDirectoryTree, extractLicenseFromInf, originalIniFallbackContent, getOriginalIniDump, getMultiTtsEmailHexCodeTrace, getDiskLicenseFileDisassemblyAnalysis, getMultiTtsLicenseAnalysis) while retaining error 27 catalog for regression tests.
-• Removed verified dead methods found via codebase scan: isNumberConfigured in ErrorDiagnostics and logSummary in CallerAnnouncementReceiver.
+• Cleaned up diagnostic utilities in AcapelaVoiceDiagnostics: removed obsolete res…
+• Removed verified dead methods found via codebase scan: isNumberConfigured in Err…
 
 1.6.185
-• Evaluated alternative candidate hex license files with authentic registration upon multiple license candidates, adopting first success with bounded attempts and timeout without disrupting warm service.
-• Preserved and passed all detected candidate hex files in resolved package metadata for resilient extended engine initialization.
+• Evaluated alternative candidate hex license files with authentic registration up…
+• Preserved and passed all detected candidate hex files in resolved package metada…
 
 1.6.184
-• Adopted config.yaml registration automatically for matching speaker when multiple license hex candidates exist, picking first candidate and treating multiplicity as informational.
-• Strictly rejected as multiple candidates only when config.yaml lacks a matching speaker registration, while masking sensitive secrets in all diagnostics.
-• Corrected embedded engines diagnostic section to report real voice failure counts and error reasons instead of "Ready" and "None" when voices fail.
-• Added embedded Acapela package comparison against standard manifest in diagnostics, reporting file names, sizes, and missing files.
+• Adopted config.yaml registration automatically for matching speaker when multipl…
+• Strictly rejected as multiple candidates only when config
+• Corrected embedded engines diagnostic section to report real voice failure count…
+• Added embedded Acapela package comparison against standard manifest in diagnosti…
 
 1.6.183
-• Root cause: dynamicSpeedFactor caused length-based speed variations (0.9x to 1.15x) across sentence chunks after splitting long sentences, fluctuating speed mid-sentence; separate category rate/volume/pitch calls between dialogue and narration categories varied speed and volume across sentences.
-• Dialogue &amp; Narration Distinction Switch: Added dedicated toggle in reading settings with accessible state description (off by default, reading all text with unified voice and parameters).
-• Constant Speed, Pitch &amp; Volume: Restricted distinction when enabled to voice switching only, keeping rate, pitch, and volume identical throughout reading without length-based modifiers.
-• Long Sentence Protection: Guaranteed all chunks of split long sentences inherit identical speed, pitch, volume, and voice without intra-sentence variations.
-• Speech Diagnostics: Added diagnostic section recording dialogue switch state, dynamic speed state, and applied rate/volume/pitch for recent segments.
+• Root cause: dynamicSpeedFactor caused length-based speed variations (0
+• Dialogue &amp; Narration Distinction Switch: Added dedicated toggle in reading s…
+• Constant Speed, Pitch &amp; Volume: Restricted distinction when enabled to voice…
+• Long Sentence Protection: Guaranteed all chunks of split long sentences inherit …
+• Speech Diagnostics: Added diagnostic section recording dialogue switch state
 
 1.6.182
-• Resolved multiple Acapela license candidate files via config.yaml (param format) when candidate file lacks the speaker name.
-• Accepted candidate without rejecting voice when multiple voices share a single registration or candidate files have identical content or keys.
-• Detailed candidate file names, sizes, and match test results (name, content, config.yaml) in diagnostic failure reports while strictly masking sensitive keys and secrets.
-• Confirmed that mobile Acapela packages with 28-32 files (e.g. Salma 28, Nizar 31, Leila &amp; Mehdi 32) are complete and normal per AcapelaVoiceManifest without requiring 38 files.
+• Resolved multiple Acapela license candidate files via config
+• Accepted candidate without rejecting voice when multiple voices share a single r…
+• Detailed candidate file names
+• Confirmed that mobile Acapela packages with 28-32 files (e
 
 1.6.181
-• Removed dead saveTimeVoice function in TimeAnnouncementController in favor of CategoryVoicePanelController.
+• Removed dead saveTimeVoice function in TimeAnnouncementController in favor of Ca…
 • Removed unused playRecordingAtMaxVolume helper in LordPhoneActivity.
-• Wired checkEntrypointVoicesConsistency into voice catalog discovery to detect and prompt fixes for mismatched entrypoint voices.
-• Confirmed repeatSchedule and announceIncomingCall retained as internal test entrypoints while production repeat uses runCountBasedRepeatLoop.
+• Wired checkEntrypointVoicesConsistency into voice catalog discovery to detect an…
+• Confirmed repeatSchedule and announceIncomingCall retained as internal test entr…
 • Wired prebuildDictionaryMatcher into background warmupJob in NateqTtsService.
-• Removed unused writeConvertPrefs while preserving legacy convert slot accessors for LegacySherpaMigrator.
+• Removed unused writeConvertPrefs while preserving legacy convert slot accessors …
 • Removed unused getVoiceForCategory in TimeAnnouncementManager.
-• Removed dead numbersCategoryFor and NumbersCategorySpeech in AnnouncementSpeaker.
-• Documented splitLongSentenceChunks retained as internal test proxy for SpeechPlannerTest.
+• Removed dead numbersCategoryFor and NumbersCategorySpeech in AnnouncementSpeaker
+• Documented splitLongSentenceChunks retained as internal test proxy for SpeechPla…
 • Removed unused swapLangEntries helper in PronunciationDictionary.
-• Documented normalizeDigits retained as internal utility covered by ControllersBLogicTest.
+• Documented normalizeDigits retained as internal utility covered by ControllersBL…
 • Confirmed buildPreviewParams active usage across 4 announcement controllers.
-• Documented currentEnginePackage retained as fallback helper tested by NextEngineSwitcherTest.
-• Documented menuActions retained as internal accessor for AccessibilityButtonMenuTest.
+• Documented currentEnginePackage retained as fallback helper tested by NextEngine…
+• Documented menuActions retained as internal accessor for AccessibilityButtonMenu…
 • Removed dead openAccessibilitySettings in SystemTtsEngineController.
-• Documented languageRowForLabel retained as internal helper tested by LanguageConvertDialogLogicTest.
-• Documented statusesClearOnly retained as test memory-clear utility in EngineStatusRegistry.
-• Removed unreferenced language filter aliases (isFilterLanguagesEnabled and siblings) from SettingsContracts.
-• Removed dead synthetic Acapela INI leftovers (directivesFromInf, entriesFromDataFiles, etc.) while preserving isAuthenticIni and registrationCandidates.
-• Removed uncalled diagnostic tree and checkAudioFilesIntegrity helpers in AcapelaHostSession and added Log.w for fallback copy exceptions.
+• Documented languageRowForLabel retained as internal helper tested by LanguageCon…
+• Documented statusesClearOnly retained as test memory-clear utility in EngineStat…
+• Removed unreferenced language filter aliases (isFilterLanguagesEnabled and sibli…
+• Removed dead synthetic Acapela INI leftovers (directivesFromInf
+• Removed uncalled diagnostic tree and checkAudioFilesIntegrity helpers in Acapela…
 
 1.6.180
 • Bug fixes and UI controls for unwired settings (Batch 2 of 3):
-- Read Later Long Text Policy: Added policy selection spinner in Read Later settings supporting either full text storage in a separate file or truncating at character limit.
-- Battery Voice Settings Consolidation: Removed duplicate sub-methods since battery voice, speed, pitch, and volume are already fully covered by the unified category system.
-- Wired Unexposed Settings: Added UI controls for call volume keys swap, caller privacy on lock screen, explicit nunation for day periods, fallback voice spoken alert, single letter pronunciation mode, number voice for spelled words, and Android 17 banking hardening.
+- Read Later Long Text Policy: Added policy selection spinner in Read Later settin…
+- Battery Voice Settings Consolidation: Removed duplicate sub-methods since batter…
+- Wired Unexposed Settings: Added UI controls for call volume keys swap
 
 1.6.179
 • Bug fixes and cleanup of unused settings (Batch 1 of 3):
-- Interactive Banking Isolation Step: Connected isolation verification button in banking check to show instructional dialog with direct access to accessibility settings and added screen reader accessibility description.
-- Multi-Select Filter Dialog Cleanup: Removed unused isMandatory option and dead branches in multi-select engine filter dialog, streamlining item structure.
-- Deprecated Settings Removal: Removed inactive long-text speedup setting and proactive protected app watch setting from repository and contracts alongside unused methods superseded by reactive mechanisms.
+- Interactive Banking Isolation Step: Connected isolation verification button in b…
+- Multi-Select Filter Dialog Cleanup: Removed unused isMandatory option and dead b…
+- Deprecated Settings Removal: Removed inactive long-text speedup setting and proa…
 
 1.6.178
-• Standardized Acapela speech latency, PCM jitter, and system resource diagnostics:
-- Accurate and Privacy-Safe Tracking: Records voice ID, text character count, and encrypted text hash (first 8 chars of SHA-256) per utterance without storing or exporting raw text.
-- Latency &amp; PCM Jitter Metrics: Measures time to first PCM (TTFB), queue wait duration, inter-chunk PCM jitter, tracking maximum gaps and count of gaps exceeding 150ms with phrase offsets.
-- Statistical Summary &amp; Device Specs: Computes mean, p50, p95, and max for all latency metrics alongside the slowest 10 phrases and anonymous device hardware, RAM, and power saving status in diagnostics.
+• Standardized Acapela speech latency
+- Accurate and Privacy-Safe Tracking: Records voice ID
+- Latency &amp; PCM Jitter Metrics: Measures time to first PCM (TTFB), queue wait …
+- Statistical Summary &amp;
 
 1.6.177
-• Direct WhatsApp diagnostic report sharing with official flow and direct support number:
-- Direct Support Contact: Configured direct support WhatsApp number (201012659989) as default recipient with international number normalization and validation.
-- Reliable Sharing Flow: Replaced undocumented jid extra with standard wa.me conversation initialization followed by log attachment confirmation dialog and graceful system share fallback.
+• Direct WhatsApp diagnostic report sharing with official flow and direct support …
+- Direct Support Contact: Configured direct support WhatsApp number (201012659989)…
+- Reliable Sharing Flow: Replaced undocumented jid extra with standard wa
 
 1.6.176
-• Disambiguated multiple Acapela license files (0x...) strictly by speaker matching without temporal bias:
-- License Selection by Voice Identity: When multiple license candidates exist in co-located, nested, or parent container folders, the license matching the target voice name is selected while ignoring standard suffixes, retaining MULTIPLE_CANDIDATES only when zero or multiple candidates match.
-- Hardened Voice Import &amp; Re-verification: Copies only the matching license file alongside the voice during package unpacking, and enables seamless re-verification for previously imported voices (Leila, Mehdi, and WillSad) without requiring re-import.
+• Disambiguated multiple Acapela license files (0x
+- License Selection by Voice Identity: When multiple license candidates exist in c…
+- Hardened Voice Import &amp;
 
 1.6.175
 • Removed Acapela folder import (SAF) entirely in favor of zip packages,…

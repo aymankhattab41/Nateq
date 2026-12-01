@@ -48,6 +48,15 @@ class LocaleUtilsTest {
         assertEquals("ar", LocaleUtils.normalizeLanguageCode(null))
     }
 
+    @Test
+    fun sameLanguageCode_iso3VsIso2_matchesForVoiceApplyChecks() {
+        assertTrue(LocaleUtils.sameLanguageCode("eng", "en"))
+        assertTrue(LocaleUtils.sameLanguageCode("en", "eng"))
+        assertTrue(LocaleUtils.sameLanguageCode("ENG", "en-US"))
+        assertTrue(LocaleUtils.sameLanguageCode("ara", "ar"))
+        assertFalse(LocaleUtils.sameLanguageCode("eng", "ar"))
+    }
+
     // ===== تطبيع رموز البلد (ISO-3 → ISO-2) =====
 
     @Test

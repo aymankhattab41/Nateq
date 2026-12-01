@@ -1,6 +1,5 @@
 package com.aymankhattab.nateq.core.audio.engine
 
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
@@ -228,7 +227,7 @@ class MultiEngineReadinessAndLatencyTest {
     @Test
     fun testVoiceReadinessCoordinator_onTrimMemory_clearsState() {
         VoiceReadinessCoordinator.onTrimMemory(
-            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            10 // TRIM_MEMORY_RUNNING_LOW
         )
         assertFalse(
             VoiceReadinessCoordinator.isVoiceReady(

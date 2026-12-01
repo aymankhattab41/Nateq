@@ -54,6 +54,28 @@ class VocalizerEmbeddedVoiceProvider(
             crashRetryDone.set(false)
         }
 
+        /**
+         * بند ٨: هل أُنشئ عميل TTS المستقل لتنبيه الفشل في هذه العملية؟
+         * سطر «استثناء مستقل» في التقرير مشروط بهذه الحالة، لأن العميل
+         * لا يُنشأ إلا عند فشل نطق فعلي؛ وادّعاء وجوده دائماً كان يُوهم
+         * القارئ بوجود عميل ثانٍ لا يعيش في الواقع.
+         */
+        @Volatile
+        private var independentFailureTtsUsed = false
+
+        /** يُنادى عند الإنشاء الفعلي لعميل تنبيه الفشل المستقل. */
+        fun markIndependentFailureTtsUsed() {
+            independentFailureTtsUsed = true
+        }
+
+        fun independentFailureTtsWasUsed(): Boolean =
+            independentFailureTtsUsed
+
+        /** تصفير الحالة — للاختبارات فقط. */
+        fun resetIndependentFailureTtsForTest() {
+            independentFailureTtsUsed = false
+        }
+
         fun resolveDataDir(context: Context): File? =
             VocalizerEmbeddedVoiceProvider(context).resolveDataDir()
 
@@ -79,6 +101,7 @@ class VocalizerEmbeddedVoiceProvider(
                     // مرجع واحد من شاشة أخرى قد يقطع تنبيه الفشل أو يُبقي
                     // المستمع مسجلاً بعد انتهاء الخدمة. يُسجَّل في تقرير
                     // التشخيص كعميل مستقل وحيد.
+                    markIndependentFailureTtsUsed()
                     var tts: TextToSpeech? = null
                     tts = TextToSpeech(appCtx) { status ->
                         if (status == TextToSpeech.SUCCESS) {
@@ -118,6 +141,12 @@ class VocalizerEmbeddedVoiceProvider(
 
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Vocalizer Expressive 2 (مدمج)"
+
+    /** معرّف الطلب الجاري — لربط قياسات المشغل به لا بسجلٍ قديم. */
+    @Volatile
+    private var activeRequestId: String? = null
+
+    override fun currentSpeechCorrelationId(): String? = activeRequestId
 
     /** مسار بيانات مُتحقق منه يُعاد استخدامه (بلا مسح قرصي متكرر). */
     @Volatile
@@ -538,6 +567,7 @@ class VocalizerEmbeddedVoiceProvider(
                 voiceName = targetVoiceId,
                 textLength = text.length
             )
+            activeRequestId = tracker.correlationId
             try {
                 tracker.markSpeakCallStart()
                 var firstPcmRecorded = false
@@ -612,6 +642,7 @@ class VocalizerEmbeddedVoiceProvider(
                 }
             }
         } finally {
+            activeRequestId = null
             if (!tracker.isCompletedRequest) {
                 tracker.complete(
                     UnifiedSpeechTracker.Status.CANCELLED,

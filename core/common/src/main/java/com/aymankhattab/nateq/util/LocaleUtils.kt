@@ -108,6 +108,13 @@ object LocaleUtils {
     }
 
     /**
+     * مقارنة لغتين بعد توحيدهما إلى ISO-2. المحرك قد يعيد `eng` لطلبٍ
+     * بـ`en` (والعكس)، فالمقارنة الخام تُفشل تحقق تطبيق الصوت ظلماً.
+     */
+    fun sameLanguageCode(a: String?, b: String?): Boolean =
+        normalizeLanguageCode(a) == normalizeLanguageCode(b)
+
+    /**
      * توحيد رمز البلد من الشكل ISO-3 (EGY, MAR, SAU) إلى ISO-2 (EG, MA, SA).
      * المصدر الوحيد هو [ISO3_COUNTRY_TO_ISO2] الذي يستخدمه
      * [normalizeRegionSubtag] أيضاً — فلا يختلف التطبيع بين الدالتين.

@@ -101,6 +101,83 @@ internal fun categoryHasDedicatedEngine(categoryKey: String): Boolean = true
  */
 internal const val VOICE_FETCH_TIMEOUT_MS = 45_000L
 
+/** بند ٧: نتيجة فحص غياب الصوت المحفوظ من جرد المحرك الكامل. */
+internal data class SavedVoiceAbsence(
+    /** هل ثبت الغياب وجاز كتابة بديل؟ */
+    val replacementAllowed: Boolean,
+    /** حجم الجرد الكامل للمحرك (-1 إن لم يُحمّل). */
+    val engineListSize: Int,
+    /** حجم القائمة المصفّاة للغة اللوحة. */
+    val availableListSize: Int,
+    /** مفاتيح المطابقة التي رُصدت في الجرد الكامل. */
+    val matchKeys: List<String>,
+    /** سطر جاهز للسجلّ يضم العدّ والمفاتيح. */
+    val summary: String
+)
+
+/**
+ * بند ٧: لا يُكتب صوت بديل إلا إن ثبت غياب المحفوظ من **جرد المحرك
+ * الكامل**، لا من القائمة المصفّاة للغة اللوحة. كثيراً ما يكون الصوت
+ * المحفوظ موجوداً في الجرد لكنه خارج لغة اللوحة الحالية، فكان يُظَنّ
+ * غائباً ويُكتب بديلٌ فوقه. الجرد غير المحمّل ([fullEngineNames] ==
+ * null) لا يثبت غياباً، فيُمنع التبديل تحرّياً كذلك.
+ *
+ * تُسجَّل أسماء مفاتيح المطابقة وعددُ القائمتين حتى يبقى القرار قابلاً
+ * للتدقيق عند مراجعة تقارير الأجهزة.
+ */
+internal fun analyzeSavedVoiceAbsence(
+    savedName: String,
+    fullEngineNames: List<String>?,
+    availableNames: List<String>
+): SavedVoiceAbsence {
+    val suffixRegex = Regex(
+        """(_\d+-\d+-\d+|[-\s](compact|high|standard|enhanced|premium))$""",
+        RegexOption.IGNORE_CASE
+    )
+    fun familyOf(name: String): String =
+        VoiceIdContract.canonicalVoiceName(
+            name.replace(suffixRegex, "").trim()
+        )
+
+    val keys = LinkedHashSet<String>()
+    val full = fullEngineNames
+    if (full != null) {
+        val savedFamily = familyOf(savedName)
+        for (candidate in full) {
+            when {
+                candidate.equals(savedName, ignoreCase = true) ->
+                    keys.add("exact:$candidate")
+                VoiceIdContract.sameVoiceName(candidate, savedName) ->
+                    keys.add("canonical:$candidate")
+                familyOf(candidate).equals(
+                    savedFamily,
+                    ignoreCase = true
+                ) -> keys.add("family:$candidate")
+            }
+        }
+    }
+
+    val allowed = full != null && keys.isEmpty()
+    val visibleMatches = availableNames.count { name ->
+        name.equals(savedName, ignoreCase = true) ||
+            VoiceIdContract.sameVoiceName(name, savedName)
+    }
+    val summary =
+        "جرد المحرك=${if (full == null) "غير محمّل" else full.size} | " +
+            "القائمة المعروضة=${availableNames.size} | " +
+            "مطابقات المعروض=$visibleMatches | " +
+            "مفاتيح المطابقة=[${keys.joinToString(", ")}] | " +
+            "البديل مسموح=$allowed"
+
+    return SavedVoiceAbsence(
+        replacementAllowed = allowed,
+        engineListSize = full?.size ?: -1,
+        availableListSize = availableNames.size,
+        matchKeys = keys.toList(),
+        summary = summary
+    )
+}
+
 /**
  * ضابط لوحة فئات الأصوات في شاشة «الصوت الافتراضي» بعد إعادة التصميم:
  * spinner فئة علوي واحد يختار الفئة فيُعرض تحكّمها فقط (لغة/محرك/صوت/
@@ -843,6 +920,45 @@ if (!dirtyPanel) {
             return
         }
 
+        // ع٤٠-4 (سلوك مقصود موثّق): الاسم الوهمي ar-EG/en-US لمحرك مدمج
+        // بلا أصوات متاحة يُمسح لتفشل المعاينة بوضوح بدل نطقٍ صامت.
+        // يبقى قبل حارس البند ٧ لأنه ليس «بديلاً» بل تنظيف لاسم وهمي.
+        val isEmbedded = isEmbeddedEngine(enginePkg)
+        if (isEmbedded &&
+            (savedName == "ar-EG" || savedName == "en-US") &&
+            available.isEmpty()
+        ) {
+            Log.w(
+                TAG,
+                "Clearing legacy dummy voice $savedName " +
+                    "for $categoryKey (engine=$enginePkg)"
+            )
+            settings.setPreferredVoiceIdForCategory(categoryKey, "")
+            return
+        }
+
+        // بند ٧: لا يُكتب أي بديل إلا إن ثبت غياب المحفوظ من جرد المحرك
+        // الكامل. الصوت قد يكون موجوداً لكنه خارج لغة اللوحة الحالية.
+        val fullNames = enginePkg?.let { pkg ->
+            VoiceCatalog.getCachedEngineVoices(pkg)?.map { v -> v.name }
+        }
+        val absence = analyzeSavedVoiceAbsence(
+            savedName,
+            fullNames,
+            available.map { it.name }
+        )
+        Log.i(TAG, "Saved voice absence ($categoryKey, engine=$enginePkg): " +
+            absence.summary)
+        if (!absence.replacementAllowed) {
+            Log.w(
+                TAG,
+                "لا يُكتب صوت بديل لـ$savedName في $categoryKey: " +
+                    "الغياب لم يثبت من جرد المحرك الكامل " +
+                    "(engine=$enginePkg)"
+            )
+            return
+        }
+
         val sameFamily = available.filter { voice ->
             voiceFamily(voice.name).equals(
                 voiceFamily(savedName), ignoreCase = true
@@ -858,22 +974,6 @@ if (!dirtyPanel) {
         if (match != null) {
             Log.i(TAG, "Reconciling voice name: $savedName → ${match.name}")
             settings.setPreferredVoiceIdForCategory(categoryKey, match.name)
-            return
-        }
-
-        // ع٤٠-4 (سلوك مقصود موثّق): الاسم الوهمي ar-EG/en-US لمحرك مدمج
-        // بلا أصوات متاحة يُمسح لتفشل المعاينة بوضوح بدل نطقٍ صامت.
-        val isEmbedded = isEmbeddedEngine(enginePkg)
-        if (isEmbedded &&
-            (savedName == "ar-EG" || savedName == "en-US") &&
-            available.isEmpty()
-        ) {
-            Log.w(
-                TAG,
-                "Clearing legacy dummy voice $savedName " +
-                    "for $categoryKey (engine=$enginePkg)"
-            )
-            settings.setPreferredVoiceIdForCategory(categoryKey, "")
             return
         }
 

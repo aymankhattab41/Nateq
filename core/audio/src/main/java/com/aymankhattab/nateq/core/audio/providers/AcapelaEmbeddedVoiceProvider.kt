@@ -38,6 +38,9 @@ class AcapelaEmbeddedVoiceProvider(
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Acapela (مدمج)"
 
+    override fun currentSpeechCorrelationId(): String? =
+        SalmaSpeechTracker.currentRequestId()
+
     @Volatile
     private var cachedResolvedDir: File? = null
     @Volatile
