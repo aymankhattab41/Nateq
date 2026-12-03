@@ -793,6 +793,32 @@ internal class AcapelaHostSession(
     @Volatile
     internal var failedTrialKey: String? = null
 
+    /** حالة العزل الخاصة بصوت واحد فقط دون تعطيل الخدمة لبقية الأصوات. */
+    internal data class VoiceIsolationState(
+        val speaker: String,
+        var reason: String,
+        var dirFingerprint: String,
+        var retryCount: Int
+    )
+
+    /** أكواد الإرجاع الأصلية المسجَّلة لكل صوت على حدة. */
+    internal data class VoiceNativeReturnCodes(
+        val speaker: String,
+        val initCode: Int?,
+        val voiceCode: Int?,
+        val loadLangCode: Int?,
+        val speakCode: Int?,
+        val speakInvoked: Boolean
+    )
+
+    /** خريطة العزل لكل صوت (مفتاح: مجلد + متحدث). */
+    internal val isolatedVoices =
+        ConcurrentHashMap<String, VoiceIsolationState>()
+
+    /** أكواد الإرجاع الأصلية المستقلة لكل صوت. */
+    internal val perVoiceNativeCodes =
+        ConcurrentHashMap<String, VoiceNativeReturnCodes>()
+
     /** عداد مرات الفشل المتتالية لكل مفتاح تجربة لمنع القفل من أول محاولة. */
     internal val consecutiveTrialFailures = ConcurrentHashMap<String, Int>()
 
@@ -1249,26 +1275,29 @@ internal class AcapelaHostSession(
         }
     }
 
-    private fun clearPoisonedServiceIfStale(voiceDir: File?) {
+    private fun clearPoisonedServiceIfStale(
+        voiceDir: File?,
+        voiceKey: String? = null
+    ) {
+        val currentFp = voiceDirFingerprint(voiceDir)
+        if (voiceKey != null) {
+            val iso = isolatedVoices[voiceKey]
+            if (iso != null && iso.dirFingerprint != currentFp) {
+                isolatedVoices.remove(voiceKey)
+                Log.i(
+                    TAG,
+                    "تغيّرت بصمة ملفات الصوت (${iso.speaker})؛ " +
+                        "إزالة العزل عن هذا الصوت وإعادة المحاولة"
+                )
+            }
+        }
         val managed = activeManagedService ?: return
         if (managed.state != ExtendedServiceState.POISONED) return
-        val currentFp = voiceDirFingerprint(voiceDir)
-        if (currentFp != managed.voiceDirFingerprint) {
-            Log.i(
-                TAG,
-                "تغيّرت بصمة ملفات الصوت؛ " +
-                    "إزالة عزل الخدمة المسمومة وإعادة المحاولة"
-            )
-            closeExtended()
-            return
-        }
-        if (managed.poisonRetryCount >= MAX_POISON_RETRIES) {
-            Log.w(
-                TAG,
-                "الخدمة المسمومة بلغت حد إعادة المحاولة " +
-                    "(${managed.poisonRetryCount})"
-            )
-        }
+        Log.i(
+            TAG,
+            "تحرير مثيل الخدمة المسموم السابق لمحاولة مستقلة"
+        )
+        closeExtended()
     }
 
     /**
@@ -1305,9 +1334,13 @@ internal class AcapelaHostSession(
     fun resetTrialLock(key: String? = null) {
         if (key != null) {
             consecutiveTrialFailures.remove(key)
+            isolatedVoices.remove(key)
+            perVoiceNativeCodes.remove(key)
             if (failedTrialKey == key) failedTrialKey = null
         } else {
             consecutiveTrialFailures.clear()
+            isolatedVoices.clear()
+            perVoiceNativeCodes.clear()
             failedTrialKey = null
         }
         extendedKey = null
@@ -2587,20 +2620,18 @@ internal class AcapelaHostSession(
 
         val voiceKey = registrationKey(voice)
         val expectedSpeaker = voice.rawSpeaker ?: voice.voiceName
-        clearPoisonedServiceIfStale(voice.dir)
-        val poisoned = activeManagedService
-        if (poisoned?.state == ExtendedServiceState.POISONED) {
-            if (poisoned.poisonRetryCount >= MAX_POISON_RETRIES) {
+        clearPoisonedServiceIfStale(voice.dir, voiceKey)
+        val iso = isolatedVoices[voiceKey]
+        if (iso != null) {
+            if (iso.retryCount >= MAX_POISON_RETRIES) {
                 return HostResult.failure(
-                    "VOICE_POISONED",
-                    "عُزل صوت Acapela بعد " +
-                        "${poisoned.poisonRetryCount} محاولات فاشلة: " +
-                        (poisoned.poisonReason ?: "سبب غير معروف") +
-                        ". غيّر ملفات الصوت/أعد تثبيته لإزالة العزل."
+                    "VOICE_ISOLATED",
+                    "عُزلت محاولة الصوت ($expectedSpeaker) فقط بعد " +
+                        "${iso.retryCount} محاولات فاشلة: ${iso.reason}. " +
+                        "لا تتأثر بقية الأصوات."
                 )
             }
-            poisoned.notePoisonRetry()
-            closeExtended()
+            iso.retryCount += 1
         }
         val cachedPackage = lastResolvedPackage
         val normalizedReg = cachedPackage?.registration.orEmpty()
@@ -2866,7 +2897,10 @@ internal class AcapelaHostSession(
             if (state != ExtendedServiceState.CLOSED) {
                 poisonReason = reason
                 state = ExtendedServiceState.POISONED
-                Log.w(TAG, "[ManagedService] عُزلت الخدمة كمسمومة: $reason")
+                Log.w(
+                    TAG,
+                    "[ManagedService] عُزلت محاولة الصوت الحالية: $reason"
+                )
             }
         }
 
@@ -4392,6 +4426,14 @@ internal class AcapelaHostSession(
                     }
                 }
             }
+            lastTrialInitCode = null
+            lastTrialVoiceCode = null
+            lastTrialLoadLangCode = null
+            lastTrialStagePath = null
+            AcapelaVoiceManifest.reconcileVoiceTreeWithIniDirectives(
+                voiceDir = voice.dir,
+                sharedRoot = voice.dir.parentFile
+            )
             val verification = AcapelaVoiceDiagnostics
                 .verifyAuthenticVoicePackage(
                     voiceDir = voice.dir,
@@ -4471,7 +4513,12 @@ internal class AcapelaHostSession(
             )
             if (modelError != null) {
                 Log.e(TAG, "[ModelPrecheck] $modelError")
-                return HostResult.failure("MODEL_FILES_MISSING", modelError)
+                val errCode = if (modelError.startsWith("تبعية ini مفقودة")) {
+                    "INI_DEPENDENCY_MISSING"
+                } else {
+                    "MODEL_FILES_MISSING"
+                }
+                return HostResult.failure(errCode, modelError)
             }
             activeStageDir = unifiedDir
 
@@ -4829,13 +4876,35 @@ internal class AcapelaHostSession(
             }
 
             lastTrialSucceeded.set(isEffectiveSuccessful)
+            perVoiceNativeCodes[voiceKey] = VoiceNativeReturnCodes(
+                speaker = expectedSpeaker,
+                initCode = effectiveTrial.initCode,
+                voiceCode = effectiveTrial.voiceCode,
+                loadLangCode = effectiveTrial.loadLangCode,
+                speakCode = effectiveTrial.speakCode,
+                speakInvoked = effectiveTrial.speakInvoked
+            )
             if (isEffectiveSuccessful) {
                 activeManagedService = effectiveTrial.managedService
                 extendedService = effectiveTrial.service
                 val trialKey = "$voiceKey|$regToUse"
                 consecutiveTrialFailures.remove(trialKey)
                 consecutiveTrialFailures.remove(voiceKey)
+                isolatedVoices.remove(voiceKey)
                 failedTrialKey = null
+                val winnerHexFile = winningAltName?.let {
+                    File(verifiedDir, it)
+                } ?: matchedHexFile
+                if (winnerHexFile != null && winnerHexFile.isFile) {
+                    AcapelaPackageResolver.pruneUnselectedHexFiles(
+                        verifiedDir,
+                        winnerHexFile
+                    )
+                    AcapelaPackageResolver.recordVerifiedHexFingerprint(
+                        verifiedDir,
+                        winnerHexFile
+                    )
+                }
                 AcapelaVoiceDiagnostics.clearLastRealSpeechFailure(context)
                 runCatching {
                     com.aymankhattab.nateq.core.audio.engine
@@ -4848,8 +4917,17 @@ internal class AcapelaHostSession(
                     )
                 }
             } else {
+                val failReason = effectiveTrial.failureMessage
+                    ?: "فشل تجربة التحميل أو النطق"
+                val prevIso = isolatedVoices[voiceKey]
+                isolatedVoices[voiceKey] = VoiceIsolationState(
+                    speaker = expectedSpeaker,
+                    reason = failReason,
+                    dirFingerprint = voiceDirFingerprint(verifiedDir),
+                    retryCount = (prevIso?.retryCount ?: 0) + 1
+                )
                 effectiveTrial.managedService?.markPoisoned(
-                    "فشل تجربة التحميل أو النطق"
+                    "فشل تجربة التحميل أو النطق ($expectedSpeaker)"
                 )
                 effectiveTrial.managedService?.safeRelease()
                 if (extendedService == effectiveTrial.service) {
@@ -5136,6 +5214,22 @@ internal class AcapelaHostSession(
         iniFile: File?,
         packageRoot: File = searchDir
     ): String? {
+        if (iniFile != null && iniFile.isFile) {
+            AcapelaVoiceManifest.reconcileVoiceTreeWithIniDirectives(
+                voiceDir = searchDir,
+                sharedRoot = packageRoot
+            )
+            val missingIniDeps = AcapelaVoiceManifest
+                .verifyStrictIniDependenciesPresent(
+                    voiceDir = searchDir,
+                    iniFile = iniFile,
+                    packageRoot = packageRoot
+                )
+            if (missingIniDeps.isNotEmpty()) {
+                return "تبعية ini مفقودة قبل الاستدعاء الأصلي: " +
+                    missingIniDeps.first()
+            }
+        }
         val roots = listOf(searchDir, packageRoot).distinctBy {
             runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
         }

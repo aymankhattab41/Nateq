@@ -1919,4 +1919,59 @@ class AcapelaVoiceDiagnosticsTest {
             yaml.delete()
         }
     }
+
+    @Test
+    fun formatSynthesisReportLine_usesOkOnSuccessAndUnknownOnlyWithoutCode() {
+        val okLine = AcapelaVoiceDiagnostics.formatSynthesisReportLine(
+            synthOk = true,
+            code = null,
+            message = null,
+            estSamples = 4410,
+            totalBytes = 8820L,
+            ttfbMeasuredMs = 45L
+        )
+        assertTrue(okLine.contains("ناجح"))
+        assertTrue(okLine.contains("OK"))
+        assertFalse(okLine.contains("UNKNOWN"))
+        assertFalse(okLine.contains("بدون سبب مُعلن"))
+
+        val failLine = AcapelaVoiceDiagnostics.formatSynthesisReportLine(
+            synthOk = false,
+            code = null,
+            message = null,
+            estSamples = 0L,
+            totalBytes = 0L,
+            ttfbMeasuredMs = null
+        )
+        assertTrue(failLine.contains("فشل"))
+        assertTrue(failLine.contains("UNKNOWN"))
+    }
+
+    @Test
+    fun sanitizeNativeReportLine_keepsStructuralPathsFunctionsVisible() {
+        val nativeLine = "05-23 12:34:56.789 1 1 E acattsandroid: " +
+            "_Z13check_licensev: path=/data/user/0/app/NLP/ar_sa.oso " +
+            "eb=-25 E_BABILE_NULLARG"
+        val out = AcapelaVoiceDiagnostics.sanitizeNativeReportLine(nativeLine)
+        assertTrue(out.contains("_Z13check_licensev"))
+        assertTrue(out.contains("/data/user/0/app/NLP/ar_sa.oso"))
+        assertTrue(out.contains("eb=-25 E_BABILE_NULLARG"))
+        assertFalse(out.contains("[محجوب"))
+    }
+
+    @Test
+    fun sanitizeNativeReportLine_redactsLicenseKeysAndFingerprintsOnly() {
+        val nativeLine = "05-23 12:34:56.789 1 1 I acattsandroid: " +
+            "check_open: path=/data/voices/0x00425df5 | " +
+            "registration=SECRETREGKEY123456 | " +
+            "fingerprint=AA:BB:CC:DD:EE:FF:11:22 | " +
+            "blob=A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6 | rc=-1"
+        val out = AcapelaVoiceDiagnostics.sanitizeNativeReportLine(nativeLine)
+        assertFalse(out.contains("SECRETREGKEY123456"))
+        assertFalse(out.contains("AA:BB:CC:DD:EE:FF:11:22"))
+        assertFalse(out.contains("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"))
+        assertTrue(out.contains("[محجوب]"))
+        assertTrue(out.contains("/data/voices/0x00425df5"))
+        assertTrue(out.contains("rc=-1"))
+    }
 }

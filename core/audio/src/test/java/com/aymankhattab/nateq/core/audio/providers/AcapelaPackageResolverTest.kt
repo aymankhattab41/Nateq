@@ -1021,4 +1021,43 @@ class AcapelaPackageResolverTest {
         assertTrue(rejected.diagnosticReason.contains("yaml: لا (config.yaml)"))
         assertTrue(rejected.diagnosticReason.contains("فشل مفاتيح:"))
     }
+
+    @Test
+    fun resolvePackage_threeHexFiles_resolvesSingleByContentFingerprintFirst() {
+        val voiceDir = tempDir("willsad_fp_priority")
+        File(voiceDir, "en_us_will_22k_ns.bvcu.ini").writeText(
+            "SLV \"will_ns/will_22k_ns.bvcu\" [ FILE ]\n" +
+                "VOICE \"WillSad\"\n"
+        )
+        File(voiceDir, "en_us_will_22k_ns.bvcu.inf")
+            .writeText(sampleInf("WillSad"))
+        File(voiceDir, "will_ns").mkdirs()
+        File(voiceDir, "will_ns/will_22k_ns.bvcu")
+            .writeBytes(ByteArray(128))
+
+        // 3 ملفات ترخيص ثنائية بلا اسم متحدث ظاهر في أي منها
+        val h1 = File(voiceDir, "0x00425df5").apply {
+            writeBytes(ByteArray(32) { 0x11 })
+        }
+        val h2 = File(voiceDir, "0x004481f9").apply {
+            writeBytes(ByteArray(32) { 0x22 })
+        }
+        val h3 = File(voiceDir, "0x0065b589").apply {
+            writeBytes(ByteArray(32) { 0x33 })
+        }
+        assertTrue(h1.isFile && h2.isFile && h3.isFile)
+
+        // تسجيل بصمة محتوى الملف الثاني فقط داخل المجلد
+        AcapelaPackageResolver.recordVerifiedHexFingerprint(voiceDir, h2)
+
+        val resolved = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "WillSad"
+        )
+        assertTrue(
+            "يجب اعتماد الملف الوحيد المطابق ببصمة المحتوى أولاً",
+            resolved.isSuccess
+        )
+        assertEquals("0x004481f9", resolved.hexFile?.name)
+    }
 }

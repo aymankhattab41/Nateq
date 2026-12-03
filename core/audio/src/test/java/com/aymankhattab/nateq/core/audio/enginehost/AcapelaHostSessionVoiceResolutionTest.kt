@@ -5,7 +5,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceManifest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -382,5 +384,108 @@ class AcapelaHostSessionVoiceResolutionTest {
         )
         val isHdMissing = session.isHdPackageWithoutRegistration(arabicVoice)
         assertTrue(isHdMissing)
+    }
+
+    @Test
+    fun reconcileFlattenedLayout_buildsIniDeclaredNlpTreeAndPassesPreflight() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val voiceDir = tempFolder.newFolder("ar_sa_mehdi_22k_ns")
+        val iniFile = File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.ini").apply {
+            writeText(
+                "PRO \"NLP/ar_sa.oso\" [ PROSODY ]\n" +
+                    "DIC \"NLP/ar_sa.dca\" [ DICO ]\n" +
+                    "SLV \"mehdi_ns/mehdi_22k_ns.bvcu\" [ FILE ]\n" +
+                    "VOICE \"Mehdi\"\n"
+            )
+        }
+        File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.inf").writeText(
+            "VoiceName=Mehdi\nSampleRate=22050\nLanguage=ara\n"
+        )
+        // ملفات مسطّحة في جذر الصوت كما في تقارير الفشل
+        File(voiceDir, "ar_sa.oso").writeBytes(ByteArray(32))
+        File(voiceDir, "ar_sa.dca").writeBytes(ByteArray(32))
+        File(voiceDir, "mehdi_22k_ns.bvcu").writeBytes(ByteArray(128))
+        File(voiceDir, "0x00425df5").writeText("mehdi license")
+
+        val reconciled = AcapelaVoiceManifest
+            .reconcileVoiceTreeWithIniDirectives(voiceDir = voiceDir)
+        assertTrue(reconciled.movedOrCopied.contains("NLP/ar_sa.oso"))
+        assertTrue(reconciled.movedOrCopied.contains("NLP/ar_sa.dca"))
+        assertTrue(
+            reconciled.movedOrCopied.contains("mehdi_ns/mehdi_22k_ns.bvcu")
+        )
+        assertTrue(File(voiceDir, "NLP/ar_sa.oso").isFile)
+        assertTrue(File(voiceDir, "NLP/ar_sa.dca").isFile)
+        assertTrue(File(voiceDir, "mehdi_ns/mehdi_22k_ns.bvcu").isFile)
+
+        val pkgVer = AcapelaVoiceDiagnostics.verifyAuthenticVoicePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "Mehdi"
+        )
+        assertTrue("التحقق من الحزمة المواءَمة يجب أن ينجح", pkgVer.ok)
+
+        val session = AcapelaHostSession(context)
+        val precheckOk = session.validateModelFilesBeforeNativeCall(
+            searchDir = voiceDir,
+            iniFile = iniFile,
+            packageRoot = voiceDir
+        )
+        assertNull(precheckOk)
+
+        // حذف تبعية إلزامية والتحقق من رفض ما قبل النداء الأصلي
+        File(voiceDir, "NLP/ar_sa.oso").delete()
+        val precheckMissing = session.validateModelFilesBeforeNativeCall(
+            searchDir = voiceDir,
+            iniFile = iniFile,
+            packageRoot = voiceDir
+        )
+        assertNotNull(precheckMissing)
+        assertFalse(precheckMissing!!.contains("VOICE_LOAD_FAILED"))
+        assertTrue(precheckMissing.contains("تبعية ini مفقودة"))
+    }
+
+    @Test
+    fun isolation_isPerVoiceOnly_andRecordsIndependentNativeCodes() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = AcapelaHostSession(context)
+        val dirA = tempFolder.newFolder("voice_a_mehdi")
+        val dirB = tempFolder.newFolder("voice_b_salma")
+        File(dirA, "a.bvcu").writeBytes(ByteArray(16))
+        File(dirB, "b.bvcu").writeBytes(ByteArray(16))
+
+        val voiceAKey = "${dirA.canonicalPath}|mehdi"
+        val voiceBKey = "${dirB.canonicalPath}|salma"
+
+        session.isolatedVoices[voiceAKey] =
+            AcapelaHostSession.VoiceIsolationState(
+                speaker = "Mehdi",
+                reason = "فشل تهيئة الصوت A",
+                dirFingerprint = "fpA",
+                retryCount = 3
+            )
+        session.perVoiceNativeCodes[voiceAKey] =
+            AcapelaHostSession.VoiceNativeReturnCodes(
+                speaker = "Mehdi",
+                initCode = -25,
+                voiceCode = null,
+                loadLangCode = null,
+                speakCode = null,
+                speakInvoked = false
+            )
+        session.perVoiceNativeCodes[voiceBKey] =
+            AcapelaHostSession.VoiceNativeReturnCodes(
+                speaker = "Salma",
+                initCode = 0,
+                voiceCode = 0,
+                loadLangCode = 0,
+                speakCode = 0,
+                speakInvoked = true
+            )
+
+        assertTrue(session.isolatedVoices.containsKey(voiceAKey))
+        assertFalse(session.isolatedVoices.containsKey(voiceBKey))
+        assertEquals(-25, session.perVoiceNativeCodes[voiceAKey]?.initCode)
+        assertEquals(0, session.perVoiceNativeCodes[voiceBKey]?.speakCode)
+        assertTrue(session.perVoiceNativeCodes[voiceBKey]?.speakInvoked == true)
     }
 }

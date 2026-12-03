@@ -190,6 +190,10 @@ object AcapelaVoiceImporter {
         }.toList()
 
         for (tvd in targetVoiceDirs) {
+            AcapelaVoiceManifest.reconcileVoiceTreeWithIniDirectives(
+                voiceDir = tvd,
+                sharedRoot = sourceTree
+            )
             val info = runCatching {
                 AcapelaVoiceManifest.parseVoice(tvd)
             }.getOrNull()
@@ -210,12 +214,34 @@ object AcapelaVoiceImporter {
                     }
                 }
             }
-            val matchingReg = if (allRegs.size == 1) {
-                allRegs.first()
-            } else if (allRegs.size > 1) {
-                AcapelaPackageResolver.selectHexBySpeaker(allRegs, speaker)
-            } else {
-                null
+            val tvdYaml = File(tvd, "config.yaml").takeIf { it.isFile }
+            val tvdIni = tvd.listFiles()?.firstOrNull {
+                it.isFile && it.extension.equals("ini", ignoreCase = true)
+            }
+            val localRegs = tvd.listFiles { f ->
+                f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                    .matches(f.name)
+            }?.toList().orEmpty()
+            val matchingReg = when {
+                localRegs.size == 1 -> localRegs.first()
+                localRegs.size > 1 ->
+                    AcapelaPackageResolver.resolveHexCandidateDetailed(
+                        candidates = localRegs,
+                        expectedSpeaker = speaker,
+                        voiceDir = tvd,
+                        yamlFile = tvdYaml,
+                        iniFile = tvdIni
+                    ).first
+                allRegs.size == 1 -> allRegs.first()
+                allRegs.size > 1 ->
+                    AcapelaPackageResolver.resolveHexCandidateDetailed(
+                        candidates = allRegs,
+                        expectedSpeaker = speaker,
+                        voiceDir = tvd,
+                        yamlFile = tvdYaml,
+                        iniFile = tvdIni
+                    ).first
+                else -> null
             }
             if (matchingReg != null) {
                 val destReg = File(tvd, matchingReg.name)
@@ -223,6 +249,16 @@ object AcapelaVoiceImporter {
                     runCatching {
                         matchingReg.copyTo(destReg, overwrite = true)
                     }
+                }
+                if (destReg.isFile) {
+                    AcapelaPackageResolver.pruneUnselectedHexFiles(
+                        tvd,
+                        destReg
+                    )
+                    AcapelaPackageResolver.recordVerifiedHexFingerprint(
+                        tvd,
+                        destReg
+                    )
                 }
             }
         }
@@ -740,7 +776,10 @@ object AcapelaVoiceImporter {
                 targetDir.mkdirs()
 
                 vd.copyRecursively(targetDir, overwrite = true)
-                AcapelaVoiceManifest.flattenNestedVoiceFiles(targetDir)
+                AcapelaVoiceManifest.reconcileVoiceTreeWithIniDirectives(
+                    voiceDir = targetDir,
+                    sharedRoot = tempUnpack
+                )
                 val targetUserdicos = File(targetDir, "userdicos").apply {
                     mkdirs()
                 }
@@ -768,22 +807,7 @@ object AcapelaVoiceImporter {
                 val voiceSpeaker = voiceName.ifBlank {
                     AcapelaVoiceManifest.cleanAcapelaSpeaker(targetDir.name)
                 }
-                val voiceHex = singleHexFile ?: AcapelaPackageResolver
-                    .selectHexBySpeaker(allHexFiles, voiceSpeaker)
-                    ?: AcapelaVoiceManifest.findHexRegistrationFile(
-                        vd,
-                        voiceSpeaker
-                    )
-                if (voiceHex != null) {
-                    runCatching {
-                        voiceHex.copyTo(
-                            File(targetDir, voiceHex.name),
-                            overwrite = true
-                        )
-                    }
-                }
-
-                // ربط config.yaml المطابق حصراً دون مس متحدث آخر
+                // ربط config.yaml المطابق حصراً قبل اختيار ملف الترخيص
                 val yamlToCopy = findMatchingConfigYamlForVoice(
                     voiceDir = vd,
                     candidateYamls = allConfigYamls
@@ -812,27 +836,60 @@ object AcapelaVoiceImporter {
                     }
                 }
 
-                AcapelaVoiceManifest.normalizeExtensionsCase(targetDir)
-            }
-
-            for (hf in allHexFiles) {
-                val targetHex = File(baseDir, hf.name)
-                if (targetHex.exists()) {
-                    val backupHex = File(backupDir, hf.name)
-                    if (!targetHex.renameTo(backupHex)) {
-                        targetHex.copyTo(backupHex, overwrite = true)
-                        targetHex.delete()
+                val targetYamlFile = File(targetDir, "config.yaml")
+                    .takeIf { it.isFile }
+                val targetIniFile = targetDir.listFiles()?.firstOrNull {
+                    it.isFile && it.extension.equals("ini", ignoreCase = true)
+                }
+                val localHexFiles = targetDir.listFiles { f ->
+                    f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                        .matches(f.name) && f.length() > 0L
+                }?.toList().orEmpty()
+                val voiceHex = when {
+                    localHexFiles.size == 1 -> localHexFiles.first()
+                    localHexFiles.size > 1 ->
+                        AcapelaPackageResolver.resolveHexCandidateDetailed(
+                            candidates = localHexFiles,
+                            expectedSpeaker = voiceSpeaker,
+                            voiceDir = targetDir,
+                            yamlFile = targetYamlFile,
+                            iniFile = targetIniFile
+                        ).first
+                    singleHexFile != null -> singleHexFile
+                    else ->
+                        AcapelaPackageResolver.resolveHexCandidateDetailed(
+                            candidates = allHexFiles,
+                            expectedSpeaker = voiceSpeaker,
+                            voiceDir = targetDir,
+                            yamlFile = targetYamlFile,
+                            iniFile = targetIniFile
+                        ).first ?: AcapelaVoiceManifest
+                            .findHexRegistrationFile(vd, voiceSpeaker)
+                }
+                if (voiceHex != null) {
+                    val destHex = File(targetDir, voiceHex.name)
+                    if (!destHex.isFile ||
+                        runCatching {
+                            destHex.canonicalPath != voiceHex.canonicalPath
+                        }.getOrDefault(false)
+                    ) {
+                        runCatching {
+                            voiceHex.copyTo(destHex, overwrite = true)
+                        }
                     }
-                    backups.add(targetHex to backupHex)
-                } else {
-                    createdTargets.add(targetHex)
+                    if (destHex.isFile) {
+                        AcapelaPackageResolver.pruneUnselectedHexFiles(
+                            targetDir,
+                            destHex
+                        )
+                        AcapelaPackageResolver.recordVerifiedHexFingerprint(
+                            targetDir,
+                            destHex
+                        )
+                    }
                 }
-                runCatching {
-                    hf.copyTo(
-                        targetHex,
-                        overwrite = true
-                    )
-                }
+
+                AcapelaVoiceManifest.normalizeExtensionsCase(targetDir)
             }
 
             copyMatchingConfigsToTree(tempUnpack, baseDir)
@@ -1240,6 +1297,10 @@ object AcapelaVoiceImporter {
             for (vd in voiceDirs) {
                 val target = File(baseDir, vd.name).apply { mkdirs() }
                 vd.copyRecursively(target, overwrite = true)
+                AcapelaVoiceManifest.reconcileVoiceTreeWithIniDirectives(
+                    voiceDir = target,
+                    sharedRoot = sourceDir
+                )
                 File(target, "userdicos").mkdirs()
                 val info = runCatching {
                     AcapelaVoiceManifest.parseVoice(vd)
@@ -1249,20 +1310,6 @@ object AcapelaVoiceImporter {
                     ?: vd.name
                 val dirVoiceSpeaker = AcapelaVoiceManifest
                     .cleanAcapelaSpeaker(rawSpeaker)
-                val voiceHex = singleDirHexFile ?: AcapelaPackageResolver
-                    .selectHexBySpeaker(allDirHexFiles, dirVoiceSpeaker)
-                    ?: AcapelaVoiceManifest.findHexRegistrationFile(
-                        vd,
-                        dirVoiceSpeaker
-                    )
-                if (voiceHex != null) {
-                    runCatching {
-                        voiceHex.copyTo(
-                            File(target, voiceHex.name),
-                            overwrite = true
-                        )
-                    }
-                }
                 val candidateYaml = File(vd, "config.yaml")
                     .takeIf { isValidConfigYaml(it, vd.name) }
                     ?: allDirYamls.firstOrNull {
@@ -1295,14 +1342,57 @@ object AcapelaVoiceImporter {
                         }
                     }
                 }
-            }
-
-            for (hf in allDirHexFiles) {
-                runCatching {
-                    hf.copyTo(
-                        File(baseDir, hf.name),
-                        overwrite = true
-                    )
+                val dirYamlFile = File(target, "config.yaml")
+                    .takeIf { it.isFile }
+                val dirIniFile = target.listFiles()?.firstOrNull {
+                    it.isFile && it.extension.equals("ini", ignoreCase = true)
+                }
+                val localDirHexes = target.listFiles { f ->
+                    f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                        .matches(f.name) && f.length() > 0L
+                }?.toList().orEmpty()
+                val voiceHex = when {
+                    localDirHexes.size == 1 -> localDirHexes.first()
+                    localDirHexes.size > 1 ->
+                        AcapelaPackageResolver.resolveHexCandidateDetailed(
+                            candidates = localDirHexes,
+                            expectedSpeaker = dirVoiceSpeaker,
+                            voiceDir = target,
+                            yamlFile = dirYamlFile,
+                            iniFile = dirIniFile
+                        ).first
+                    singleDirHexFile != null -> singleDirHexFile
+                    else ->
+                        AcapelaPackageResolver.resolveHexCandidateDetailed(
+                            candidates = allDirHexFiles,
+                            expectedSpeaker = dirVoiceSpeaker,
+                            voiceDir = target,
+                            yamlFile = dirYamlFile,
+                            iniFile = dirIniFile
+                        ).first ?: AcapelaVoiceManifest
+                            .findHexRegistrationFile(vd, dirVoiceSpeaker)
+                }
+                if (voiceHex != null) {
+                    val destHex = File(target, voiceHex.name)
+                    if (!destHex.isFile ||
+                        runCatching {
+                            destHex.canonicalPath != voiceHex.canonicalPath
+                        }.getOrDefault(false)
+                    ) {
+                        runCatching {
+                            voiceHex.copyTo(destHex, overwrite = true)
+                        }
+                    }
+                    if (destHex.isFile) {
+                        AcapelaPackageResolver.pruneUnselectedHexFiles(
+                            target,
+                            destHex
+                        )
+                        AcapelaPackageResolver.recordVerifiedHexFingerprint(
+                            target,
+                            destHex
+                        )
+                    }
                 }
             }
 

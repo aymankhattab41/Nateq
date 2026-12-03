@@ -1221,6 +1221,275 @@ object AcapelaVoiceManifest {
         // متعمّد: دون تسطيح أو نسخ/تعديل (عقد req 3).
     }
 
+    /** نتيجة مواءمة تخطيط مجلد الصوت مع توجيهات ini الفعلية. */
+    data class IniTreeReconcileResult(
+        val iniCount: Int,
+        val alreadyResolved: Int,
+        val movedOrCopied: List<String>,
+        val unresolvedStrict: List<String>,
+        val unresolvedOptional: List<String>
+    )
+
+    /** هل التبعية المعلنة في ini مطلوبة إلزامياً قبل أي نداء أصلي؟ */
+    fun isStrictIniDependency(dep: IniDependency): Boolean {
+        val rel = dep.relativePath
+        val isUserDico = rel.endsWith(".userdico", ignoreCase = true) ||
+            dep.key.contains("userdico", ignoreCase = true) ||
+            rel.contains("userdico", ignoreCase = true)
+        if (isUserDico) return false
+        val isBvcu = rel.endsWith(".bvcu", ignoreCase = true) ||
+            dep.key.equals("SLV", ignoreCase = true) ||
+            dep.key.equals("BVCU", ignoreCase = true)
+        val isNlp = rel.contains("NLP/", ignoreCase = true) ||
+            dep.key.equals("PRO", ignoreCase = true) ||
+            dep.key.equals("DIC", ignoreCase = true) ||
+            dep.key.equals("BNX", ignoreCase = true) ||
+            dep.key.equals("LDI", ignoreCase = true) ||
+            dep.key.equals("OSO", ignoreCase = true) ||
+            dep.key.equals("TRZ", ignoreCase = true) ||
+            dep.key.equals("PHO", ignoreCase = true) ||
+            dep.key.equals("NUUL", ignoreCase = true)
+        return isBvcu || isNlp
+    }
+
+    /**
+     * قراءة توجيهات ini الفعلية وبناء الشجرة كما تعلنها (`NLP/` وغيرها)
+     * بدلاً من التسطيح في الجذر: إن وُجدت الملفات مسطّحة في جذر الصوت
+     * أو في [sharedRoot] تُنقل/تُنسخ إلى المسارات النسبية المعلنة في ini.
+     */
+    fun reconcileVoiceTreeWithIniDirectives(
+        voiceDir: File,
+        sharedRoot: File? = null
+    ): IniTreeReconcileResult {
+        if (!voiceDir.isDirectory) {
+            return IniTreeReconcileResult(
+                0, 0, emptyList(), emptyList(), emptyList()
+            )
+        }
+        val iniFiles = runCatching {
+            voiceDir.walkTopDown().maxDepth(3).filter { f ->
+                f.isFile &&
+                    f.extension.equals("ini", ignoreCase = true) &&
+                    !f.name.endsWith(".bak", ignoreCase = true) &&
+                    !f.absolutePath.contains("__MACOSX")
+            }.sortedBy { it.name.length }.toList()
+        }.getOrDefault(emptyList())
+        if (iniFiles.isEmpty()) {
+            return IniTreeReconcileResult(
+                0, 0, emptyList(), emptyList(), emptyList()
+            )
+        }
+
+        val voiceCanon = runCatching { voiceDir.canonicalPath }
+            .getOrDefault(voiceDir.absolutePath)
+        val sharedCanon = sharedRoot?.let {
+            runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+        }
+
+        val voiceFilesByName = LinkedHashMap<String, MutableList<File>>()
+        runCatching {
+            voiceDir.walkTopDown().maxDepth(4)
+                .filter { it.isFile && it.length() > 0L }
+                .forEach { f ->
+                    voiceFilesByName.getOrPut(
+                        f.name.lowercase(Locale.ROOT)
+                    ) { mutableListOf() }.add(f)
+                }
+        }
+        val sharedFilesByName = LinkedHashMap<String, MutableList<File>>()
+        if (sharedRoot != null && sharedRoot.isDirectory &&
+            sharedCanon != voiceCanon
+        ) {
+            runCatching {
+                sharedRoot.walkTopDown().maxDepth(3)
+                    .filter { it.isFile && it.length() > 0L }
+                    .forEach { f ->
+                        val fc = runCatching { f.canonicalPath }
+                            .getOrDefault(f.absolutePath)
+                        val insideVoice = fc == voiceCanon ||
+                            fc.startsWith(voiceCanon + File.separator)
+                        if (!insideVoice) {
+                            sharedFilesByName.getOrPut(
+                                f.name.lowercase(Locale.ROOT)
+                            ) { mutableListOf() }.add(f)
+                        }
+                    }
+            }
+        }
+
+        val flatDeclaredNames = LinkedHashSet<String>()
+        val parsedPerIni = iniFiles.map { ini ->
+            val deps = parseIniDependencies(ini)
+            deps.forEach { dep ->
+                val clean = dep.relativePath.replace('\\', '/')
+                    .trimStart('/').removePrefix("./")
+                if (!clean.contains('/')) {
+                    flatDeclaredNames += clean.lowercase(Locale.ROOT)
+                }
+            }
+            ini to deps
+        }
+
+        var alreadyResolved = 0
+        val movedOrCopied = mutableListOf<String>()
+        val unresolvedStrict = mutableListOf<String>()
+        val unresolvedOptional = mutableListOf<String>()
+
+        for ((ini, deps) in parsedPerIni) {
+            val baseDir = ini.parentFile ?: voiceDir
+            val baseCanon = runCatching { baseDir.canonicalPath }
+                .getOrDefault(baseDir.absolutePath)
+            for (dep in deps) {
+                val cleanRel = dep.relativePath.replace('\\', '/')
+                    .trim().trimStart('/').removePrefix("./")
+                if (cleanRel.isEmpty()) continue
+
+                val direct = resolveRelativeFile(baseDir, cleanRel)
+                val sharedHit = if (direct == null &&
+                    sharedRoot != null &&
+                    cleanRel.startsWith("..")
+                ) {
+                    AcapelaPackageResolver.resolveIniDependency(
+                        dep = dep,
+                        iniFile = ini,
+                        packageRoot = sharedRoot,
+                        nativeSearchRoot = voiceDir
+                    ).resolvedFile
+                } else null
+                val existing = direct ?: sharedHit
+                if (existing != null && existing.isFile &&
+                    existing.length() > 0L
+                ) {
+                    alreadyResolved++
+                    continue
+                }
+
+                if (cleanRel.startsWith("..")) {
+                    val tag = "${ini.name}:${dep.key}=${dep.relativePath}"
+                    if (isStrictIniDependency(dep)) {
+                        unresolvedStrict += tag
+                    } else {
+                        unresolvedOptional += tag
+                    }
+                    continue
+                }
+
+                val targetFile = File(baseDir, cleanRel)
+                val targetCanon = runCatching { targetFile.canonicalPath }
+                    .getOrDefault(targetFile.absolutePath)
+                val insideBase = targetCanon == baseCanon ||
+                    targetCanon.startsWith(baseCanon + File.separator)
+                if (!insideBase) continue
+
+                val targetNameKey = targetFile.name.lowercase(Locale.ROOT)
+                val localCands = voiceFilesByName[targetNameKey]
+                    .orEmpty().filter { c ->
+                        val cc = runCatching { c.canonicalPath }
+                            .getOrDefault(c.absolutePath)
+                        cc != targetCanon && c.isFile && c.length() > 0L
+                    }
+                val flatLocal = localCands.firstOrNull {
+                    val pc = runCatching { it.parentFile?.canonicalPath }
+                        .getOrNull()
+                    pc == baseCanon
+                }
+                val preferredLocal = flatLocal ?: localCands.firstOrNull()
+                val preferredShared = if (preferredLocal == null) {
+                    val sCands = sharedFilesByName[targetNameKey].orEmpty()
+                    sCands.firstOrNull { c ->
+                        val p = c.absolutePath.replace('\\', '/')
+                            .lowercase(Locale.ROOT)
+                        p.contains("/nlp/")
+                    } ?: sCands.firstOrNull()
+                } else null
+                val source = preferredLocal ?: preferredShared
+
+                if (source != null && source.isFile && source.length() > 0L) {
+                    val created = runCatching {
+                        targetFile.parentFile?.mkdirs()
+                        val isFlatInBase =
+                            preferredLocal != null &&
+                                runCatching {
+                                    source.parentFile?.canonicalPath
+                                }.getOrNull() == baseCanon &&
+                                runCatching {
+                                    targetFile.parentFile?.canonicalPath
+                                }.getOrNull() != baseCanon &&
+                                !flatDeclaredNames.contains(targetNameKey)
+                        if (isFlatInBase) {
+                            if (!source.renameTo(targetFile)) {
+                                source.copyTo(targetFile, overwrite = true)
+                                source.delete()
+                            }
+                            voiceFilesByName[targetNameKey]?.remove(source)
+                        } else {
+                            source.copyTo(targetFile, overwrite = false)
+                        }
+                        voiceFilesByName.getOrPut(targetNameKey) {
+                            mutableListOf()
+                        }.add(targetFile)
+                        true
+                    }.getOrDefault(false)
+                    if (created && targetFile.isFile &&
+                        targetFile.length() > 0L
+                    ) {
+                        movedOrCopied += cleanRel
+                        continue
+                    }
+                }
+
+                val tag = "${ini.name}:${dep.key}=${dep.relativePath}"
+                if (isStrictIniDependency(dep)) {
+                    unresolvedStrict += tag
+                } else {
+                    unresolvedOptional += tag
+                }
+            }
+        }
+
+        if (movedOrCopied.isNotEmpty()) {
+            EmbeddedStorage.bumpVersion()
+            AcapelaPackageResolver.invalidateCache()
+        }
+        return IniTreeReconcileResult(
+            iniCount = iniFiles.size,
+            alreadyResolved = alreadyResolved,
+            movedOrCopied = movedOrCopied.distinct(),
+            unresolvedStrict = unresolvedStrict.distinct(),
+            unresolvedOptional = unresolvedOptional.distinct()
+        )
+    }
+
+    /**
+     * يتحقق من حلّ كافة التبعيات الإلزامية المعلنة في [iniFile] إلى ملفات
+     * موجودة ومقروءة، ويعيد قائمة المفقود دون تخمين.
+     */
+    fun verifyStrictIniDependenciesPresent(
+        voiceDir: File,
+        iniFile: File?,
+        packageRoot: File = voiceDir
+    ): List<String> {
+        val ini = iniFile ?: return emptyList()
+        if (!ini.isFile) return emptyList()
+        val deps = parseIniDependencies(ini)
+        val missing = mutableListOf<String>()
+        for (dep in deps) {
+            if (!isStrictIniDependency(dep)) continue
+            val res = AcapelaPackageResolver.resolveIniDependency(
+                dep = dep,
+                iniFile = ini,
+                packageRoot = packageRoot,
+                nativeSearchRoot = voiceDir
+            )
+            val f = res.resolvedFile
+            if (f == null || !f.isFile || f.length() <= 0L) {
+                missing += "${dep.key}:${dep.relativePath} " +
+                    "(أول مسار: ${res.firstSearchPath})"
+            }
+        }
+        return missing
+    }
+
 
     /**
      * لا توليد/حشو/تعديل تسمية لملفات التهيئة: الاكتشاف الموحّد
@@ -3077,11 +3346,34 @@ object AcapelaVoiceManifest {
             }
             add("مصدر التسجيل (config.yaml/param أو 0x*)" to hasRegistration)
         }
+        val missingRequired = required.filterNot { it.second }.map { it.first }
+        val iniMissing = if (voiceDir.isDirectory) {
+            voiceDir.walkTopDown().maxDepth(2).filter {
+                it.isFile && it.extension.equals("ini", ignoreCase = true)
+            }.flatMap { ini ->
+                parseIniDependencies(ini).asSequence().filter { dep ->
+                    isStrictIniDependency(dep) &&
+                        AcapelaPackageResolver.resolveIniDependency(
+                            dep = dep,
+                            iniFile = ini,
+                            packageRoot = voiceDir,
+                            nativeSearchRoot = voiceDir
+                        ).resolvedFile?.let {
+                            it.isFile && it.length() > 0L
+                        } != true
+                }.map { "${ini.name}:${it.relativePath}" }
+            }.distinct().toList()
+        } else {
+            emptyList()
+        }
+        val missingAll = (missingRequired + iniMissing).distinct()
+        val formatManifestCount = presentFiles.size + missingAll.size
+        val expectedCount = maxOf(formatManifestCount, presentFiles.size)
         return VoiceFileComparison(
             presentCount = presentFiles.size,
-            expectedCount = required.size,
+            expectedCount = expectedCount,
             presentFiles = presentFiles,
-            missingFiles = required.filterNot { it.second }.map { it.first }
+            missingFiles = missingAll
         )
     }
 }

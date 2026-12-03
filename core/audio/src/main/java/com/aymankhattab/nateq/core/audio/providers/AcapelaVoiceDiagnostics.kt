@@ -568,6 +568,14 @@ object AcapelaVoiceDiagnostics {
         val discoveryHint = hint.ifBlank {
             voiceDir.name.substringBeforeLast('.')
         }
+        val reconciled = AcapelaVoiceManifest
+            .reconcileVoiceTreeWithIniDirectives(
+                voiceDir = voiceDir,
+                sharedRoot = voiceDir.parentFile
+            )
+        if (reconciled.movedOrCopied.isNotEmpty()) {
+            verificationCache.clear()
+        }
         val pkgRes = AcapelaPackageResolver.resolvePackage(
             voiceDir = voiceDir,
             expectedSpeakerHint = discoveryHint
@@ -1141,26 +1149,41 @@ object AcapelaVoiceDiagnostics {
     // قيمة تسجيل سداسية عشرية بلا امتداد أو شرطة: ليست اسم ملف.
     private val hexSecretName = Regex("""^[0-9a-fA-F]{16,}$""")
 
+    private val colonFingerprintRegex =
+        Regex("""\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){7,}\b""")
+
+    private val rawHexBlobRegex =
+        Regex("""(?<![/\\])\b[0-9a-fA-F]{24,}\b""")
+
+    private val kvAssignRegex = Regex(
+        """(?i)\b(babParam\.(?:uid(?:\.(?:userId|passwd))?|""" +
+            """license|key)|pass(?:wd|word)?|pwd|""" +
+            """registration(?:_?key)?|license(?:_?key)?|""" +
+            """licence(?:_?key)?|userId|token|secret|""" +
+            """api[_-]?key|param|device(?:_?(?:id|fingerprint))?|""" +
+            """fingerprint|android[_-]?id|hardware[_-]?id|""" +
+            """serial(?:_?no)?)\b""" +
+            """(?!\.length|\.size|_العقد|\.source|\.type)""" +
+            """(\s*[:=]\s*)("([^"]*)"|'([^']*)'|[^\s,;|]+)"""
+    )
+
+    private val kvSpaceRegex = Regex(
+        """(?i)\b(babParam\.(?:uid(?:\.(?:userId|passwd))?|""" +
+            """license|key)|device(?:_?(?:id|fingerprint))?|""" +
+            """android[_-]?id|fingerprint)\b""" +
+            """(?!\.length|\.size|_العقد|\.source|\.type)""" +
+            """(\s+)("([^"]*)"|'([^']*)'|[^\s,;|=]+)"""
+    )
+
     private val sensitiveRegexes = listOf(
         Regex(
             """(?i)\b(nInit(?:Callbacks)?|nSetLicense|""" +
                 """nLoadLicense)\s*\([^)]*\)"""
         ) to "REDACTED_CALL",
+        Regex("""(?i)(?<![/\\])\b0x[0-9a-f]{10,}\b""") to "REDACTED_HEX",
         Regex(
-            """(?i)\b(pass(?:wd|word)?|pwd|license|licence|""" +
-                """registration|token|secret|api[_-]?key|""" +
-                """param)\b(?!\.length|\.size|_العقد|\.source|\.type)""" +
-                """\s*[:=]\s*""" +
-                """("([^"]*)"|'([^']*)'|[^\s,;|]+)"""
-        ) to "REDACTED_KV",
-        Regex(
-            """(?i)\b(uid(?:\.(?:userId|passwd))?|userId)\b\s*[:=]""" +
-                """\s*("([^"]*)"|'([^']*)'|[^\s,;|]+)"""
-        ) to "REDACTED_KV",
-        Regex("""(?i)\b0x[0-9a-f]{10,}\b""") to "REDACTED_HEX",
-        Regex(
-            """(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{48,}={0,2}""" +
-                """(?![A-Za-z0-9+/])"""
+            """(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/]{28,}={0,2}""" +
+                """(?![A-Za-z0-9+/_-])"""
         ) to "REDACTED_BLOB"
     )
 
@@ -1182,11 +1205,12 @@ object AcapelaVoiceDiagnostics {
 
     /**
      * التحقق مما إذا كان النص حمولة ثنائية مشفرة تستوجب الحجب،
-     * مع استبعاد المسارات الآمنة والسلاسل غير المشفرة.
+     * مع استبعاد المسارات الآمنة وأسماء الدوال والسلاسل غير المشفرة.
      */
     fun isLikelyBlob(s: String): Boolean {
-        if (s.length < 48) return false
+        if (s.length < 28) return false
         if (isSafeFilePath(s)) return false
+        if (s.contains("::") || s.contains('_')) return false
         if (s.toSet().size < 6) return false
         val maxFreq = s.groupingBy { it }.eachCount().values
             .maxOrNull() ?: 0
@@ -1214,6 +1238,26 @@ object AcapelaVoiceDiagnostics {
         return "$code — $body"
     }
 
+    internal fun formatSynthesisReportLine(
+        synthOk: Boolean,
+        code: String?,
+        message: String?,
+        estSamples: Long,
+        totalBytes: Long,
+        ttfbMeasuredMs: Long?
+    ): String {
+        val synthStatusDesc = if (synthOk) "ناجح" else "فشل"
+        val ttfbDesc = ttfbMeasuredMs?.let { " | TTFB=${it}ms" } ?: ""
+        val synthReason = if (synthOk) {
+            "OK"
+        } else {
+            failureDetail(code, message)
+        }
+        return "2. التخليق: $synthStatusDesc " +
+            "($synthReason، عينات=$estSamples، " +
+            "بايتات=$totalBytes$ttfbDesc)"
+    }
+
     /**
      * اسم ملف نسبي آمن للعرض في الجرد: يُحجب المسار المطلق والدلائل،
      * لكن يبقى اسم الملف نفسه ظاهراً حتى يكون الجرد ذا قيمة.
@@ -1232,11 +1276,47 @@ object AcapelaVoiceDiagnostics {
     }
 
     /**
-     * إخفاء القيم الحساسة في سطر واحد (ترخيص/كلمات مرور/ndInit/رموز) قبل
-     * إدراجه في أي تقرير أو سجل أو تصدير بعلامة [محجوب] ثابتة وidempotent.
+     * إخفاء القيم الحساسة في سطر واحد (مفاتيح التسجيل/بصمات الجهاز/نداءات
+     * الترخيص/الحمولات المشفرة) موضعياً دون مسح المسارات أو أسماء الدوال
+     * أو أكواد الخطأ.
      */
     fun redactSensitiveLine(line: String): String {
         var out = emailRegex.replace(line, "[محجوب-بريد]")
+        out = kvAssignRegex.replace(out) { m ->
+            val key = m.groupValues[1]
+            val sep = m.groupValues[2]
+            val valRaw = m.groupValues[3]
+            val idx = m.range.first
+            val prefix = if (idx > 0) out.substring(0, idx) else ""
+            val isMetaLabel = prefix.contains("وسيط_العقد=") ||
+                prefix.contains("argName=") ||
+                prefix.contains("المعامل=")
+            val alreadyMasked = valRaw.startsWith("[محجوب") ||
+                valRaw.startsWith("[مُقنَّع")
+            val isSafeValuePath = valRaw.startsWith("/") &&
+                isSafeFilePath(valRaw)
+            if (isMetaLabel || alreadyMasked || isSafeValuePath) {
+                m.value
+            } else {
+                "$key$sep[محجوب]"
+            }
+        }
+        out = kvSpaceRegex.replace(out) { m ->
+            val key = m.groupValues[1]
+            val space = m.groupValues[2]
+            val valRaw = m.groupValues[3]
+            val alreadyMasked = valRaw.startsWith("[محجوب") ||
+                valRaw.startsWith("[مُقنَّع")
+            val isSafeValuePath = valRaw.startsWith("/") &&
+                isSafeFilePath(valRaw)
+            if (alreadyMasked || isSafeValuePath) {
+                m.value
+            } else {
+                "$key$space[محجوب]"
+            }
+        }
+        out = colonFingerprintRegex.replace(out, "[محجوب]")
+        out = rawHexBlobRegex.replace(out, "[محجوب]")
         sensitiveRegexes.forEach { (regex, kind) ->
             out = regex.replace(out) { match ->
                 when (kind) {
@@ -1252,57 +1332,17 @@ object AcapelaVoiceDiagnostics {
                             match.value
                         }
                     }
-                    else -> {
-                        val rawKey = match.value.substringBefore('=')
-                            .substringBefore(':')
-                        "$rawKey=[محجوب]"
-                    }
+                    else -> match.value
                 }
             }
         }
-        val key = sensitiveLogKeys.firstOrNull {
-            out.contains(it, ignoreCase = true)
-        } ?: return out
-        val start = out.indexOf(key, ignoreCase = true)
-        if (start < 0) return out
-
-        val beforeKey = out.substring(0, start)
-        if (beforeKey.contains("وسيط_العقد=") ||
-            beforeKey.contains("argName=") ||
-            beforeKey.contains("المعامل=")
-        ) {
-            return out
+        val legacyKey = Regex("""(?i)\b(ndInit)\b(\s*[:=]\s*)([^\s,;|]+)""")
+        out = legacyKey.replace(out) { m ->
+            val valRaw = m.groupValues[3]
+            if (valRaw.startsWith("[محجوب")) m.value
+            else "${m.groupValues[1]}${m.groupValues[2]}[محجوب]"
         }
-
-        val afterKey = out.substring(start + key.length)
-        if (afterKey.startsWith(".length", ignoreCase = true) ||
-            afterKey.startsWith(".size", ignoreCase = true) ||
-            afterKey.startsWith(".source", ignoreCase = true) ||
-            afterKey.startsWith(".type", ignoreCase = true)
-        ) {
-            return out
-        }
-        val sepMatch = if (key.startsWith("babparam", ignoreCase = true)) {
-            Regex("""^\s*[:=]?\s*""").find(afterKey)
-        } else {
-            Regex("""^\s*[:=]\s*""").find(afterKey)
-        } ?: return out
-        if (sepMatch.value.isEmpty()) return out
-        val valStart = start + key.length + sepMatch.range.last + 1
-        val rest = out.substring(valStart)
-        if (rest.startsWith("[محجوب]") || rest.startsWith("[مُقنَّع]")) {
-            return out
-        }
-        val delims = charArrayOf('|', ';', '\n', '\r')
-        val rawVal = rest.trim().removeSurrounding("\"", "\"")
-            .removeSurrounding("'", "'")
-        if (rawVal.isEmpty() || rawVal == "[محجوب]" ||
-            rawVal == "[مُقنَّع]"
-        ) {
-            return out
-        }
-        // قائمة سماح لا منع: أي قيمة بعد مفتاح حساس تُحجب كاملة (بلا ذيل خام)
-        return out.substring(0, start) + "$key: [محجوب]"
+        return out
     }
 
     /** جلسة تتبع حجب التراخيص متعددة الأسطر عبر الرسائل والأجزاء. */
@@ -1473,64 +1513,17 @@ object AcapelaVoiceDiagnostics {
         return redacted.joinToString("\n")
     }
 
-    private val safeNativeReportPatterns = listOf(
-        Regex(
-            """(?i)^[\d\-\s:.]+\s+\d+\s+\d+\s+[IWEFVD]\s+\S+:\s*""" +
-                """(nSpeak|load\s*voice|init|engine|pcm|sample|rate|""" +
-                """duration|done|ok|fail(?:ed)?|error|warn(?:ing)?|""" +
-                """start|stop|ready|close|open|fatal|signal|sigsegv|""" +
-                """sigabrt|sigbus|sigill|crash|tombstone|backtrace|abort|""" +
-                """debug(?:gerd)?|linker|native)\b[^:=]{0,160}$"""
-        ),
-        Regex(
-            """(?i)\b(nSpeak\s*[:=]?\s*-?\d+|""" +
-                """samples?\s*[:=]?\s*\d+|""" +
-                """sample\s*rate\s*[:=]?\s*\d+|""" +
-                """pcm\s*[:=]?\s*\d+)\b[^:=]{0,80}$"""
-        ),
-        Regex("""(?i)^(===|---|\[).{0,160}$""")
-    )
-
     /**
-     * تنقيح سطر مكتبة أصلية للتقارير: يحجب الأجزاء الحساسة فقط
-     * (الرخصة/المفاتيح) ويعرض باقي السطر دون تسريب بيانات الترخيص.
+     * تنقيح سطر مكتبة أصلية للتقارير: يحجب القيم الحساسة موضعياً بالأنماط
+     * المحددة (مفاتيح التسجيل، بصمات الجهاز، الرخص المشفرة) مع إبقاء
+     * المسارات وأسماء الدوال وأكواد الخطأ ظاهرة.
      */
-    fun sanitizeNativeReportLine(line: String): String {
-        val redacted = redactSensitiveLine(line)
-        if (containsSensitiveMaterial(redacted)) {
-            val further = redactSensitive(redacted)
-            return if (containsSensitiveMaterial(further)) {
-                "[محجوب: بيانات ترخيص]"
-            } else {
-                further
-            }
-        }
-        return redacted
-    }
+    fun sanitizeNativeReportLine(line: String): String =
+        redactSensitiveLine(line)
 
     fun sanitizeNativeReportLines(lines: List<String>): List<String> {
         val multilineRedacted = redactSensitiveLines(lines)
         return multilineRedacted.map(::sanitizeNativeReportLine)
-    }
-
-    private fun containsSensitiveMaterial(line: String): Boolean {
-        if (sensitiveLogKeys.any { line.contains(it, ignoreCase = true) }) {
-            return true
-        }
-        if (Regex("""(?i)\b0x[0-9a-f]{8,}\b""")
-                .containsMatchIn(line)
-        ) return true
-        if (Regex(
-                """(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}""" +
-                    """={0,2}(?![A-Za-z0-9+/])"""
-            ).containsMatchIn(line) && isLikelyBlob(
-                Regex("""[A-Za-z0-9+/]{40,}={0,2}""")
-                    .find(line)?.value ?: ""
-            )
-        ) {
-            return true
-        }
-        return false
     }
 
     /**
@@ -3368,8 +3361,7 @@ object AcapelaVoiceDiagnostics {
 
                 if (!verOk) {
                     reportSb.appendLine(
-                        "2. التخليق: تخطي (فشل التحقق من الحزمة - " +
-                            "عُزلت لحماية الخدمة الجاهزة)"
+                        "2. التخليق: تخطي (فشل التحقق من الحزمة)"
                     )
                     reportSb.appendLine("3. تسليم PCM للمشغل: 0 بايت")
                     reportSb.appendLine("4. إكمال التشغيل: تخطي")
@@ -3377,7 +3369,17 @@ object AcapelaVoiceDiagnostics {
                     continue
                 }
 
-                // 2. التخليق
+                // 2. التخليق (مع إعادة ضبط الجلسة بين الأصوات لمحاولة مستقلة)
+                if (idx > 0) {
+                    runCatching {
+                        EngineHostClient.init(
+                            context = context,
+                            engineId = HostProtocol.ENGINE_ACAPELA,
+                            dataDir = baseDir.absolutePath,
+                            force = true
+                        )
+                    }
+                }
                 val probeText = if (voice.locale.language.startsWith("ar")) {
                     "مرحبا، هذا فحص صوتي تجريبي"
                 } else {
@@ -3414,12 +3416,15 @@ object AcapelaVoiceDiagnostics {
 
                 val synthOk = synthRes.ok && totalBytes > 0L
                 val estSamples = totalBytes / 2L
-                val synthStatusDesc = if (synthOk) "ناجح" else "فشل"
-                val ttfbDesc = ttfbMeasuredMs?.let { " | TTFB=${it}ms" } ?: ""
                 reportSb.appendLine(
-                    "2. التخليق: $synthStatusDesc " +
-                        "(${failureDetail(synthRes.code, synthRes.message)}, " +
-                        "عينات=$estSamples, بايتات=$totalBytes$ttfbDesc)"
+                    formatSynthesisReportLine(
+                        synthOk = synthOk,
+                        code = synthRes.code,
+                        message = synthRes.message,
+                        estSamples = estSamples,
+                        totalBytes = totalBytes,
+                        ttfbMeasuredMs = ttfbMeasuredMs
+                    )
                 )
 
                 // 3 & 4. تسليم PCM للمشغل والمعاينة الصوتية

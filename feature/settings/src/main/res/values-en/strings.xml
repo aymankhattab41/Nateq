@@ -752,6 +752,13 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.201 — مواءمة تخطيط الحزمة مع مسارات ini، وحسم ملف الترخيص، وعزل فشل الصوت، وتصحيح العدّ والحجب
+  • Rebuilt ini-declared voice directory trees (e.g. NLP/ and voice subdirs) at import and preflight instead of flattening, verifying every strict ini dependency before native init and avoiding VOICE_LOAD_FAILED on unresolved layouts.
+  • Stored only the matched verified 0x license file and its SHA-256 content fingerprint per voice instead of copying shared key pools, prioritizing content fingerprint first, config.yaml second, and ini name third with per-file key diagnostics.
+  • Scoped voice failure isolation strictly per voice instead of poisoning the whole Acapela service, resetting the session between diagnostic probes, and recording independent native return codes per voice.
+  • Printed OK on synthesis success rather than UNKNOWN, reserving UNKNOWN strictly for failures without a code.
+  • Derived expected package file counts from actual format manifests so expectedCount is never less than presentCount.
+  • Narrowed native log redaction to pattern-matched secrets (registration keys, device fingerprints, encoded license blobs) while keeping paths, function names, and error codes visible.
 1.6.200 — مطابقة سرعة النطق لإعداد المستخدم، وحلّ تبعيات ini، وتشخيص VOICE_LOAD_FAILED، وحسم تعدد ملفات الترخيص
   • Unified segment speech-rate planning via SpeechRatePolicy with no role or text-length multiplier unless dynamic speed is enabled, logged rateUser/ratePlanned/rateSent/factor/source, and measured real PCM sample rates (min/max/diff).
   • Enforced a single voice per utterance when multi-voice reader is off, and logged reason and source for any mid-utterance voice switch.

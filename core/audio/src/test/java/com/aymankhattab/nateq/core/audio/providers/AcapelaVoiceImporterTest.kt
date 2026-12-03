@@ -648,4 +648,54 @@ class AcapelaVoiceImporterTest {
         )
         assertFalse(badDir.exists())
     }
+
+    @Test
+    fun importFromDirectory_reconcilesNlpAndStoresOnlyMatchedHexFingerprint() =
+        runBlocking {
+            val baseDir = EmbeddedStorage.baseDir(
+                context,
+                EmbeddedStorage.Engine.ACAPELA
+            )
+            if (baseDir.exists()) baseDir.deleteRecursively()
+            val srcRoot = tempFolder.newFolder("import_src_mixed")
+            val vDir = File(srcRoot, "ar_sa_mehdi_22k_ns").apply {
+                mkdirs()
+            }
+            File(vDir, "ar_sa_mehdi_22k_ns.bvcu.ini").writeText(
+                "PRO \"NLP/ar_sa.oso\"\n" +
+                    "SLV \"mehdi_ns/mehdi_22k_ns.bvcu\"\n" +
+                    "VOICE \"Mehdi\"\n"
+            )
+            File(vDir, "ar_sa_mehdi_22k_ns.bvcu.inf").writeText(
+                "VoiceName=Mehdi\nSampleRate=22050\nLanguage=arabic\n"
+            )
+            File(vDir, "ar_sa.oso").writeBytes(ByteArray(32))
+            File(vDir, "mehdi_22k_ns.bvcu").writeBytes(ByteArray(64))
+            // ثلاثة ملفات ترخيص مشتركة: واحد فقط يطابق مهدي
+            File(vDir, "0x00425df5").writeText("willsad license")
+            File(vDir, "0x004481f9").writeText("mehdi license")
+            File(vDir, "0x0065b589").writeText("salma license")
+
+            val result = AcapelaVoiceImporter.importFromDirectory(
+                context = context,
+                sourceDir = srcRoot
+            )
+            assertTrue(result.success)
+
+            val imported = File(baseDir, "ar_sa_mehdi_22k_ns")
+            assertTrue(File(imported, "NLP/ar_sa.oso").isFile)
+            assertTrue(File(imported, "mehdi_ns/mehdi_22k_ns.bvcu").isFile)
+            assertTrue(File(imported, "0x004481f9").isFile)
+            assertFalse(File(imported, "0x00425df5").exists())
+            assertFalse(File(imported, "0x0065b589").exists())
+            assertFalse(File(baseDir, "0x00425df5").exists())
+            assertFalse(File(baseDir, "0x004481f9").exists())
+            assertFalse(File(baseDir, "0x0065b589").exists())
+            assertTrue(
+                File(
+                    imported,
+                    AcapelaPackageResolver.HEX_FINGERPRINT_FILE
+                ).isFile
+            )
+        }
 }

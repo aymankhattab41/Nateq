@@ -234,4 +234,47 @@ class EmbeddedEnginesDiagnosticsReportTest {
             assertTrue(acapelaSection.contains("الأصوات المكتشفة: 3"))
             assertFalse(acapelaSection.contains("UNSUPPORTED_FORMAT"))
         }
+
+    @Test
+    fun compareVoiceFilesWithActualFormat_32Files_expectedNeverBelowPresent() {
+        val dir = java.nio.file.Files.createTempDirectory(
+            "ar_sa_mehdi_32"
+        ).toFile()
+        try {
+            File(dir, "ar_sa_mehdi_22k_ns.bvcu.ini").writeText(
+                "PRO \"NLP/ar_sa.oso\" [ PROSODY ]\n" +
+                    "SLV \"mehdi_ns/mehdi_22k_ns.bvcu\" [ FILE ]\n"
+            )
+            File(dir, "ar_sa_mehdi_22k_ns.bvcu.inf").writeText(
+                "[Voice]\nSpeaker=Mehdi\nSampleRate=22050\n"
+            )
+            File(dir, "config.yaml").writeText(
+                "param: \"mehdi22k_ns,user@example.com,0123456789abcdef\"\n"
+            )
+            File(dir, "0x00425df5").writeText("license")
+            val nlpDir = File(dir, "NLP").apply { mkdirs() }
+            File(nlpDir, "ar_sa.oso").writeBytes(ByteArray(32))
+            val sub = File(dir, "mehdi_ns").apply { mkdirs() }
+            File(sub, "mehdi_22k_ns.bvcu").writeBytes(ByteArray(64))
+            // إضافة 26 ملف حزمة ليكون الإجمالي 32 ملفاً فعلياً
+            for (i in 1..26) {
+                File(nlpDir, "ar_sa_part_$i.bnx").writeBytes(ByteArray(16))
+            }
+
+            val inv = com.aymankhattab.nateq.core.audio.providers
+                .AcapelaVoiceManifest.compareVoiceFilesWithActualFormat(
+                    dir,
+                    "Mehdi"
+                )
+            assertEquals(32, inv.presentCount)
+            assertTrue(
+                "العدد المتوقع يجب ألا يقل عن الموجود (32)",
+                inv.expectedCount >= inv.presentCount
+            )
+            assertEquals(32, inv.expectedCount)
+            assertTrue(inv.missingFiles.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

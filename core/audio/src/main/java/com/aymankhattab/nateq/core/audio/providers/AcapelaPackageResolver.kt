@@ -466,6 +466,8 @@ object AcapelaPackageResolver {
         return names.filter { it.isNotBlank() }.distinct()
     }
 
+    const val HEX_FINGERPRINT_FILE = ".hex_fingerprint"
+
     private fun contentFingerprintOfHex(hexFile: File): String {
         val bytes = runCatching { hexFile.readBytes() }.getOrNull()
             ?: return "00000000"
@@ -473,6 +475,91 @@ object AcapelaPackageResolver {
             val md = java.security.MessageDigest.getInstance("SHA-256")
             md.digest(bytes).take(4).joinToString("") { "%02x".format(it) }
         }.getOrDefault("00000000")
+    }
+
+    /** البصمة الكاملة (SHA-256) لمحتوى ملف الترخيص السداسي دون تسريب قيمته. */
+    fun fullSha256OfHex(hexFile: File): String {
+        val bytes = runCatching { hexFile.readBytes() }.getOrNull()
+            ?: return ""
+        return runCatching {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            md.digest(bytes).joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
+    }
+
+    /** حفظ بصمة محتوى ملف الترخيص المتحقق داخل مجلد الصوت حصراً. */
+    fun recordVerifiedHexFingerprint(
+        voiceDir: File,
+        hexFile: File?
+    ): String? {
+        if (!voiceDir.isDirectory || hexFile == null || !hexFile.isFile) {
+            return null
+        }
+        val full = fullSha256OfHex(hexFile)
+        val shortFp = contentFingerprintOfHex(hexFile)
+        if (full.isBlank()) return null
+        runCatching {
+            File(voiceDir, HEX_FINGERPRINT_FILE).writeText(
+                "sha256=$full\nshort=$shortFp\nfile=${hexFile.name}\n",
+                StandardCharsets.UTF_8
+            )
+        }
+        return shortFp
+    }
+
+    /** إزالة ملفات 0x* الأجنبية غير المعتمدة من مجلد الصوت بعد حسم الفائز. */
+    fun pruneUnselectedHexFiles(
+        voiceDir: File,
+        winnerHexFile: File
+    ) {
+        if (!voiceDir.isDirectory) return
+        val winnerCanon = runCatching { winnerHexFile.canonicalPath }
+            .getOrDefault(winnerHexFile.absolutePath)
+        runCatching {
+            voiceDir.listFiles()?.forEach { f ->
+                if (f.isFile &&
+                    AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                        .matches(f.name)
+                ) {
+                    val fc = runCatching { f.canonicalPath }
+                        .getOrDefault(f.absolutePath)
+                    if (fc != winnerCanon) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readRecordedHexFingerprints(
+        voiceDir: File?,
+        yamlFile: File?
+    ): Set<String> {
+        val out = LinkedHashSet<String>()
+        val fpRegex = Regex("""(?i)\b([0-9a-f]{8}|[0-9a-f]{64})\b""")
+        val fpFile = voiceDir?.let { File(it, HEX_FINGERPRINT_FILE) }
+        if (fpFile != null && fpFile.isFile && fpFile.length() in 1..4096) {
+            val txt = runCatching {
+                fpFile.readText(StandardCharsets.UTF_8)
+            }.getOrDefault("")
+            fpRegex.findAll(txt).forEach { m ->
+                out += m.groupValues[1].lowercase(Locale.ROOT)
+            }
+        }
+        if (yamlFile != null && yamlFile.isFile &&
+            yamlFile.length() in 1..65536
+        ) {
+            val txt = runCatching {
+                yamlFile.readText(StandardCharsets.UTF_8)
+            }.getOrDefault("")
+            Regex(
+                """(?im)^\s*(?:hex_?fingerprint|fingerprint|sha256)\s*[:=]""" +
+                    """\s*["']?([0-9a-f]{8,64})["']?"""
+            ).findAll(txt).forEach { m ->
+                out += m.groupValues[1].lowercase(Locale.ROOT)
+            }
+        }
+        return out
     }
 
     private data class HexKeyEvaluation(
@@ -484,15 +571,16 @@ object AcapelaPackageResolver {
     ) {
         val anyMatch: Boolean get() = yamlMatch || iniMatch || contentMatch
         fun failedKeys(): List<String> = buildList {
+            if (!contentMatch) add("بصمة المحتوى")
             if (!yamlMatch) add("config.yaml")
             if (!iniMatch) add("ini")
-            if (!contentMatch) add("بصمة المحتوى")
         }
     }
 
     /**
-     * حسم تعدد المرشحات لملف الترخيص السداسي بمطابقة كل ملف بثلاثة مفاتيح:
-     * اسم الصوت في config.yaml، والاسم داخل ini، وبصمة المحتوى.
+     * حسم تعدد المرشحات لملف الترخيص السداسي: بصمة المحتوى أولاً، ثم اسم
+     * الصوت في config.yaml، ثم الاسم داخل ini؛ ومع التعدد يُطبع لكل ملف
+     * أي مفتاح فشل.
      */
     fun resolveHexCandidateDetailed(
         candidates: List<File>,
@@ -510,6 +598,7 @@ object AcapelaPackageResolver {
         val paramForSpeaker = iniSpeakers.firstNotNullOfOrNull { spk ->
             findParamForSpeaker(voiceDir, yamlFile, spk)
         }
+        val recordedFps = readRecordedHexFingerprints(voiceDir, yamlFile)
         val yamlVoiceName = yamlFile?.takeIf { it.isFile }?.let { yFile ->
             runCatching {
                 val txt = yFile.readText(StandardCharsets.UTF_8)
@@ -520,6 +609,12 @@ object AcapelaPackageResolver {
 
         // مطابقة كل ملف بثلاثة مفاتيح قبل أي حكم بالفشل
         val evaluations = candidates.map { f ->
+            val shortFp = contentFingerprintOfHex(f)
+            val fullFp = fullSha256OfHex(f)
+            val fpRecordedMatch = recordedFps.isNotEmpty() && (
+                shortFp.lowercase(Locale.ROOT) in recordedFps ||
+                    fullFp.lowercase(Locale.ROOT) in recordedFps
+                )
             val yamlMatch = (paramForSpeaker != null &&
                 hexFileMatchesYamlParam(f, paramForSpeaker)) ||
                 (!yamlVoiceName.isNullOrBlank() &&
@@ -531,33 +626,22 @@ object AcapelaPackageResolver {
             val iniMatch = iniSpeakers.any { spk ->
                 hexFileMatchesSpeaker(f, spk)
             }
-            val contentMatch = iniSpeakers.any { spk ->
-                hexFileContentMatchesSpeaker(f, spk)
-            } || (paramForSpeaker != null &&
-                hexFileMatchesYamlParam(f, paramForSpeaker))
+            val contentMatch = fpRecordedMatch ||
+                iniSpeakers.any { spk ->
+                    hexFileContentMatchesSpeaker(f, spk)
+                } ||
+                (paramForSpeaker != null &&
+                    hexFileMatchesYamlParam(f, paramForSpeaker))
             HexKeyEvaluation(
                 file = f,
                 yamlMatch = yamlMatch,
                 iniMatch = iniMatch,
                 contentMatch = contentMatch,
-                fingerprint = contentFingerprintOfHex(f)
+                fingerprint = shortFp
             )
         }
 
-        val iniHits = evaluations.filter { it.iniMatch }.map { it.file }
-        if (iniHits.size == 1 ||
-            (iniHits.size > 1 && areFilesEquivalentRegistration(iniHits))
-        ) {
-            return Pair(iniHits.first(), null)
-        }
-
-        val yamlHits = evaluations.filter { it.yamlMatch }.map { it.file }
-        if (yamlHits.size == 1 ||
-            (yamlHits.size > 1 && areFilesEquivalentRegistration(yamlHits))
-        ) {
-            return Pair(yamlHits.first(), null)
-        }
-
+        // الأولوية 1: بصمة المحتوى
         val contentHits = evaluations.filter { it.contentMatch }
             .map { it.file }
         if (contentHits.size == 1 ||
@@ -565,6 +649,22 @@ object AcapelaPackageResolver {
                 areFilesEquivalentRegistration(contentHits))
         ) {
             return Pair(contentHits.first(), null)
+        }
+
+        // الأولوية 2: اسم الصوت / المفتاح في config.yaml
+        val yamlHits = evaluations.filter { it.yamlMatch }.map { it.file }
+        if (yamlHits.size == 1 ||
+            (yamlHits.size > 1 && areFilesEquivalentRegistration(yamlHits))
+        ) {
+            return Pair(yamlHits.first(), null)
+        }
+
+        // الأولوية 3: الاسم داخل ini
+        val iniHits = evaluations.filter { it.iniMatch }.map { it.file }
+        if (iniHits.size == 1 ||
+            (iniHits.size > 1 && areFilesEquivalentRegistration(iniHits))
+        ) {
+            return Pair(iniHits.first(), null)
         }
 
         val anyHits = evaluations.filter { it.anyMatch }.map { it.file }
