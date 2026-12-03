@@ -1,5 +1,7 @@
 package com.aymankhattab.nateq.core.data
 
+import android.content.Context
+
 /**
  * موفِّر تفضيلات الأصوات/النُطق التي تحتاجها طبقة الصوت (مزوّدو الأصوات
  * والمتحدث) — يفصلها عن مستودع الإعدادات لتفكيك الوحدات (البند 4).
@@ -115,4 +117,7 @@ interface VoicePrefsProvider {
 
     /** تفعيل القارئ متعدد الأصوات للحوار/السرد (افتراضي مقفول). */
     fun isMultiVoiceReaderEnabled(): Boolean = false
+
+    /** إتاحة سياق التطبيق للمُخطّط عند ربطه بـ SettingsRepository. */
+    fun resolveAppContext(): Context? = null
 }

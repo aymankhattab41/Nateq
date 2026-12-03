@@ -1,12 +1,30 @@
 package com.aymankhattab.nateq.core.audio.engine
 
 import android.content.Context
+import android.util.Log
 import com.aymankhattab.nateq.core.audio.announcement.EventVoiceTrace
-import com.aymankhattab.nateq.core.data.EffectiveVoice
+import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
+import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceManifest
+import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
+import com.aymankhattab.nateq.core.audio.providers.EnginePicker
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceManifest
+import com.aymankhattab.nateq.core.audio.providers.SystemVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerInstallationCache
+import com.aymankhattab.nateq.core.audio.providers.canonicalVocalizerVoiceName
 import com.aymankhattab.nateq.core.common.VisibleEngines
+import com.aymankhattab.nateq.core.common.VisibleLanguages
+import com.aymankhattab.nateq.core.data.EffectiveVoice
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.util.LanguageCode
 import com.aymankhattab.nateq.util.VoiceIdContract
+import kotlinx.coroutines.runBlocking
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * نتيجة حسم صوت المقطع (محرك وصوت ومصدر) موحدة للمعاينة والقراءة الحية.
@@ -190,7 +208,7 @@ object VoiceResolutionPolicy {
                 }
             }
             SpeechRole.DIALOGUE -> {
-                // صوت الحوار (قارئ متعدد الأصوات): فئة الحوار إن وُجدت، وإلا النص
+                // صوت الحوار (متعدد الأصوات): فئة الحوار إن وُجدت، وإلا النص
                 if (!effectiveCategoryVoice.isNullOrBlank()) {
                     ResolvedVoice(
                         effectiveCategoryVoice,
@@ -271,8 +289,338 @@ object VoiceResolutionPolicy {
     @Volatile
     private var defaultContext: Context? = null
 
+    private val repairedLogKeys = ConcurrentHashMap.newKeySet<String>()
+
     fun init(context: Context) {
         defaultContext = context.applicationContext
+    }
+
+    internal fun currentContext(): Context? = defaultContext
+
+    internal fun resetRepairLogForTest() {
+        repairedLogKeys.clear()
+    }
+
+    private fun isVocalizerEngine(engine: String?): Boolean =
+        engine.equals(VocalizerEmbeddedVoiceProvider.PROVIDER_ID, true) ||
+            engine.equals(HostProtocol.ENGINE_VOCALIZER, true) ||
+            engine.equals("vocalizer", true)
+
+    private fun isAcapelaEngine(engine: String?): Boolean =
+        engine.equals(AcapelaEmbeddedVoiceProvider.PROVIDER_ID, true) ||
+            engine.equals(HostProtocol.ENGINE_ACAPELA, true) ||
+            engine.equals("acapela", true)
+
+    private fun isMicrosoftEngine(engine: String?): Boolean =
+        engine.equals(MicrosoftEmbeddedVoiceProvider.PROVIDER_ID, true) ||
+            engine.equals(HostProtocol.ENGINE_MICROSOFT, true) ||
+            engine.equals("microsoft", true)
+
+    private fun installedVocalizerForLang(
+        context: Context,
+        canonLang: String
+    ): List<String> = runCatching {
+        VocalizerInstallationCache.installedVoices(context).filter {
+            VisibleLanguages.normalize(it.language) == canonLang
+        }.map { it.name }.distinct()
+    }.getOrDefault(emptyList())
+
+    private fun installedAcapelaForLang(
+        context: Context,
+        canonLang: String
+    ): List<AcapelaVoiceManifest.VoiceInfo> = runCatching {
+        EmbeddedStorage.allSearchDirs(
+            context, EmbeddedStorage.Engine.ACAPELA
+        ).flatMap { dir ->
+            AcapelaVoiceManifest.listVoices(dir)
+        }.filter {
+            VisibleLanguages.normalize(it.locale.language) == canonLang
+        }
+    }.getOrDefault(emptyList())
+
+    private fun installedMicrosoftForLang(
+        context: Context,
+        canonLang: String
+    ): List<String> = runCatching {
+        val msBase = MicrosoftDownloader.getMicrosoftBaseDir(context)
+        val items = MicrosoftModelCatalog.getItems(context)
+        val fromCat = items.filter { item ->
+            (VisibleLanguages.normalize(item.languageCategory) == canonLang ||
+                VisibleLanguages.normalize(item.locale.language) ==
+                canonLang) &&
+                MicrosoftModelCatalog.isVoiceInstalled(msBase, item)
+        }.map { it.voiceName }
+        if (fromCat.isNotEmpty()) {
+            fromCat.distinct()
+        } else {
+            MicrosoftVoiceManifest.completeVoiceDirs(msBase)
+                .map { it.name }
+                .filter {
+                    val vLang = languageOfVoiceId(it)
+                    vLang == null || vLang == canonLang
+                }.distinct()
+        }
+    }.getOrDefault(emptyList())
+
+    private fun systemVoicesForLang(
+        context: Context,
+        canonLang: String
+    ): List<String> = runCatching {
+        val locale = Locale.forLanguageTag(canonLang)
+        runBlocking {
+            SystemVoiceProvider(context).listVoices(locale)
+        }.map { it.id }.distinct()
+    }.getOrDefault(emptyList())
+
+    private fun hasRealSystemEngine(context: Context): Boolean = runCatching {
+        EnginePicker.installedEngines(context).any {
+            !isVocalizerEngine(it.packageName) &&
+                !isAcapelaEngine(it.packageName) &&
+                !isMicrosoftEngine(it.packageName) &&
+                !EnginePicker.isScreenReader(it.packageName)
+        }
+    }.getOrDefault(false)
+
+    private fun matchesVocalizerVoice(
+        voiceId: String,
+        installed: List<String>
+    ): Boolean {
+        val clean = voiceId.removePrefix("vocalizer_").trim()
+        val reqCanon = canonicalVocalizerVoiceName(clean)
+        return installed.any { name ->
+            name.equals(clean, ignoreCase = true) ||
+                canonicalVocalizerVoiceName(name)
+                    .equals(reqCanon, ignoreCase = true) ||
+                VoiceIdContract.sameVoiceName(clean, name)
+        }
+    }
+
+    private fun matchesAcapelaVoice(
+        voiceId: String,
+        installed: List<AcapelaVoiceManifest.VoiceInfo>
+    ): Boolean {
+        val clean = voiceId
+            .removePrefix("acapela_embedded:")
+            .removePrefix("acapela:")
+            .removePrefix("acapela_")
+            .substringBefore('(')
+            .trim()
+        return installed.any { v ->
+            v.id.equals(voiceId, true) ||
+                v.id.equals(clean, true) ||
+                v.voiceName.equals(clean, true) ||
+                v.rawSpeaker.equals(clean, true) ||
+                v.displayName.equals(clean, true)
+        }
+    }
+
+    private fun matchesMicrosoftVoice(
+        voiceId: String,
+        installed: List<String>
+    ): Boolean {
+        val clean = voiceId.removePrefix("microsoft_").trim()
+        return installed.any {
+            it.equals(voiceId, true) || it.equals(clean, true)
+        }
+    }
+
+    private fun matchesSystemVoice(
+        voiceId: String,
+        systemIds: List<String>
+    ): Boolean = systemIds.any {
+        it.equals(voiceId, ignoreCase = true)
+    }
+
+    /**
+     * التحقق من أن [voiceId] مثبّت فعلاً للغة [languageTag] عبر مصادره
+     * الحقيقية (Vocalizer / Acapela / Microsoft / محرك النظام).
+     */
+    fun isVoiceInstalledForLanguage(
+        context: Context,
+        languageTag: String,
+        engine: String?,
+        voiceId: String?
+    ): Boolean {
+        if (voiceId.isNullOrBlank()) return false
+        val canonLang = VisibleLanguages.normalize(languageTag)
+            .ifBlank { languageTag.lowercase(Locale.ROOT) }
+        val voc = installedVocalizerForLang(context, canonLang)
+        val aca = installedAcapelaForLang(context, canonLang)
+        val ms = installedMicrosoftForLang(context, canonLang)
+        val sys = systemVoicesForLang(context, canonLang)
+        return when {
+            isVocalizerEngine(engine) -> matchesVocalizerVoice(voiceId, voc)
+            isAcapelaEngine(engine) -> matchesAcapelaVoice(voiceId, aca)
+            isMicrosoftEngine(engine) -> matchesMicrosoftVoice(voiceId, ms)
+            !engine.isNullOrBlank() ->
+                matchesSystemVoice(voiceId, sys) &&
+                    hasRealSystemEngine(context)
+            else -> matchesVocalizerVoice(voiceId, voc) ||
+                matchesAcapelaVoice(voiceId, aca) ||
+                matchesMicrosoftVoice(voiceId, ms) ||
+                (matchesSystemVoice(voiceId, sys) &&
+                    hasRealSystemEngine(context))
+        }
+    }
+
+    private fun firstInstalledInEngine(
+        context: Context,
+        canonLang: String,
+        engine: String?
+    ): String? = when {
+        isVocalizerEngine(engine) ->
+            installedVocalizerForLang(context, canonLang).firstOrNull()
+        isAcapelaEngine(engine) ->
+            installedAcapelaForLang(context, canonLang)
+                .firstOrNull()?.voiceName
+        isMicrosoftEngine(engine) ->
+            installedMicrosoftForLang(context, canonLang).firstOrNull()
+        engine == SystemVoiceProvider.SYSTEM_PROVIDER_ID ||
+            !engine.isNullOrBlank() ->
+            if (hasRealSystemEngine(context)) {
+                systemVoicesForLang(context, canonLang).firstOrNull()
+            } else null
+        else -> null
+    }
+
+    private fun firstInstalledInAnyVisibleEngine(
+        context: Context,
+        canonLang: String
+    ): Pair<String, String>? {
+        val vocId = VocalizerEmbeddedVoiceProvider.PROVIDER_ID
+        if (VisibleEngines.isVisible(vocId)) {
+            installedVocalizerForLang(context, canonLang).firstOrNull()
+                ?.let { return vocId to it }
+        }
+        val acaId = AcapelaEmbeddedVoiceProvider.PROVIDER_ID
+        if (VisibleEngines.isVisible(acaId)) {
+            installedAcapelaForLang(context, canonLang)
+                .firstOrNull()?.voiceName
+                ?.let { return acaId to it }
+        }
+        val msId = MicrosoftEmbeddedVoiceProvider.PROVIDER_ID
+        if (VisibleEngines.isVisible(msId)) {
+            installedMicrosoftForLang(context, canonLang).firstOrNull()
+                ?.let { return msId to it }
+        }
+        val sysId = SystemVoiceProvider.SYSTEM_PROVIDER_ID
+        if (VisibleEngines.isVisible(sysId) && hasRealSystemEngine(context)) {
+            systemVoicesForLang(context, canonLang).firstOrNull()
+                ?.let { return sysId to it }
+        }
+        return null
+    }
+
+    /** نتيجة فحص تثبيت صوت اللغة وإصلاحه بدون كتابة (للتقارير). */
+    data class LanguageVoiceRepairInspection(
+        val installed: Boolean,
+        val repairedEngine: String?,
+        val repairedVoice: String?
+    )
+
+    /** فحص تثبيت صوت اللغة وإيجاد البديل المثبت بدون تعديل الإعدادات. */
+    fun inspectLanguageVoiceRepair(
+        context: Context,
+        languageTag: String,
+        engine: String?,
+        voiceId: String?
+    ): LanguageVoiceRepairInspection {
+        val canonLang = VisibleLanguages.normalize(languageTag)
+            .ifBlank { languageTag.lowercase(Locale.ROOT) }
+        if (voiceId.isNullOrBlank()) {
+            val fromSame = if (
+                !engine.isNullOrBlank() && VisibleEngines.isVisible(engine)
+            ) {
+                firstInstalledInEngine(context, canonLang, engine)?.let {
+                    engine to it
+                }
+            } else null
+            val chosen = fromSame
+                ?: firstInstalledInAnyVisibleEngine(context, canonLang)
+            return LanguageVoiceRepairInspection(
+                installed = chosen != null,
+                repairedEngine = chosen?.first ?: engine,
+                repairedVoice = chosen?.second
+            )
+        }
+        if (isVoiceInstalledForLanguage(context, canonLang, engine, voiceId)) {
+            return LanguageVoiceRepairInspection(
+                installed = true,
+                repairedEngine = engine,
+                repairedVoice = voiceId
+            )
+        }
+        val sameEngineCandidate = if (
+            !engine.isNullOrBlank() && VisibleEngines.isVisible(engine)
+        ) {
+            firstInstalledInEngine(context, canonLang, engine)
+        } else null
+        val repaired = if (!sameEngineCandidate.isNullOrBlank()) {
+            Pair(engine, sameEngineCandidate)
+        } else {
+            firstInstalledInAnyVisibleEngine(context, canonLang)
+                ?: Pair(engine, null)
+        }
+        return LanguageVoiceRepairInspection(
+            installed = false,
+            repairedEngine = repaired.first,
+            repairedVoice = repaired.second
+        )
+    }
+
+    /**
+     * إصلاح صوت اللغة غير المثبّت إلى أول صوت مثبت بنفس اللغة (من نفس
+     * المحرك أولاً، ثم من أي محرك مرئي، وإلا إرجاع (engine, null)).
+     * يُحفظ أي تصحيح فوراً في SettingsRepository مع سطر قياس وحيد.
+     */
+    fun repairLanguageVoice(
+        context: Context,
+        languageTag: String,
+        engine: String?,
+        voiceId: String?
+    ): Pair<String?, String?> {
+        // أ. إن كان voiceId فارغاً فأرجعه كما هو.
+        if (voiceId.isNullOrBlank()) return Pair(engine, voiceId)
+
+        val canonLang = VisibleLanguages.normalize(languageTag)
+            .ifBlank { languageTag.lowercase(Locale.ROOT) }
+
+        val check = inspectLanguageVoiceRepair(
+            context, languageTag, engine, voiceId
+        )
+        // ب. إن كان الصوت مثبتاً فعلاً لتلك اللغة فأرجعه كما هو.
+        if (check.installed) return Pair(engine, voiceId)
+
+        // ج / د. البديل المثبت أو (engine, null).
+        val newEngine = check.repairedEngine
+        val newVoice = check.repairedVoice
+        val repairedPair = Pair(newEngine, newVoice)
+
+        // هـ. حفظ التصحيح فوراً + سطر سجل واحد لكل تصحيح.
+        if (newEngine != engine || newVoice != voiceId) {
+            runCatching {
+                val repo = SettingsRepository.create(context)
+                val cur = repo.getEnginePreferenceForLanguage(languageTag)
+                repo.setEnginePreferenceForLanguage(
+                    languageTag = languageTag,
+                    engine = newEngine,
+                    voiceName = newVoice,
+                    rate = cur.rate,
+                    pitch = cur.pitch,
+                    volume = cur.volume
+                )
+            }
+            val repairKey = "$canonLang|${engine.orEmpty()}|$voiceId->" +
+                "${newEngine.orEmpty()}|${newVoice.orEmpty()}"
+            if (repairedLogKeys.add(repairKey)) {
+                Log.w(
+                    "LangVoiceRepair",
+                    "lang=$languageTag engine=$engine saved=$voiceId " +
+                        "installed=false -> engine=$newEngine voice=$newVoice"
+                )
+            }
+        }
+        return repairedPair
     }
 
     fun resolveSegmentVoice(
@@ -344,12 +692,20 @@ object VoiceResolutionPolicy {
             )
             SpeechRole.TEXT -> null
         }?.takeIf { VisibleEngines.isVisible(it) }
+        val rawLangEngine = settings.getEngineForLanguage(languageTag)
+        val rawLangVoice = settings.getVoiceForLanguage(languageTag)
+        val (repairedLangEngine, repairedLangVoice) = repairLanguageVoice(
+            context = settings.appContext,
+            languageTag = languageTag,
+            engine = rawLangEngine,
+            voiceId = rawLangVoice
+        )
         val routed = LanguageSpeechRouter.route(
             matchesRequest = true,
             convertEngine = null,
             convertVoiceName = null,
-            perLanguageEngine = settings.getEngineForLanguage(languageTag),
-            perLanguageVoiceName = settings.getVoiceForLanguage(languageTag),
+            perLanguageEngine = repairedLangEngine,
+            perLanguageVoiceName = repairedLangVoice,
             defaultEngine = null
         )
         val resolvedVoice = resolve(

@@ -9,6 +9,7 @@ import android.widget.Toast
 import com.aymankhattab.nateq.core.audio.announcement.LoudnessStage
 import com.aymankhattab.nateq.core.audio.engine.SpeechFallbackTracker
 import com.aymankhattab.nateq.core.audio.engine.UnifiedSpeechTracker
+import com.aymankhattab.nateq.core.audio.engine.VoiceResolutionPolicy
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.enginehost.HostWarmStatusRegistry
@@ -435,6 +436,153 @@ class VocalizerEmbeddedVoiceProvider(
         return tag?.toLanguageTag()?.takeIf { tag.language.isNotBlank() }
     }
 
+    private fun providerForFallbackEngine(engineId: String?): VoiceProvider? =
+        when (engineId) {
+            AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+            HostProtocol.ENGINE_ACAPELA,
+            "acapela" -> AcapelaEmbeddedVoiceProvider(context)
+            MicrosoftEmbeddedVoiceProvider.PROVIDER_ID,
+            HostProtocol.ENGINE_MICROSOFT,
+            "microsoft" -> MicrosoftEmbeddedVoiceProvider(context)
+            SystemVoiceProvider.SYSTEM_PROVIDER_ID,
+            "system" -> SystemVoiceProvider(context)
+            else -> null
+        }
+
+    /**
+     * بند 3: عند VOICE_NOT_FOUND أو LOAD_VOICE_FAILED لمقطع إنجليزي،
+     * يعيد المحاولة مرة واحدة بالصوت المُصلَح لنفس اللغة (بمحرك آخر إن
+     * لزم)، وإن غاب أي صوت إنجليزي مثبت يعلن بالعربية ويسجل actualVoice=null.
+     */
+    private suspend fun retryEnglishVoiceOnceOrAnnounceMissing(
+        text: String,
+        requestedId: String,
+        failedVoiceId: String?,
+        speechRate: Float,
+        pitch: Float,
+        volume: Float,
+        onFormatInfo: (sampleRateInHz: Int, channelCount: Int) -> Unit,
+        chunkConsumer: (ByteArray, Int) -> Unit,
+        category: String?
+    ): Boolean {
+        val (repEngine, repVoice) = VoiceResolutionPolicy.repairLanguageVoice(
+            context = context,
+            languageTag = LanguageCode.EN.tag,
+            engine = PROVIDER_ID,
+            voiceId = requestedId
+        )
+        if (!repVoice.isNullOrBlank() &&
+            (!repVoice.equals(failedVoiceId, true) ||
+                (repEngine != null && repEngine != PROVIDER_ID))
+        ) {
+            val useSameEngine = repEngine.isNullOrBlank() ||
+                repEngine == PROVIDER_ID ||
+                repEngine == HostProtocol.ENGINE_VOCALIZER ||
+                repEngine == "vocalizer"
+            if (useSameEngine) {
+                var produced = false
+                val retryRes = EngineHostClient.synthesize(
+                    context = context,
+                    engineId = HostProtocol.ENGINE_VOCALIZER,
+                    voiceId = repVoice,
+                    text = text,
+                    rate = speechRate,
+                    pitch = pitch,
+                    volume = volume,
+                    onFormatInfo = onFormatInfo,
+                    onAudioChunk = { b, len ->
+                        if (len > 0) produced = true
+                        chunkConsumer(b, len)
+                    }
+                )
+                if (retryRes.ok && produced) {
+                    runCatching {
+                        SpeechFallbackTracker.record(
+                            text = text,
+                            languageTag = LanguageCode.EN.tag,
+                            requestedEngine = PROVIDER_ID,
+                            requestedVoice = requestedId,
+                            actualEngine = PROVIDER_ID,
+                            actualVoice = repVoice,
+                            isFallback = true,
+                            fallbackReason = "إعادة محاولة صوت إنجليزي مثبت",
+                            source = category ?: "VocalizerEmbedded"
+                        )
+                    }
+                    return true
+                }
+            } else {
+                val altProvider = providerForFallbackEngine(repEngine)
+                if (altProvider != null) {
+                    var produced = false
+                    runCatching {
+                        altProvider.synthesize(
+                            text = text,
+                            voice = VoiceDescriptor(
+                                id = repVoice,
+                                providerId = altProvider.providerId,
+                                displayName = repVoice,
+                                locale = Locale.US
+                            ),
+                            speechRate = speechRate,
+                            pitch = pitch,
+                            volume = volume,
+                            onFormatInfo = onFormatInfo,
+                            onAudioChunk = { b, len ->
+                                if (len > 0) produced = true
+                                chunkConsumer(b, len)
+                            },
+                            enginePackage = repEngine,
+                            voiceLocale = Locale.US,
+                            desiredVoiceName = repVoice,
+                            category = category
+                        )
+                    }
+                    if (produced) {
+                        runCatching {
+                            SpeechFallbackTracker.record(
+                                text = text,
+                                languageTag = LanguageCode.EN.tag,
+                                requestedEngine = PROVIDER_ID,
+                                requestedVoice = requestedId,
+                                actualEngine = repEngine,
+                                actualVoice = repVoice,
+                                isFallback = true,
+                                fallbackReason = "تحويل الإنجليزية لمحرك مثبت",
+                                source = category ?: "VocalizerEmbedded"
+                            )
+                        }
+                        return true
+                    }
+                }
+            }
+        }
+        val missingMsg = "صوت الإنجليزية غير مثبت على الجهاز"
+        Log.e(TAG, "$missingMsg (requested=$requestedId)")
+        EngineStatusRegistry.noteFailure(
+            PROVIDER_ID, "VOICE_NOT_FOUND", missingMsg
+        )
+        announceVoiceFailureAudibly(context, missingMsg)
+        runCatching {
+            SpeechFallbackTracker.record(
+                text = text,
+                languageTag = LanguageCode.EN.tag,
+                requestedEngine = PROVIDER_ID,
+                requestedVoice = requestedId,
+                actualEngine = PROVIDER_ID,
+                actualVoice = null,
+                isFallback = true,
+                fallbackReason = missingMsg,
+                source = category ?: "VocalizerEmbedded"
+            )
+        }
+        runCatching {
+            SettingsRepository.create(context)
+                .setLastFallbackFailureInfo(missingMsg)
+        }
+        return false
+    }
+
     override suspend fun synthesize(
         text: String,
         voice: VoiceDescriptor,
@@ -454,6 +602,14 @@ class VocalizerEmbeddedVoiceProvider(
                 return@withContext
             }
             val requestedLocale = voiceLocale ?: voice.locale
+            val isEnglishSegment = LanguageCode.isEnglish(
+                requestedLocale.language
+            ) || LanguageCode.isEnglish(
+                VoiceResolutionPolicy.languageOfVoiceId(
+                    desiredVoiceName ?: voice.id
+                ).orEmpty()
+            )
+            var englishRetryUsed = false
             // بند 2/4: مرّر هوية الصوت المثبت المحدد للمستخدم (معرّف
             // المتغيّر/الهيدر) إن وُجدت، ولا تعتمد على معرّف لغة فقط.
             val requestedId = desiredVoiceName?.takeIf { it.isNotBlank() }
@@ -493,6 +649,22 @@ class VocalizerEmbeddedVoiceProvider(
                 VocalizerHostSession.isLanguageOnlyVoiceId(rawName) ||
                     VocalizerHostSession
                         .isLanguageOnlyVoiceId(requestedId) -> {
+                    if (isEnglishSegment && !englishRetryUsed) {
+                        englishRetryUsed = true
+                        val recovered = retryEnglishVoiceOnceOrAnnounceMissing(
+                            text = text,
+                            requestedId = requestedId,
+                            failedVoiceId = null,
+                            speechRate = speechRate,
+                            pitch = pitch,
+                            volume = volume,
+                            onFormatInfo = onFormatInfo,
+                            chunkConsumer = onAudioChunk,
+                            category = category
+                        )
+                        if (recovered) return@withContext
+                        return@withContext
+                    }
                     val msg = "معرّف لغة فقط بلا صوت محدد: $requestedId"
                     Log.e(TAG, msg)
                     EngineStatusRegistry.noteFailure(
@@ -504,7 +676,8 @@ class VocalizerEmbeddedVoiceProvider(
                     runCatching {
                         SpeechFallbackTracker.record(
                             text = text,
-                            languageTag = "ar",
+                            languageTag = requestedLocale.language
+                                .ifBlank { "ar" },
                             requestedEngine = PROVIDER_ID,
                             requestedVoice = requestedId,
                             actualEngine = PROVIDER_ID,
@@ -602,6 +775,27 @@ class VocalizerEmbeddedVoiceProvider(
                     )
                 }
             if (!synthResult.ok) {
+                val isMissingErr = synthResult.code == "VOICE_NOT_FOUND" ||
+                    synthResult.code == "LOAD_VOICE_FAILED"
+                if (isEnglishSegment && isMissingErr && !englishRetryUsed) {
+                    englishRetryUsed = true
+                    val recovered = retryEnglishVoiceOnceOrAnnounceMissing(
+                        text = text,
+                        requestedId = requestedId,
+                        failedVoiceId = targetVoiceId,
+                        speechRate = speechRate,
+                        pitch = pitch,
+                        volume = volume,
+                        onFormatInfo = onFormatInfo,
+                        chunkConsumer = chunkConsumer,
+                        category = category
+                    )
+                    if (recovered) {
+                        tracker.complete(UnifiedSpeechTracker.Status.SUCCESS)
+                        return@withContext
+                    }
+                    return@withContext
+                }
                 val msg = synthResult.message
                     ?: "فشل تخليق صوت Vocalizer"
                 Log.e(
@@ -614,9 +808,7 @@ class VocalizerEmbeddedVoiceProvider(
                     msg
                 )
                 // بند 12: إعلان مسموع فعلي عند فشل تحميل/وجود الصوت.
-                if (synthResult.code == "VOICE_NOT_FOUND" ||
-                    synthResult.code == "LOAD_VOICE_FAILED"
-                ) {
+                if (isMissingErr) {
                     announceVoiceFailureAudibly(context, msg)
                 }
                 val failureReason =
@@ -624,7 +816,8 @@ class VocalizerEmbeddedVoiceProvider(
                 runCatching {
                     SpeechFallbackTracker.record(
                         text = text,
-                        languageTag = "ar",
+                        languageTag = requestedLocale.language
+                            .ifBlank { "ar" },
                         requestedEngine = PROVIDER_ID,
                         requestedVoice = requestedId,
                         actualEngine = PROVIDER_ID,

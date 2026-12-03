@@ -37,6 +37,7 @@ import android.os.Looper
 import com.aymankhattab.nateq.core.data.SettingsChangeProvider
 import com.aymankhattab.nateq.engine.NumberWordDetector
 import java.util.Collections
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import com.aymankhattab.nateq.core.audio.announcement.InterruptionSensors
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
@@ -286,6 +287,76 @@ class NateqTtsService : TextToSpeechService() {
     private lateinit var requestHandler: SynthesisRequestHandler
     private var systemVoiceProvider: SystemVoiceProvider? = null
     private val sessionFallbackAlertEmitted = AtomicBoolean(false)
+    private val sessionEnglishMissingAlertEmitted = AtomicBoolean(false)
+
+    /**
+     * بند 3: عند تعذر أي صوت إنجليزي مثبت، يُسجّل الفشل بـ actualVoice=null
+     * ويُعلن بصوت مسموع بنص عربي واضح دون تمرير المقطع للصوت العربي.
+     */
+    private suspend fun hasEnglishVoiceInEngine(
+        isVoc: Boolean,
+        isMs: Boolean,
+        isAcapela: Boolean
+    ): Boolean = when {
+        isVoc -> hasInstalledVoiceForLanguage(
+            LanguageCode.EN.tag, installedVocalizerVoicesForSpeech()
+        )
+        isMs -> {
+            val msBase = MicrosoftDownloader.getMicrosoftBaseDir(
+                applicationContext
+            )
+            MicrosoftModelCatalog.getItems(applicationContext).any {
+                LanguageCode.isEnglish(it.languageCategory) &&
+                    MicrosoftModelCatalog.isVoiceInstalled(msBase, it)
+            }
+        }
+        isAcapela -> collectAcapelaVoices(
+            EmbeddedStorage.allSearchDirs(
+                applicationContext,
+                EmbeddedStorage.Engine.ACAPELA
+            )
+        ).any { LanguageCode.isEnglish(it.locale.language) }
+        else -> true
+    }
+
+    private fun reportAndAnnounceMissingEnglishVoice(
+        speechText: String,
+        requestedEngine: String?,
+        requestedVoice: String?
+    ) {
+        val reason = "صوت الإنجليزية غير مثبت على الجهاز"
+        SpeechFallbackTracker.record(
+            text = speechText,
+            languageTag = LanguageCode.EN.tag,
+            requestedEngine = requestedEngine ?: "default",
+            requestedVoice = requestedVoice ?: "default",
+            actualEngine = requestedEngine ?: "none",
+            actualVoice = null,
+            isFallback = true,
+            fallbackReason = reason
+        )
+        if (sessionEnglishMissingAlertEmitted.compareAndSet(false, true)) {
+            Handler(Looper.getMainLooper()).post {
+                runCatching {
+                    android.widget.Toast.makeText(
+                        applicationContext,
+                        reason,
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            runCatching {
+                AnnouncementSpeaker.getInstance(applicationContext).speak(
+                    text = reason,
+                    locale = Locale.forLanguageTag("ar"),
+                    speechRate = 1.0f,
+                    pitch = 1.0f,
+                    volume = 1.0f,
+                    category = SettingsRepository.VOICE_CATEGORY_LORD_SYSTEM
+                )
+            }
+        }
+    }
     // معالج النصوص والقاموس (Keystore I/O + JSON + مصفوفة المطابقة):
     // تُبنى في خيط خلفي عند onCreate عبر warmupJob دون حجب الرئيسي، وأي
     // طلب نطق مبكر ينتظر اكتمال البناء نفسه على خيط التخليق لا على الرئيسي.
@@ -1837,11 +1908,41 @@ class NateqTtsService : TextToSpeechService() {
                 finalVoiceName.equals("en", true)
             var activeEngine = finalEngine
             var activeTargetProvider = targetProvider
+            var repairedEnVoiceOverride: String? = null
 
             // قرار اسم صوت Vocalizer موحّد: الأسماء تُقرأ من `voiceList`
             // الحقيقي في المضيف (وهو ما تعرضه المعاينة)، ولا يُستشار
             // كتالوج التنزيل ولا رأس الصوت في مسار القرار.
-            val resolvedVoiceName = if (isVoc) {
+            if (LanguageCode.isEnglish(languageTag) &&
+                !hasEnglishVoiceInEngine(isVoc, isMs, isAcapela)
+            ) {
+                val (repEng, repVoice) = VoiceResolutionPolicy
+                    .repairLanguageVoice(
+                        context = applicationContext,
+                        languageTag = languageTag,
+                        engine = finalEngine,
+                        voiceId = finalVoiceName
+                    )
+                if (repVoice.isNullOrBlank()) {
+                    reportAndAnnounceMissingEnglishVoice(
+                        speechText = speechText,
+                        requestedEngine = finalEngine,
+                        requestedVoice = finalVoiceName ?: voice.id
+                    )
+                    callback.error()
+                    return
+                } else {
+                    activeEngine = repEng
+                    activeTargetProvider = repEng?.let {
+                        catalog.findProvider(it)
+                    } ?: provider
+                    repairedEnVoiceOverride = repVoice
+                }
+            }
+
+            val resolvedVoiceName = if (repairedEnVoiceOverride != null) {
+                repairedEnVoiceOverride
+            } else if (isVoc) {
                 val installedVoc = installedVocalizerVoicesForSpeech()
                 if (!hasInstalledVoiceForLanguage(
                         languageTag, installedVoc
@@ -1999,10 +2100,17 @@ class NateqTtsService : TextToSpeechService() {
                 val em = EmergencyVoice.load(applicationContext)
                 effEngine = if (em.isSaved) em.engine else null
                 effVoice = if (em.isSaved) em.voice else null
-                // بلا صوت طوارئ محفوظ لا تُسقَط السرعة إلى 1.0:
-                // إسقاطها كان يجعل النطق يبدو «بطيئاً» كلما تعثّر
-                // المحرك ودخل مسار الطوارئ.
-                effRate = if (em.isSaved) em.rate else finalRate
+                // معدل الطلب الفعلي يبقى كما هو في حالة الطوارئ فلا يهبط
+                // إلى سرعة صوت الطوارئ المحفوظة (وهو عَرَض «البطء»)،
+                // مطابقةً لمسار المقاطع المتعددة في هذا الملف نفسه.
+                effRate = finalRate
+                if (em.isSaved && abs(em.rate - finalRate) > 0.001f) {
+                    Log.w(
+                        TAG,
+                        "[EmergencyRate] path=single emergency=${em.rate} " +
+                            "final=$finalRate sent=$effRate"
+                    )
+                }
                 effPitch = if (em.isSaved) em.pitch else finalPitch
                 effVolume = if (em.isSaved) em.volume else finalVolume
             } else {
@@ -2090,7 +2198,82 @@ class NateqTtsService : TextToSpeechService() {
         // الافتراضي كصوت بديل (Fallback) وتوثيق ذلك في سجل التشخيص (البند 7)
         var acapelaAttemptFailed = false
         var fallbackRecorded = false
-        if (!started && effEngine != null) {
+        var englishMissingHandled = false
+        if (!started && effEngine != null &&
+            LanguageCode.isEnglish(languageTag)
+        ) {
+            val (repEng, repVoice) = VoiceResolutionPolicy
+                .repairLanguageVoice(
+                    context = applicationContext,
+                    languageTag = languageTag,
+                    engine = effEngine,
+                    voiceId = effVoice ?: finalVoiceName
+                )
+            val altProvider = repEng?.let { catalog.findProvider(it) }
+                ?: provider
+            if (!repVoice.isNullOrBlank() &&
+                (!repVoice.equals(effVoice, true) ||
+                    repEng != effEngine)
+            ) {
+                val repVoiceDesc = VoiceDescriptor(
+                    id = repVoice,
+                    providerId = altProvider.providerId,
+                    displayName = repVoice,
+                    locale = finalLocale
+                )
+                runCatching {
+                    altProvider.synthesize(
+                        speechText, repVoiceDesc, effRate, effPitch, effVolume,
+                        { sampleRateInHz, channelCount ->
+                            if (!started) {
+                                callback.start(
+                                    sampleRateInHz, PCM_16BIT, channelCount
+                                )
+                                started = true
+                            }
+                        }, { chunk, validLength ->
+                            if (!started) {
+                                callback.start(22050, PCM_16BIT, 1)
+                                started = true
+                            }
+                            val maxBytes = callback.maxBufferSize
+                            var offset = 0
+                            while (offset < validLength) {
+                                val bytesToWrite = minOf(
+                                    maxBytes, validLength - offset
+                                )
+                                callback.audioAvailable(
+                                    chunk, offset, bytesToWrite
+                                )
+                                offset += bytesToWrite
+                            }
+                        }, repEng, finalLocale, repVoice, singleCategory
+                    )
+                }
+                if (started) {
+                    SpeechFallbackTracker.record(
+                        text = speechText,
+                        languageTag = LanguageCode.EN.tag,
+                        requestedEngine = effEngine,
+                        requestedVoice = effVoice ?: finalVoiceName
+                            ?: "default",
+                        actualEngine = repEng ?: altProvider.providerId,
+                        actualVoice = repVoice,
+                        isFallback = true,
+                        fallbackReason = "إعادة محاولة بصوت إنجليزي مثبت"
+                    )
+                    fallbackRecorded = true
+                }
+            }
+            if (!started) {
+                reportAndAnnounceMissingEnglishVoice(
+                    speechText = speechText,
+                    requestedEngine = finalEngine ?: effEngine,
+                    requestedVoice = finalVoiceName ?: effVoice ?: voice.id
+                )
+                englishMissingHandled = true
+            }
+        } else if (!started && effEngine != null) {
             // البند ١٧: الصوت المنطوق فعلاً هو صوت المزوّد البديل، لا
             // الاسم الثابت المُفترَض، وحالة Acapela وحدها تُسجَّل
             // كبديل Acapela (كان أي محرك يُسجَّل كانهيار Acapela).
@@ -2239,22 +2422,24 @@ class NateqTtsService : TextToSpeechService() {
             singleCategory?.let { CategoryFailureTracker.recordSuccess(it) }
             callback.done()
         } else {
-            val failReason = if (attemptedAcapela) {
-                SpeechFallbackTracker.acapelaFallbackReason
-                    ?: "فشل التخليق بالكامل (callback.error)"
-            } else {
-                "فشل التخليق بالكامل (callback.error)"
+            if (!englishMissingHandled) {
+                val failReason = if (attemptedAcapela) {
+                    SpeechFallbackTracker.acapelaFallbackReason
+                        ?: "فشل التخليق بالكامل (callback.error)"
+                } else {
+                    "فشل التخليق بالكامل (callback.error)"
+                }
+                SpeechFallbackTracker.record(
+                    text = speechText,
+                    languageTag = languageTag,
+                    requestedEngine = finalEngine ?: effEngine ?: "default",
+                    requestedVoice = finalVoiceName ?: effVoice ?: voice.id,
+                    actualEngine = "none",
+                    actualVoice = "none",
+                    isFallback = attemptedAcapela,
+                    fallbackReason = failReason
+                )
             }
-            SpeechFallbackTracker.record(
-                text = speechText,
-                languageTag = languageTag,
-                requestedEngine = finalEngine ?: effEngine ?: "default",
-                requestedVoice = finalVoiceName ?: effVoice ?: voice.id,
-                actualEngine = "none",
-                actualVoice = "none",
-                isFallback = attemptedAcapela,
-                fallbackReason = failReason
-            )
             singleCategory?.let { CategoryFailureTracker.recordFailure(it) }
             callback.error()
         }
@@ -2568,8 +2753,36 @@ class NateqTtsService : TextToSpeechService() {
         var finalUsedEngine = targetEngine
         var finalProvider: VoiceProvider = provider
         var vocVoiceMatched = false
+        var repairedEnSegOverride: String? = null
+        val providerMissingForEnglish = LanguageCode.isEnglish(segTag) &&
+            !hasEnglishVoiceInEngine(isVoc, isMs, isAcapela)
+        if (providerMissingForEnglish) {
+            val (repEng, repVoice) = VoiceResolutionPolicy
+                .repairLanguageVoice(
+                    context = applicationContext,
+                    languageTag = segTag,
+                    engine = targetEngine,
+                    voiceId = targetVoiceName
+                )
+            if (repVoice.isNullOrBlank()) {
+                reportAndAnnounceMissingEnglishVoice(
+                    speechText = speechText,
+                    requestedEngine = targetEngine,
+                    requestedVoice = targetVoiceName ?: voice.id
+                )
+                return null
+            } else {
+                finalUsedEngine = repEng
+                finalProvider = repEng?.let {
+                    catalog.findProvider(it)
+                } ?: foundProvider ?: provider
+                repairedEnSegOverride = repVoice
+            }
+        }
 
-        val resolvedVoiceName = if (isVoc) {
+        val resolvedVoiceName = if (repairedEnSegOverride != null) {
+            repairedEnSegOverride
+        } else if (isVoc) {
             val installedVoc = installedVocalizerVoicesForSpeech()
             val hasVocVoice = hasInstalledVoiceForLanguage(
                 segTag, installedVoc
@@ -3208,6 +3421,84 @@ class NateqTtsService : TextToSpeechService() {
                             " مقطع ${segment.languageTag} فشل تخليقه",
                         t
                     )
+                }
+                if (!producedHere &&
+                    LanguageCode.isEnglish(segment.languageTag)
+                ) {
+                    val (repEng, repVoice) = VoiceResolutionPolicy
+                        .repairLanguageVoice(
+                            context = applicationContext,
+                            languageTag = segment.languageTag,
+                            engine = params.engine,
+                            voiceId = params.voiceName ?: params.voice.id
+                        )
+                    val repProvider = repEng?.let { catalog.findProvider(it) }
+                    if (!repVoice.isNullOrBlank() && repProvider != null &&
+                        (!repVoice.equals(params.voiceName, true) ||
+                            repEng != params.engine)
+                    ) {
+                        val repDesc = VoiceDescriptor(
+                            id = repVoice,
+                            providerId = repProvider.providerId,
+                            displayName = repVoice,
+                            locale = params.locale
+                                ?: Locale.forLanguageTag(segment.languageTag)
+                        )
+                        try {
+                            repProvider.synthesize(
+                                piece,
+                                repDesc,
+                                params.speechRate,
+                                params.pitch,
+                                params.volume,
+                                { sampleRateInHz, channelCount ->
+                                    nativeRate = sampleRateInHz
+                                    nativeChannels = channelCount
+                                },
+                                { chunk, validLength ->
+                                    producedHere = true
+                                    emitMixedChunk(
+                                        chunk, validLength, nativeRate,
+                                        nativeChannels, phase, crossfader,
+                                        maxBytes, { started },
+                                        {
+                                            started = true
+                                            onFirstByteEmitted?.invoke()
+                                        },
+                                        callback
+                                    )
+                                },
+                                repEng,
+                                params.locale,
+                                repVoice,
+                                params.category ?: effectCategory
+                            )
+                            if (producedHere) {
+                                SpeechFallbackTracker.record(
+                                    text = piece,
+                                    languageTag = LanguageCode.EN.tag,
+                                    requestedEngine = params.engine,
+                                    requestedVoice = params.voiceName
+                                        ?: params.voice.id,
+                                    actualEngine = repEng,
+                                    actualVoice = repVoice,
+                                    isFallback = true,
+                                    fallbackReason = "إعادة محاولة صوت إنجليزي"
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            crossfader.reset()
+                            throw e
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    if (!producedHere) {
+                        reportAndAnnounceMissingEnglishVoice(
+                            speechText = piece,
+                            requestedEngine = params.engine,
+                            requestedVoice = params.voiceName ?: params.voice.id
+                        )
+                    }
                 }
                 if (!producedHere) {
                     val cat = params.category ?: effectCategory.ifBlank {

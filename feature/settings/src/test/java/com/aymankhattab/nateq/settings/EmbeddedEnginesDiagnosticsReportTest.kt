@@ -277,4 +277,64 @@ class EmbeddedEnginesDiagnosticsReportTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun diagnosticsReport_printsLanguageInstallationAndRepairStatus() {
+        val repo = com.aymankhattab.nateq.core.data.SettingsRepository
+            .create(context)
+        val acaBase = EmbeddedStorage.baseDir(
+            context, EmbeddedStorage.Engine.ACAPELA
+        ).apply { mkdirs() }
+        val arDir = File(acaBase, "ar_sa_mehdi_22k_ns").apply { mkdirs() }
+        try {
+            File(arDir, "ar_sa_mehdi_22k_ns.bvcu.ini").writeText(
+                "SLV \"mehdi_22k_ns.bvcu\"\nVOICE \"Mehdi\"\n"
+            )
+            File(arDir, "ar_sa_mehdi_22k_ns.bvcu.inf").writeText(
+                "[Voice]\nSpeaker=Mehdi\nLanguage=arabic\nSampleRate=22050\n"
+            )
+            File(arDir, "mehdi_22k_ns.bvcu").writeBytes(ByteArray(128))
+            File(arDir, "0x004481f9").writeText("mehdi")
+            EmbeddedStorage.bumpVersion()
+
+            repo.setEnginePreferenceForLanguage(
+                languageTag = "ar",
+                engine = AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                voiceName = "Mehdi",
+                rate = 1.0f,
+                pitch = 1.0f,
+                volume = 1.0f
+            )
+            repo.setEnginePreferenceForLanguage(
+                languageTag = "en",
+                engine = "vocalizer_embedded",
+                voiceName = "en-US-aaron-premium-ios7",
+                rate = 1.0f,
+                pitch = 1.0f,
+                volume = 1.0f
+            )
+
+            val sb = StringBuilder()
+            appendLanguageRepairStatusLines(sb, context, repo)
+            val report = sb.toString()
+            assertTrue(
+                "يجب عرض سطر ar مع مثبت=نعم",
+                report.lines().any {
+                    it.startsWith("لغة ar:") && it.contains("مثبت=نعم")
+                }
+            )
+            assertTrue(
+                "يجب عرض سطر en مع مثبت=لا وصوت بعد الإصلاح",
+                report.lines().any {
+                    it.startsWith("لغة en:") &&
+                        it.contains("صوت محفوظ=en-US-aaron-premium-ios7") &&
+                        it.contains("مثبت=لا") &&
+                        it.contains("صوت بعد الإصلاح=")
+                }
+            )
+        } finally {
+            acaBase.deleteRecursively()
+            EmbeddedStorage.bumpVersion()
+        }
+    }
 }

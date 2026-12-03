@@ -503,6 +503,8 @@ class SettingsRepository(context: Context) :
     /** سياق التطبيق العام لضمان عدم احتجاز سياق النشاط في المراقبين. */
     val appContext: Context = context.applicationContext
 
+    override fun resolveAppContext(): Context = appContext
+
     /** جسر القراءة عبر العمليتين لملف الإعدادات المشترك. */
     private val prefsBridge = MultiProcessPrefsBridge(appContext)
 

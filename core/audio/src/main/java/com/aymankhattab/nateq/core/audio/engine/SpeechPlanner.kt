@@ -100,10 +100,30 @@ object SpeechPlanner {
             SpeechRole.TEXT -> null
         }
 
-        val langVoice = runCatching {
+        val rawLangVoice = runCatching {
             settings?.getVoiceForLanguage(languageTag)
                 ?: settings?.getVoiceForLanguage(canonicalTag)
         }.getOrNull()
+
+        val rawLangEngine = runCatching {
+            settings?.getEngineForLanguage(languageTag)
+                ?: settings?.getEngineForLanguage(canonicalTag)
+        }.getOrNull()
+
+        val repairCtx = settings?.resolveAppContext()
+            ?: VoiceResolutionPolicy.currentContext()
+        val (langEngine, langVoice) = if (repairCtx != null &&
+            !rawLangVoice.isNullOrBlank()
+        ) {
+            VoiceResolutionPolicy.repairLanguageVoice(
+                context = repairCtx,
+                languageTag = languageTag,
+                engine = rawLangEngine,
+                voiceId = rawLangVoice
+            )
+        } else {
+            Pair(rawLangEngine, rawLangVoice)
+        }
 
         val categoryEngine = when (role) {
             SpeechRole.EMOJI -> runCatching {
@@ -160,13 +180,7 @@ object SpeechPlanner {
                     SettingsRepository.VOICE_CATEGORY_NARRATION
                 )
             }.getOrNull() ?: defaultEngine
-            else -> {
-                val langEngine = runCatching {
-                    settings?.getEngineForLanguage(languageTag)
-                        ?: settings?.getEngineForLanguage(canonicalTag)
-                }.getOrNull()
-                defaultEngine ?: langEngine
-            }
+            else -> defaultEngine ?: langEngine
         }
 
         val isDialogueOrNarration = role == SpeechRole.DIALOGUE ||

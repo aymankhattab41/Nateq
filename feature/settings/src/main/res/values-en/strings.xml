@@ -752,6 +752,10 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.202 — ثبات سرعة النطق في مسار الطوارئ وربط الإنجليزية بصوت إنجليزي مثبت
+  • Preserved user speech rate on the single-segment emergency path to match multi-segment behavior, with [EmergencyRate] telemetry.
+  • Auto-repaired uninstalled language voices to the first installed voice for that language with persistence, and prevented English segments from falling back to an Arabic voice.
+  • Added per-language diagnostic report lines showing engine, saved voice, installation status, and post-repair voice.
 1.6.201 — مواءمة تخطيط الحزمة مع مسارات ini، وحسم ملف الترخيص، وعزل فشل الصوت، وتصحيح العدّ والحجب
   • Rebuilt ini-declared voice directory trees (e.g. NLP/ and voice subdirs) at import and preflight instead of flattening, verifying every strict ini dependency before native init and avoiding VOICE_LOAD_FAILED on unresolved layouts.
   • Stored only the matched verified 0x license file and its SHA-256 content fingerprint per voice instead of copying shared key pools, prioritizing content fingerprint first, config.yaml second, and ini name third with per-file key diagnostics.

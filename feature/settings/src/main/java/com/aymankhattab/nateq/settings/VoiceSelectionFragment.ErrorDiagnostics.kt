@@ -1,6 +1,7 @@
 package com.aymankhattab.nateq.settings
 
 import com.aymankhattab.nateq.core.audio.providers.AcapelaPackageResolver
+import com.aymankhattab.nateq.core.common.VisibleLanguages
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.app.Dialog
@@ -1096,6 +1097,7 @@ internal suspend fun VoiceSelectionFragment.buildDiagnosticsInfo(
         if (secondLang != null) {
             sb.appendLine("اللغة الثانية: $secondLang")
         }
+        appendLanguageRepairStatusLines(sb, context, settings)
         sb.appendLine("")
 
         // ── آخر فشل تراجع ────────────────────────────────────────
@@ -1527,6 +1529,50 @@ internal fun VoiceSelectionFragment.retryEngineSwitch(ctx: Context) {
  * عميل TTS المستقل لتنبيه الفشل؛ غير ذلك يُطبع سطر فارغ فلا يُوهم
  * القارئ بوجود عميل ثانٍ لا يعيش في هذه العملية.
  */
+internal fun appendLanguageRepairStatusLines(
+    sb: StringBuilder,
+    context: Context,
+    settings: com.aymankhattab.nateq.core.data.SettingsRepository
+) {
+    val reportLangs = runCatching {
+        val vis = VisibleLanguages.visibleSet()
+        val prefsKeys = settings.allConvertLanguagePreferences().keys
+        val base = if (vis.isNotEmpty()) {
+            vis + prefsKeys + setOf("ar", "en")
+        } else {
+            prefsKeys + setOf("ar", "en")
+        }
+        base.map { VisibleLanguages.normalize(it) }
+            .filter { it.isNotBlank() && VisibleLanguages.isVisible(it) }
+            .distinct()
+            .sortedWith(compareBy({ it != "ar" }, { it != "en" }, { it }))
+    }.getOrDefault(listOf("ar", "en"))
+    for (langTag in reportLangs) {
+        val savedEngine = runCatching {
+            settings.getEngineForLanguage(langTag)
+        }.getOrNull()
+        val savedVoice = runCatching {
+            settings.getVoiceForLanguage(langTag)
+                ?: settings.getPreferredVoiceId(langTag)
+        }.getOrNull()
+        val inspection = com.aymankhattab.nateq.core.audio.engine
+            .VoiceResolutionPolicy.inspectLanguageVoiceRepair(
+                context = context,
+                languageTag = langTag,
+                engine = savedEngine,
+                voiceId = savedVoice
+            )
+        val engText = savedEngine ?: "تلقائي"
+        val savedText = savedVoice ?: "تلقائي"
+        val instText = if (inspection.installed) "نعم" else "لا"
+        val afterText = inspection.repairedVoice ?: "غير مثبت"
+        sb.appendLine(
+            "لغة $langTag: محرك=$engText صوت محفوظ=$savedText " +
+                "مثبت=$instText صوت بعد الإصلاح=$afterText"
+        )
+    }
+}
+
 internal fun independentTtsExceptionLine(used: Boolean): String =
     if (used) {
         "استثناء مستقل: VocalizerEmbeddedVoiceProvider" +
