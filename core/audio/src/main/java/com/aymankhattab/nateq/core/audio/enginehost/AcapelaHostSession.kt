@@ -21,6 +21,7 @@ import com.aymankhattab.nateq.core.audio.providers.AcapelaNativeElfProbe
 import com.aymankhattab.nateq.core.audio.providers.AcapelaPackageResolver
 import com.aymankhattab.nateq.core.audio.providers.AcapelaParameters
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
+import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceImporter
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceManifest
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceRepository
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
@@ -137,6 +138,54 @@ internal class AcapelaHostSession(
 
         internal fun noteWarmVoiceLoaded(speaker: String) {
             warmVoiceSpeaker = speaker.trim()
+        }
+
+        internal fun detectInitErrorAndLoadVoiceEb(
+            lines: List<String>,
+            ebCode: Int?
+        ): Pair<Int?, Boolean> {
+            var initErr: Int? = null
+            var hasLoadVoiceErrEb = false
+            val initErrRegex = Regex(
+                """(?i)babParam\.initError\s*[:=]?\s*(-?\d+)"""
+            )
+            val ebNegRegex = Regex("""(?i)eb\s*[:=]?\s*-\d+""")
+            for (line in lines) {
+                if (initErr == null) {
+                    initErrRegex.find(line)?.groupValues?.get(1)
+                        ?.toIntOrNull()?.let { initErr = it }
+                }
+                if (line.contains("tts_function_load_voice", true) &&
+                    line.contains("error", true) &&
+                    ebNegRegex.containsMatchIn(line)
+                ) {
+                    hasLoadVoiceErrEb = true
+                }
+            }
+            if (ebCode != null && ebCode < 0 &&
+                lines.any { it.contains("tts_function_load_voice", true) }
+            ) {
+                hasLoadVoiceErrEb = true
+            }
+            return initErr to hasLoadVoiceErrEb
+        }
+
+        internal fun evaluateHexTrialCandidateAcceptance(
+            initCode: Int?,
+            voiceCode: Int?,
+            speakInvoked: Boolean,
+            speakCode: Int?,
+            initErrorCode: Int?,
+            hasLoadVoiceErrorEb: Boolean
+        ): Boolean {
+            if (hasLoadVoiceErrorEb) return false
+            if (initErrorCode == -34) return false
+            if (initCode != null && initCode != 0) return false
+            if (voiceCode != null && voiceCode != 0) return false
+            if (speakInvoked && speakCode != null && speakCode != 0) {
+                return false
+            }
+            return initCode == 0
         }
 
         internal fun noteWarmVoiceClosed() {
@@ -2668,7 +2717,7 @@ internal class AcapelaHostSession(
             voiceDir = voice.dir,
             expectedSpeakerHint = expectedSpeaker
         )
-        if (!preResolution.isSuccess) {
+        if (!preResolution.isSuccess && !preResolution.canResolveViaHexTrial) {
             Log.w(
                 TAG,
                 "[AcapelaWarm] فشل فحص حزمة $expectedSpeaker " +
@@ -3046,7 +3095,9 @@ internal class AcapelaHostSession(
         val firstFailedResource: String = "غير محدد",
         val probeText: String = "",
         val failureCode: String? = null,
-        val failureMessage: String? = null
+        val failureMessage: String? = null,
+        val initErrorCode: Int? = null,
+        val hasLoadVoiceErrorEb: Boolean = false
     ) {
         val isSuccess: Boolean
             get() = speakInvoked && (speakCode == 0) &&
@@ -3233,7 +3284,8 @@ internal class AcapelaHostSession(
         order: AcapelaSequenceOrder = AcapelaSequenceOrder.UTF8_LANG_VOICE,
         useRealCallback: Boolean = true,
         allowRetry: Boolean = false,
-        probeFiles: Boolean = false
+        probeFiles: Boolean = false,
+        explicitHexForLic: File? = null
     ): VoiceLoadTrialResult {
         // الفحص الأول قبل إنشاء أي خدمة أصلية أو استدعاء nInit.
         val load = ensureExtendedLibraryLoaded(context)
@@ -3439,6 +3491,23 @@ internal class AcapelaHostSession(
         }
 
         try {
+            val licSourceHex = explicitHexForLic
+                ?: resolvedPackage.metadataFile?.takeIf {
+                    AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                        .matches(it.name)
+                }
+                ?: AcapelaVoiceManifest.findHexRegistrationFile(
+                    trialDir, speaker
+                )
+                ?: resolvedPackage.supportFiles.firstOrNull {
+                    AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                        .matches(it.name)
+                }
+            AcapelaVoiceImporter.ensureEngineLicenseFile(
+                voiceDir = trialDir,
+                iniFile = resolvedPackage.iniFile,
+                licenseFile = licSourceHex
+            )
             logcatReader.start()
             logcatReader.waitForReady(300L)
             logcatReader.emitStartMarker()
@@ -3831,6 +3900,10 @@ internal class AcapelaHostSession(
                     match?.groupValues?.get(1)?.toIntOrNull()
                 } else null
             } ?: 0
+        val (initErrorCode, hasLoadVoiceErrEb) = detectInitErrorAndLoadVoiceEb(
+            evidenceLines + nativeTail,
+            ebCode
+        )
 
         val loadVoiceLine = evidenceResult.loadVoiceLine ?: nativeTail
             .firstOrNull {
@@ -4308,7 +4381,9 @@ internal class AcapelaHostSession(
             evidenceSource = evidenceResult.source,
             missingEvidenceElements = evidenceResult.missingElements,
             firstFailedResource = firstProvenFailedResource,
-            probeText = probeText
+            probeText = probeText,
+            initErrorCode = initErrorCode,
+            hasLoadVoiceErrorEb = hasLoadVoiceErrEb
         )
         } finally {
             logcatReader.close()
@@ -4383,6 +4458,14 @@ internal class AcapelaHostSession(
             failureCode = failureCode,
             failureMessage = failureMessage
         )
+    }
+
+    private fun registrationForHexCandidate(
+        hexFile: File,
+        fallbackReg: String
+    ): String {
+        val fromHex = AcapelaVoiceManifest.readHexKeyFile(hexFile)
+        return if (!fromHex.isNullOrBlank()) fromHex else fallbackReg
     }
 
     private suspend fun configureExtendedTriple(
@@ -4489,7 +4572,9 @@ internal class AcapelaHostSession(
                 voiceDir = voice.dir,
                 expectedSpeakerHint = expectedSpeaker
             )
-            if (!pkgResolution.isSuccess) {
+            if (!pkgResolution.isSuccess &&
+                !pkgResolution.canResolveViaHexTrial
+            ) {
                 Log.e(
                     TAG,
                     "[AcapelaResolver] ${pkgResolution.diagnosticReason}"
@@ -4523,7 +4608,17 @@ internal class AcapelaHostSession(
             activeStageDir = unifiedDir
 
             val supportYaml = pkgResolution.metadataYaml
+            val sortedTrialHexes = AcapelaPackageResolver
+                .sortHexCandidatesForTrial(
+                    pkgResolution.candidateHexFiles.ifEmpty {
+                        pkgResolution.supportFiles.filter {
+                            AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                                .matches(it.name)
+                        }
+                    }
+                )
             val matchedHexFile = pkgResolution.hexFile
+                ?: sortedTrialHexes.firstOrNull()
             val supportRelation = pkgResolution.relation?.name ?: "NONE"
             val verifiedSupportFiles = pkgResolution.supportFiles
 
@@ -4796,83 +4891,115 @@ internal class AcapelaHostSession(
                 order = AcapelaSequenceOrder.UTF8_LANG_VOICE,
                 useRealCallback = true,
                 allowRetry = false,
-                probeFiles = true
+                probeFiles = true,
+                explicitHexForLic = matchedHexFile
             )
             coldInitDurationMs =
                 SystemClock.elapsedRealtime() - initStartRealtimeMs
 
             val isSynthesizedOk = trial.speakInvoked && trial.speakCode == 0 &&
                 (trial.samples ?: 0L) > 0L
-            val isTrialSuccessful = trial.isSuccess && isSynthesizedOk
+            val firstAcceptedByCriteria = evaluateHexTrialCandidateAcceptance(
+                initCode = trial.initCode,
+                voiceCode = trial.voiceCode,
+                speakInvoked = trial.speakInvoked,
+                speakCode = trial.speakCode,
+                initErrorCode = trial.initErrorCode,
+                hasLoadVoiceErrorEb = trial.hasLoadVoiceErrorEb
+            )
+            val isTrialSuccessful = (trial.isSuccess && isSynthesizedOk) ||
+                firstAcceptedByCriteria
 
             var effectiveTrial = trial
             var isEffectiveSuccessful = isTrialSuccessful
-            val altCandidates = pkgResolution.candidateHexFiles.ifEmpty {
-                pkgResolution.supportFiles.filter {
-                    AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
-                        .matches(it.name)
-                }
+            val altCandidates = sortedTrialHexes.ifEmpty {
+                listOfNotNull(matchedHexFile)
             }
-            // بند 1.6.188: سجّل فقط الملفات التي نُسخت أثناء التجربة، ولا
-            // تُلمس الملفات التي كانت موجودة قبلها.
-            val addedAltHexFiles = mutableListOf<
-                AcapelaAltHexTrialCleanup.AddedFile
-            >()
-            var winningAltName: String? = null
+            var winnerHexFile: File? = if (isTrialSuccessful) {
+                matchedHexFile
+            } else null
+
+            if (matchedHexFile != null &&
+                (altCandidates.size > 1 || pkgResolution.canResolveViaHexTrial)
+            ) {
+                val fp8First = AcapelaPackageResolver
+                    .shortHexFingerprintOfHex(matchedHexFile)
+                val ebTxt = trial.ebErrorCode?.toString() ?: "-"
+                val initErrTxt = trial.initErrorCode?.toString() ?: "-"
+                val resTxt = if (firstAcceptedByCriteria) "ok" else "fail"
+                val candName = matchedHexFile.name
+                Log.w(
+                    "LicenseTrial",
+                    "voice=$expectedSpeaker candidate=$candName " +
+                        "fp=$fp8First eb=$ebTxt initError=$initErrTxt " +
+                        "result=$resTxt"
+                )
+            }
+
             if (!isEffectiveSuccessful && altCandidates.size > 1) {
-                val maxAttempts = minOf(altCandidates.size, 3)
-                val deadlineMs = SystemClock.elapsedRealtime() + 3500L
-                for (idx in 1 until maxAttempts) {
-                    if (SystemClock.elapsedRealtime() >= deadlineMs) break
+                for (idx in 1 until altCandidates.size) {
                     val altHex = altCandidates[idx]
-                    val addedForThisAttempt = mutableListOf<
-                        AcapelaAltHexTrialCleanup.AddedFile
-                    >()
-                    AcapelaAltHexTrialCleanup.copyCandidate(
-                        verifiedDir, altHex, addedForThisAttempt
+                    val altReg = registrationForHexCandidate(
+                        altHex,
+                        regToUse ?: ""
                     )
-                    addedAltHexFiles.addAll(addedForThisAttempt)
+                    val altPkg = resolvedVerifiedPackage.copy(
+                        metadataFile = altHex,
+                        registration = altReg,
+                        regLength = altReg.length
+                    )
                     val altTrial = executeVoiceLoadTrial(
                         label = "AuthenticVoice (مرشح سداسي بديل ${idx + 1})",
                         runId = runId,
                         startedAtMs = startedAtMs,
-                        resolvedPackage = resolvedVerifiedPackage,
+                        resolvedPackage = altPkg,
                         iso3 = iso3,
-                        registration = regToUse ?: "",
+                        registration = altReg,
                         voiceMode = VOICE_MODE_HD,
                         probeText = dynamicProbe,
                         order = AcapelaSequenceOrder.UTF8_LANG_VOICE,
                         useRealCallback = true,
                         allowRetry = false,
-                        probeFiles = true
+                        probeFiles = true,
+                        explicitHexForLic = altHex
                     )
                     val altSynthOk = altTrial.speakInvoked &&
                         altTrial.speakCode == 0 &&
                         (altTrial.samples ?: 0L) > 0L
-                    if (altTrial.isSuccess && altSynthOk) {
+                    val altAccepted = evaluateHexTrialCandidateAcceptance(
+                        initCode = altTrial.initCode,
+                        voiceCode = altTrial.voiceCode,
+                        speakInvoked = altTrial.speakInvoked,
+                        speakCode = altTrial.speakCode,
+                        initErrorCode = altTrial.initErrorCode,
+                        hasLoadVoiceErrorEb = altTrial.hasLoadVoiceErrorEb
+                    )
+                    val fp8Alt = AcapelaPackageResolver
+                        .shortHexFingerprintOfHex(altHex)
+                    val ebAlt = altTrial.ebErrorCode?.toString() ?: "-"
+                    val initErrAlt = altTrial.initErrorCode?.toString() ?: "-"
+                    val resAlt = if (altAccepted || altSynthOk) {
+                        "ok"
+                    } else {
+                        "fail"
+                    }
+                    Log.w(
+                        "LicenseTrial",
+                        "voice=$expectedSpeaker candidate=${altHex.name} " +
+                            "fp=$fp8Alt eb=$ebAlt initError=$initErrAlt " +
+                            "result=$resAlt"
+                    )
+                    if ((altTrial.isSuccess && altSynthOk) || altAccepted) {
                         effectiveTrial = altTrial
                         isEffectiveSuccessful = true
-                        winningAltName = altHex.name
-                        // بند (ج): خدمة التجربة الأولى الفاشلة تُعامل كما
-                        // تُعامل في مسار الفشل تماماً قبل تجربة بديل آخر.
+                        winnerHexFile = altHex
+                        // خدمة التجربة السابقة الفاشلة تُغلق بأمان.
                         releaseFailedTrialService(trial.managedService)
                         break
                     } else {
                         releaseFailedTrialService(altTrial.managedService)
-                        // لا تُترك نسخة مرشح فاشل في مجلد الصوت أثناء
-                        // المحاولة التالية حتى لا يعود التعدد للظهور.
-                        AcapelaAltHexTrialCleanup.restoreAll(
-                            addedForThisAttempt
-                        )
                     }
                 }
-            }
-            if (isEffectiveSuccessful && winningAltName != null) {
-                AcapelaAltHexTrialCleanup.keepWinner(
-                    winningAltName!!, addedAltHexFiles
-                )
-            } else if (!isEffectiveSuccessful) {
-                AcapelaAltHexTrialCleanup.restoreAll(addedAltHexFiles)
             }
 
             lastTrialSucceeded.set(isEffectiveSuccessful)
@@ -4892,17 +5019,15 @@ internal class AcapelaHostSession(
                 consecutiveTrialFailures.remove(voiceKey)
                 isolatedVoices.remove(voiceKey)
                 failedTrialKey = null
-                val winnerHexFile = winningAltName?.let {
-                    File(verifiedDir, it)
-                } ?: matchedHexFile
-                if (winnerHexFile != null && winnerHexFile.isFile) {
-                    AcapelaPackageResolver.pruneUnselectedHexFiles(
+                val chosenHex = winnerHexFile ?: matchedHexFile
+                if (chosenHex != null && chosenHex.isFile) {
+                    AcapelaPackageResolver.saveLicenseChoice(
                         verifiedDir,
-                        winnerHexFile
+                        chosenHex
                     )
                     AcapelaPackageResolver.recordVerifiedHexFingerprint(
                         verifiedDir,
-                        winnerHexFile
+                        chosenHex
                     )
                 }
                 AcapelaVoiceDiagnostics.clearLastRealSpeechFailure(context)
@@ -5050,6 +5175,12 @@ internal class AcapelaHostSession(
                     runId = runId,
                     trial = effectiveTrial
                 )
+                if (pkgResolution.canResolveViaHexTrial) {
+                    return HostResult.failure(
+                        "MULTIPLE_CANDIDATES",
+                        pkgResolution.diagnosticReason
+                    )
+                }
                 return HostResult.failure(
                     "VOICE_LOAD_FAILED",
                     "فشل تحميل صوت Acapela (runId=$runId): " +

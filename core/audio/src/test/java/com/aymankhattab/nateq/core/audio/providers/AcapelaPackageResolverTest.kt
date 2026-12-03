@@ -1060,4 +1060,79 @@ class AcapelaPackageResolverTest {
         )
         assertEquals("0x004481f9", resolved.hexFile?.name)
     }
+
+    @Test
+    fun sortHexCandidatesForTrial_ordersNewestFirstThenNameAscending() {
+        val dir = tempDir("sort_hex")
+        val fOldB = File(dir, "0x0065b589").apply {
+            writeText("b")
+            setLastModified(1000L)
+        }
+        val fNew = File(dir, "0x00999999").apply {
+            writeText("c")
+            setLastModified(5000L)
+        }
+        val fOldA = File(dir, "0x00425df5").apply {
+            writeText("a")
+            setLastModified(1000L)
+        }
+        val sorted = AcapelaPackageResolver.sortHexCandidatesForTrial(
+            listOf(fOldB, fOldA, fNew)
+        )
+        assertEquals(
+            listOf("0x00999999", "0x00425df5", "0x0065b589"),
+            sorted.map { it.name }
+        )
+    }
+
+    @Test
+    fun saveLicenseChoice_enablesUniqueResolutionOnSubsequentCalls() {
+        val voiceDir = tempDir("willsad_choice")
+        File(voiceDir, "en_us_will_22k_ns.bvcu.ini").writeText(
+            "SLV \"will_ns/will_22k_ns.bvcu\" [ FILE ]\n" +
+                "VOICE \"WillSad\"\n"
+        )
+        File(voiceDir, "en_us_will_22k_ns.bvcu.inf")
+            .writeText(sampleInf("WillSad"))
+        File(voiceDir, "will_ns").mkdirs()
+        File(voiceDir, "will_ns/will_22k_ns.bvcu")
+            .writeBytes(ByteArray(128))
+        val c1 = File(voiceDir, "0x00425df5").apply {
+            writeBytes(ByteArray(32) { 0x11 })
+        }
+        val c2 = File(voiceDir, "0x004481f9").apply {
+            writeBytes(ByteArray(32) { 0x22 })
+        }
+        assertTrue(c1.isFile && c2.isFile)
+
+        // قبل الحسم: MULTIPLE_CANDIDATES لكنه قابل للتجربة وليس فشلاً نهائياً
+        AcapelaPackageResolver.invalidateCache()
+        val pending = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "WillSad"
+        )
+        assertEquals(
+            AcapelaPackageResolver.ResolutionStatus.MULTIPLE_CANDIDATES,
+            pending.status
+        )
+        assertTrue(pending.canResolveViaHexTrial)
+        assertEquals(2, pending.candidateHexFiles.size)
+
+        // حفظ المرشح المعتمد في license.choice يُحسم فوراً من المرة التالية
+        val savedFp = AcapelaPackageResolver.saveLicenseChoice(voiceDir, c1)
+        assertNotNull(savedFp)
+        assertEquals(
+            savedFp,
+            AcapelaPackageResolver.readLicenseChoice(voiceDir)
+        )
+
+        AcapelaPackageResolver.invalidateCache()
+        val chosen = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "WillSad",
+            forceRetry = true
+        )
+        assertTrue(chosen.isSuccess)
+        assertEquals("0x00425df5", chosen.hexFile?.name)
+    }
 }

@@ -752,6 +752,10 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.203 — كتابة ملف الترخيص بمسار lic الذي تطلبه المكتبة، وحسم مرشحي الترخيص بالتجربة، وتجهيز userdicos
+  • Created &lt;voice&gt;.bvcu.lic from the matched license file before every nInit, logging fingerprint and size while backing up any prior .lic in licenses-backup/ and leaving 0x originals untouched.
+  • Resolved multiple 0x license candidates by ordered trial instead of failing early, saving the accepted choice in license.choice and logging [LicenseTrial] telemetry per candidate.
+  • Prepared the userdicos/ directory for each voice by copying .userdico files without deleting originals, and added the Voice Loading Inputs section to diagnostics.
 1.6.202 — ثبات سرعة النطق في مسار الطوارئ وربط الإنجليزية بصوت إنجليزي مثبت
   • Preserved user speech rate on the single-segment emergency path to match multi-segment behavior, with [EmergencyRate] telemetry.
   • Auto-repaired uninstalled language voices to the first installed voice for that language with persistence, and prevented English segments from falling back to an Arabic voice.

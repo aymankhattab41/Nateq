@@ -14,6 +14,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -89,6 +90,125 @@ object AcapelaVoiceImporter {
         data class Failed(val message: String) : NativeVerification()
 
         data class Unavailable(val reason: String) : NativeVerification()
+    }
+
+    /**
+     * حساب البصمة المختصرة (8 أحرف hex) لمحتوى ملف دون تسريب أي بايت.
+     */
+    internal fun shortHexFingerprint(file: File): String {
+        val bytes = runCatching { file.readBytes() }.getOrNull()
+            ?: return "00000000"
+        return runCatching {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.digest(bytes).take(4).joinToString("") { b: Byte ->
+                "%02x".format(b)
+            }
+        }.getOrDefault("00000000")
+    }
+
+    /**
+     * بند 1: إنشاء ملف الترخيص بمسار `.lic` الذي تطلبه المكتبة نفسها
+     * (`iniFile.path.dropLast(3) + "lic"`). يحفظ نسخة احتياطية من أي ملف
+     * سابق في `licenses-backup/` ولا يحذف ملفات `0x*` الأصلية ولا يعدّلها.
+     */
+    fun ensureEngineLicenseFile(
+        voiceDir: File,
+        iniFile: File?,
+        licenseFile: File?
+    ): File? {
+        if (iniFile == null || licenseFile == null || !licenseFile.isFile) {
+            return null
+        }
+        val iniPath = iniFile.path
+        if (iniPath.length <= 3) return null
+        val dest = File(iniPath.dropLast(3) + "lic")
+        val srcFp = shortHexFingerprint(licenseFile)
+        val srcSize = licenseFile.length()
+        if (dest.isFile && dest.length() == srcSize &&
+            shortHexFingerprint(dest) == srcFp
+        ) {
+            return dest
+        }
+        runCatching {
+            if (dest.exists() && dest.isFile) {
+                val backupDir = File(voiceDir, "licenses-backup").apply {
+                    mkdirs()
+                }
+                val stamp = System.currentTimeMillis()
+                val backupFile = File(backupDir, "${dest.name}.$stamp.bak")
+                dest.copyTo(backupFile, overwrite = true)
+            }
+            dest.parentFile?.mkdirs()
+            licenseFile.copyTo(dest, overwrite = true)
+            Log.i(
+                "EngineLicense",
+                "ini=${iniFile.name} lic=${dest.name} " +
+                    "size=${dest.length()} from=${licenseFile.name} fp=$srcFp"
+            )
+        }.onFailure { e ->
+            Log.w(TAG, "فشل كتابة ملف رخصة ${dest.name}: ${e.message}")
+        }
+        return if (dest.isFile) dest else null
+    }
+
+    /**
+     * بند 3: إنشاء مجلد `userdicos/` داخل مجلد الصوت ونسخ كل ملف
+     * `.userdico` من جذر الصوت إليه (نسخاً لا نقلاً، مع إبقاء الأصل).
+     */
+    fun ensureVoiceUserdicos(
+        voiceDir: File,
+        extraSourceRoot: File? = null
+    ) {
+        if (!voiceDir.isDirectory) return
+        val userdicosDir = File(voiceDir, "userdicos").apply { mkdirs() }
+        val sources = mutableListOf<File>()
+        voiceDir.listFiles()?.filter {
+            it.isFile && it.name.endsWith(".userdico", ignoreCase = true)
+        }?.let { sources.addAll(it) }
+        if (extraSourceRoot != null && extraSourceRoot.isDirectory) {
+            extraSourceRoot.listFiles()?.filter {
+                it.isFile && it.name.endsWith(".userdico", ignoreCase = true)
+            }?.let { sources.addAll(it) }
+        }
+        for (src in sources.distinctBy { it.name.lowercase(Locale.ROOT) }) {
+            val dst = File(userdicosDir, src.name)
+            val alreadySame = dst.isFile && dst.length() == src.length()
+            if (!alreadySame) {
+                runCatching {
+                    src.copyTo(dst, overwrite = true)
+                }
+            }
+        }
+    }
+
+    private fun prepareUserdicosAcrossTree(treeRoot: File) {
+        if (!treeRoot.isDirectory) return
+        val candidates = treeRoot.walkTopDown().maxDepth(5).filter { d ->
+            d.isDirectory &&
+                !d.name.equals("userdicos", ignoreCase = true) &&
+                !d.name.equals("licenses-backup", ignoreCase = true) &&
+                d.listFiles()?.any { f ->
+                    f.isFile && (
+                        f.extension.equals("ini", ignoreCase = true) ||
+                            f.extension.equals("inf", ignoreCase = true) ||
+                            f.name.endsWith(".userdico", ignoreCase = true)
+                        )
+                } == true
+        }.toList()
+        for (dir in candidates) {
+            val hasRootUserdico = dir.listFiles()?.any {
+                it.isFile && it.name.endsWith(".userdico", ignoreCase = true)
+            } == true
+            val hasConfig = dir.listFiles()?.any {
+                it.isFile && (
+                    it.extension.equals("ini", ignoreCase = true) ||
+                        it.extension.equals("inf", ignoreCase = true)
+                    )
+            } == true
+            if (hasRootUserdico || hasConfig) {
+                ensureVoiceUserdicos(dir)
+            }
+        }
     }
 
     /**
@@ -218,6 +338,7 @@ object AcapelaVoiceImporter {
             val tvdIni = tvd.listFiles()?.firstOrNull {
                 it.isFile && it.extension.equals("ini", ignoreCase = true)
             }
+            ensureVoiceUserdicos(tvd)
             val localRegs = tvd.listFiles { f ->
                 f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
                     .matches(f.name)
@@ -231,7 +352,8 @@ object AcapelaVoiceImporter {
                         voiceDir = tvd,
                         yamlFile = tvdYaml,
                         iniFile = tvdIni
-                    ).first
+                    ).first ?: AcapelaPackageResolver
+                        .sortHexCandidatesForTrial(localRegs).firstOrNull()
                 allRegs.size == 1 -> allRegs.first()
                 allRegs.size > 1 ->
                     AcapelaPackageResolver.resolveHexCandidateDetailed(
@@ -251,14 +373,11 @@ object AcapelaVoiceImporter {
                     }
                 }
                 if (destReg.isFile) {
-                    AcapelaPackageResolver.pruneUnselectedHexFiles(
-                        tvd,
-                        destReg
-                    )
                     AcapelaPackageResolver.recordVerifiedHexFingerprint(
                         tvd,
                         destReg
                     )
+                    ensureEngineLicenseFile(tvd, tvdIni, destReg)
                 }
             }
         }
@@ -630,6 +749,7 @@ object AcapelaVoiceImporter {
                 if (copied > 0) {
                     copyMatchingConfigsToTree(tempUnpack, targetVoiceDir)
                     copyMatchingConfigsToTree(tempUnpack, baseDir)
+                    prepareUserdicosAcrossTree(targetVoiceDir)
                     Log.i(
                         TAG,
                         "نسخ MultiTTS حرفي: $copied ملفاً تحت " +
@@ -878,16 +998,26 @@ object AcapelaVoiceImporter {
                         }
                     }
                     if (destHex.isFile) {
-                        AcapelaPackageResolver.pruneUnselectedHexFiles(
-                            targetDir,
-                            destHex
-                        )
                         AcapelaPackageResolver.recordVerifiedHexFingerprint(
                             targetDir,
                             destHex
                         )
+                        ensureEngineLicenseFile(
+                            targetDir,
+                            targetIniFile,
+                            destHex
+                        )
                     }
+                } else {
+                    val fallbackLic = AcapelaPackageResolver
+                        .sortHexCandidatesForTrial(localHexFiles).firstOrNull()
+                    ensureEngineLicenseFile(
+                        targetDir,
+                        targetIniFile,
+                        fallbackLic
+                    )
                 }
+                ensureVoiceUserdicos(targetDir)
 
                 AcapelaVoiceManifest.normalizeExtensionsCase(targetDir)
             }
@@ -1232,6 +1362,7 @@ object AcapelaVoiceImporter {
                         File(baseDir, "voice")
                     )
                     copyMatchingConfigsToTree(sourceDir, baseDir)
+                    prepareUserdicosAcrossTree(File(baseDir, "voice"))
                     notifyStorageChanged(context)
                     return@withContext finishImport(
                         context = context,
@@ -1252,6 +1383,7 @@ object AcapelaVoiceImporter {
                         File(baseDir, "voice/acapela")
                     )
                     copyMatchingConfigsToTree(sourceDir, baseDir)
+                    prepareUserdicosAcrossTree(File(baseDir, "voice/acapela"))
                     notifyStorageChanged(context)
                     return@withContext finishImport(
                         context = context,
@@ -1384,16 +1516,19 @@ object AcapelaVoiceImporter {
                         }
                     }
                     if (destHex.isFile) {
-                        AcapelaPackageResolver.pruneUnselectedHexFiles(
-                            target,
-                            destHex
-                        )
                         AcapelaPackageResolver.recordVerifiedHexFingerprint(
                             target,
                             destHex
                         )
+                        ensureEngineLicenseFile(target, dirIniFile, destHex)
                     }
+                } else {
+                    val fallbackLic = AcapelaPackageResolver
+                        .sortHexCandidatesForTrial(localDirHexes)
+                        .firstOrNull()
+                    ensureEngineLicenseFile(target, dirIniFile, fallbackLic)
                 }
+                ensureVoiceUserdicos(target)
             }
 
             // سطر 1088: لا تنسخ أول config.yaml عشوائياً إلى الجذر؛

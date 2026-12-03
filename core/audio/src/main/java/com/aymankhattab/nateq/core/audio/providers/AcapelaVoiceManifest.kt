@@ -2326,6 +2326,11 @@ object AcapelaVoiceManifest {
             )
             return null
         }
+        return readHexKeyFile(hexFile)
+    }
+
+    /** استخراج بيانات التسجيل من ملف 0x محدد دون اختيار عشوائي. */
+    fun readHexKeyFile(hexFile: File): String? {
         diagLog("[فحص المفتاح] فحص الملف: ${hexFile.absolutePath}")
         if (!hexFile.exists()) {
             diagLog(

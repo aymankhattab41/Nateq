@@ -641,11 +641,14 @@ object AcapelaVoiceDiagnostics {
                 AcapelaPackageResolver.ResolutionStatus.SPEAKER_MISMATCH ->
                 VoiceVerificationState.INCOMPATIBLE_INI
             !pkgRes.isSuccess && pkgRes.status ==
-                AcapelaPackageResolver.ResolutionStatus.MULTIPLE_CANDIDATES ->
+                AcapelaPackageResolver.ResolutionStatus.MULTIPLE_CANDIDATES &&
+                !pkgRes.canResolveViaHexTrial ->
                 VoiceVerificationState.CONFLICT
             !pkgRes.isSuccess && pkgRes.status ==
                 AcapelaPackageResolver.ResolutionStatus.METADATA_CONFLICT ->
                 VoiceVerificationState.INCOMPATIBLE_INI
+            pkgRes.canResolveViaHexTrial && ini != null ->
+                VoiceVerificationState.AUTHENTIC_READY
             pkgRes.isSuccess && ini != null ->
                 VoiceVerificationState.AUTHENTIC_READY
             discovery.state ==
@@ -698,7 +701,11 @@ object AcapelaVoiceDiagnostics {
                 )
             }
             AcapelaVoiceManifest.IniDiscoveryState.AUTHENTIC -> {
-                if (!pkgRes.isSuccess) {
+                if (!pkgRes.isSuccess && pkgRes.canResolveViaHexTrial) {
+                    checked += "hex-candidates=" +
+                        "${pkgRes.candidateHexFiles.size} " +
+                        "(بانتظار الحسم بالتجربة)"
+                } else if (!pkgRes.isSuccess) {
                     val dep = when (pkgRes.status) {
                         AcapelaPackageResolver.ResolutionStatus
                             .SPEAKER_MISMATCH -> "voice-mixing"
@@ -1721,6 +1728,101 @@ object AcapelaVoiceDiagnostics {
     }
 
     /**
+     * بند 4: قسم «مدخلات تحميل الصوت» لكل صوت — يعرض المسار الممرر إلى
+     * nInit، واسم ini، ومسار lic المتوقع ووجوده وحجمه وبصمته المختصرة،
+     * وملف 0x المصدر والمرشح المعتمد، وعدد ملفات 0x، ووجود مجلد userdicos.
+     */
+    fun buildVoiceLoadingInputsSection(
+        voiceDir: File?,
+        iniFile: File?,
+        expectedSpeakerHint: String = ""
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("=== مدخلات تحميل الصوت ===")
+        val nInitDir = voiceDir?.let { normalizeToUser0(it) }
+        val nInitArg = nInitDir?.absolutePath?.let { p ->
+            if (p.endsWith(File.separator)) p else "$p${File.separator}"
+        } ?: "غير محدد"
+        val effectiveIni = iniFile ?: voiceDir?.let { dir ->
+            dir.listFiles()?.firstOrNull {
+                it.isFile && it.extension.equals("ini", ignoreCase = true)
+            }
+        }
+        val licFile = expectedLicensePath(effectiveIni)
+        val licExists = licFile?.isFile == true
+        val licSize = if (licExists) licFile!!.length() else 0L
+        val licFp = if (licExists) {
+            AcapelaVoiceImporter.shortHexFingerprint(licFile!!)
+        } else {
+            "-"
+        }
+        val hexFiles = voiceDir?.let { dir ->
+            if (dir.isDirectory) {
+                dir.listFiles { f ->
+                    f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                        .matches(f.name) && f.length() > 0L
+                }?.sortedBy { it.name }.orEmpty()
+            } else emptyList()
+        }.orEmpty()
+        val pkgRes = if (voiceDir?.isDirectory == true) {
+            runCatching {
+                AcapelaPackageResolver.resolvePackage(
+                    voiceDir = voiceDir,
+                    expectedSpeakerHint = expectedSpeakerHint
+                )
+            }.getOrNull()
+        } else null
+        val choiceFp = AcapelaPackageResolver.readLicenseChoice(voiceDir)
+        val sourceHex = pkgRes?.hexFile
+            ?: voiceDir?.let {
+                AcapelaVoiceManifest.findHexRegistrationFile(
+                    it,
+                    expectedSpeakerHint
+                )
+            }
+            ?: hexFiles.firstOrNull()
+        val sourceFp = if (sourceHex != null && sourceHex.isFile) {
+            AcapelaVoiceImporter.shortHexFingerprint(sourceHex)
+        } else {
+            "-"
+        }
+        val userdicosDir = voiceDir?.let { File(it, "userdicos") }
+        val userdicosExists = userdicosDir?.isDirectory == true
+        val userdicoCount = if (userdicosExists) {
+            userdicosDir!!.listFiles { f ->
+                f.isFile && f.name.endsWith(".userdico", ignoreCase = true)
+            }?.size ?: 0
+        } else {
+            0
+        }
+
+        sb.appendLine(
+            "- المسار الممرر إلى nInit: ${redactSensitiveLine(nInitArg)}"
+        )
+        sb.appendLine(
+            "- اسم ini: ${effectiveIni?.name ?: "غير محدد"}"
+        )
+        val licPath = licFile?.absolutePath ?: "غير محدد"
+        val licState = if (licExists) "نعم" else "لا"
+        sb.appendLine(
+            "- مسار الرخصة المتوقع: $licPath | موجود=$licState | " +
+                "حجم=$licSize بايت | بصمة=$licFp"
+        )
+        sb.appendLine(
+            "- ملف 0x المصدر: ${sourceHex?.name ?: "غير محدد"} " +
+                "(بصمة=$sourceFp | " +
+                "المرشح المعتمد=${choiceFp ?: "بانتظار التجربة"})"
+        )
+        sb.appendLine("- عدد ملفات 0x في المجلد: ${hexFiles.size}")
+        val udState = if (userdicosExists) "نعم" else "لا"
+        sb.appendLine(
+            "- مجلد userdicos: موجود=$udState " +
+                "(ملفات=.userdico عدد=$userdicoCount)"
+        )
+        return sb.toString().trimEnd()
+    }
+
+    /**
      * تقرير تشخيصي كامل لصوت واحد: المجلدات والرخصة والسجل.
      * لا يُدرج محتوى التسجيل إطلاقاً — طوله فقط.
      */
@@ -1828,6 +1930,13 @@ object AcapelaVoiceDiagnostics {
             "- ملف $TEMPORARY_FILE_NAME: — ${existsLabel(temporary)}"
         )
         sb.appendLine("- طول التسجيل: $registrationText")
+        sb.appendLine(
+            buildVoiceLoadingInputsSection(
+                voiceDir = voiceDir,
+                iniFile = configFile,
+                expectedSpeakerHint = ""
+            )
+        )
         sb.appendLine("- ملفات مجلد الصوت:")
         inventory(voiceDir).forEach { item ->
             sb.appendLine("  - ${redactSensitiveLine(item)}")
@@ -3336,6 +3445,13 @@ object AcapelaVoiceDiagnostics {
                 )
                 reportSb.appendLine("اللغة: ${voice.locale}")
                 reportSb.appendLine("المجلد: ${voice.dir.absolutePath}")
+                reportSb.appendLine(
+                    buildVoiceLoadingInputsSection(
+                        voiceDir = voice.dir,
+                        iniFile = voice.configFile,
+                        expectedSpeakerHint = speaker
+                    )
+                )
 
                 // 1. التحقق
                 val verification = if (voice.dir.exists() &&

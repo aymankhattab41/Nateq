@@ -1974,4 +1974,43 @@ class AcapelaVoiceDiagnosticsTest {
         assertTrue(out.contains("/data/voices/0x00425df5"))
         assertTrue(out.contains("rc=-1"))
     }
+
+    @Test
+    fun buildVoiceLoadingInputsSection_showsLicUserdicosAndRedactsSecrets() {
+        val voiceDir = tempDir().resolve("ar_sa_mehdi_22k_ns").apply {
+            mkdirs()
+        }
+        val iniFile = File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.ini").apply {
+            writeText("VOICE \"Mehdi\"\n")
+        }
+        val hex1 = File(voiceDir, "0x004481f9").apply {
+            writeBytes("SECRET_REG_VALUE_12345".toByteArray())
+        }
+        File(voiceDir, "0x00425df5").apply {
+            writeBytes("OTHER_SECRET_999".toByteArray())
+        }
+        AcapelaVoiceImporter.ensureEngineLicenseFile(
+            voiceDir = voiceDir,
+            iniFile = iniFile,
+            licenseFile = hex1
+        )
+        AcapelaPackageResolver.saveLicenseChoice(voiceDir, hex1)
+        File(voiceDir, "userdicos").mkdirs()
+        File(voiceDir, "userdicos/ara-sau.userdico").writeText("dico")
+
+        val section = AcapelaVoiceDiagnostics.buildVoiceLoadingInputsSection(
+            voiceDir = voiceDir,
+            iniFile = iniFile,
+            expectedSpeakerHint = "Mehdi"
+        )
+        assertTrue(section.contains("=== مدخلات تحميل الصوت ==="))
+        assertTrue(section.contains("المسار الممرر إلى nInit"))
+        assertTrue(section.contains("اسم ini: ar_sa_mehdi_22k_ns.bvcu.ini"))
+        assertTrue(section.contains("ar_sa_mehdi_22k_ns.bvcu.lic | موجود=نعم"))
+        assertTrue(section.contains("عدد ملفات 0x في المجلد: 2"))
+        assertTrue(section.contains("مجلد userdicos: موجود=نعم"))
+        assertTrue(section.contains("عدد=1"))
+        assertFalse(section.contains("SECRET_REG_VALUE_12345"))
+        assertFalse(section.contains("OTHER_SECRET_999"))
+    }
 }

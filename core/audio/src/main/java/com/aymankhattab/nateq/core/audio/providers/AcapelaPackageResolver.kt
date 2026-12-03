@@ -63,6 +63,12 @@ object AcapelaPackageResolver {
         val isSuccess: Boolean
             get() = status == ResolutionStatus.SUCCESS
 
+        /** عند تعدد 0x دون حسم: يمرّ للتجربة ولا يُسقط الصوت. */
+        val canResolveViaHexTrial: Boolean
+            get() = status == ResolutionStatus.MULTIPLE_CANDIDATES &&
+                authenticIni != null &&
+                candidateHexFiles.size > 1
+
         /** توافق خلفي مع الكود القائم: يمثل جذر محرك التنفيذ الأصلي. */
         val voiceDir: File
             get() = nativeEngineSearchRoot
@@ -467,6 +473,44 @@ object AcapelaPackageResolver {
     }
 
     const val HEX_FINGERPRINT_FILE = ".hex_fingerprint"
+    const val LICENSE_CHOICE_FILE = "license.choice"
+
+    /** ترتيب مرشحي الترخيص السداسي: الأحدث تعديلاً أولاً ثم الاسم تصاعدياً. */
+    fun sortHexCandidatesForTrial(candidates: List<File>): List<File> =
+        candidates.sortedWith(
+            compareByDescending<File> {
+                runCatching { it.lastModified() }.getOrDefault(0L)
+            }.thenBy { it.name.lowercase(Locale.ROOT) }
+        )
+
+    /** حفظ بصمة المرشح المقبول بالتجربة في `<voice>/license.choice`. */
+    fun saveLicenseChoice(voiceDir: File, hexFile: File): String? {
+        if (!voiceDir.isDirectory || !hexFile.isFile) return null
+        val shortFp = contentFingerprintOfHex(hexFile)
+        val full = fullSha256OfHex(hexFile)
+        runCatching {
+            File(voiceDir, LICENSE_CHOICE_FILE).writeText(
+                "fp=$shortFp\nsha256=$full\nfile=${hexFile.name}\n",
+                StandardCharsets.UTF_8
+            )
+            invalidateCache()
+        }
+        return shortFp
+    }
+
+    /** قراءة البصمة المحفوظة من `<voice>/license.choice` إن وُجدت. */
+    fun readLicenseChoice(voiceDir: File?): String? {
+        val f = voiceDir?.let { File(it, LICENSE_CHOICE_FILE) } ?: return null
+        if (!f.isFile || f.length() !in 1..4096) return null
+        val txt = runCatching {
+            f.readText(StandardCharsets.UTF_8)
+        }.getOrDefault("")
+        return Regex("""(?i)\b([0-9a-f]{8}|[0-9a-f]{64})\b""")
+            .find(txt)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
+    }
+
+    internal fun shortHexFingerprintOfHex(hexFile: File): String =
+        contentFingerprintOfHex(hexFile)
 
     private fun contentFingerprintOfHex(hexFile: File): String {
         val bytes = runCatching { hexFile.readBytes() }.getOrNull()
@@ -537,6 +581,17 @@ object AcapelaPackageResolver {
     ): Set<String> {
         val out = LinkedHashSet<String>()
         val fpRegex = Regex("""(?i)\b([0-9a-f]{8}|[0-9a-f]{64})\b""")
+        val choiceFile = voiceDir?.let { File(it, LICENSE_CHOICE_FILE) }
+        if (choiceFile != null && choiceFile.isFile &&
+            choiceFile.length() in 1..4096
+        ) {
+            val txt = runCatching {
+                choiceFile.readText(StandardCharsets.UTF_8)
+            }.getOrDefault("")
+            fpRegex.findAll(txt).forEach { m ->
+                out += m.groupValues[1].lowercase(Locale.ROOT)
+            }
+        }
         val fpFile = voiceDir?.let { File(it, HEX_FINGERPRINT_FILE) }
         if (fpFile != null && fpFile.isFile && fpFile.length() in 1..4096) {
             val txt = runCatching {
@@ -1508,6 +1563,7 @@ object AcapelaPackageResolver {
                     relation = PackageRelation.CO_LOCATED
                     hexDiagReason = diagReason
                 } else {
+                    val sorted = sortHexCandidatesForTrial(coLocatedHexList)
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
                         packageContainerRoot = packageContainerRoot,
@@ -1521,8 +1577,9 @@ object AcapelaPackageResolver {
                         hexFile = null,
                         registration = "",
                         relation = PackageRelation.CO_LOCATED,
-                        supportFiles = coLocatedHexList,
-                        diagnosticReason = diagReason.orEmpty()
+                        supportFiles = sorted,
+                        diagnosticReason = diagReason.orEmpty(),
+                        candidateHexFiles = sorted
                     )
                 }
             }
@@ -1544,6 +1601,7 @@ object AcapelaPackageResolver {
                     relation = PackageRelation.NESTED
                     hexDiagReason = diagReason
                 } else {
+                    val sorted = sortHexCandidatesForTrial(nestedHexList)
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
                         packageContainerRoot = packageContainerRoot,
@@ -1557,8 +1615,9 @@ object AcapelaPackageResolver {
                         hexFile = null,
                         registration = "",
                         relation = PackageRelation.NESTED,
-                        supportFiles = nestedHexList,
-                        diagnosticReason = diagReason.orEmpty()
+                        supportFiles = sorted,
+                        diagnosticReason = diagReason.orEmpty(),
+                        candidateHexFiles = sorted
                     )
                 }
             }
@@ -1580,6 +1639,7 @@ object AcapelaPackageResolver {
                     relation = PackageRelation.PARENT_CONTAINER
                     hexDiagReason = diagReason
                 } else {
+                    val sorted = sortHexCandidatesForTrial(parentHexList)
                     return ResolvedPackage(
                         status = ResolutionStatus.MULTIPLE_CANDIDATES,
                         packageContainerRoot = packageContainerRoot,
@@ -1593,8 +1653,9 @@ object AcapelaPackageResolver {
                         hexFile = null,
                         registration = "",
                         relation = PackageRelation.PARENT_CONTAINER,
-                        supportFiles = parentHexList,
-                        diagnosticReason = diagReason.orEmpty()
+                        supportFiles = sorted,
+                        diagnosticReason = diagReason.orEmpty(),
+                        candidateHexFiles = sorted
                     )
                 }
             }

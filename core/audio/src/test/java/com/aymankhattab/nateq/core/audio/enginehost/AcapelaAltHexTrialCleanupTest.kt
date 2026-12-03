@@ -115,4 +115,60 @@ class AcapelaAltHexTrialCleanupTest {
         assertEquals("original-content", existing.readText())
         assertEquals(listOf("0xSAME"), hexNames(voiceDir))
     }
+
+    @Test
+    fun detectInitErrorAndLoadVoiceEb_parsesInitError34AndLoadErrorEb() {
+        val lines = listOf(
+            "babParam.initError -34",
+            "tts_function_load_voice failed error - eb -25"
+        )
+        val (initErr, hasLoadEb) =
+            AcapelaHostSession.detectInitErrorAndLoadVoiceEb(
+                lines = lines,
+                ebCode = null
+            )
+        assertEquals(-34, initErr)
+        assertTrue(hasLoadEb)
+
+        val clean = AcapelaHostSession.detectInitErrorAndLoadVoiceEb(
+            lines = listOf("check license done", "voice loaded ok"),
+            ebCode = null
+        )
+        assertEquals(null, clean.first)
+        assertFalse(clean.second)
+    }
+
+    @Test
+    fun evaluateHexTrialCandidateAcceptance_rejectsInit34AndLoadEb() {
+        assertFalse(
+            AcapelaHostSession.evaluateHexTrialCandidateAcceptance(
+                initCode = 0,
+                voiceCode = 0,
+                speakInvoked = true,
+                speakCode = 0,
+                initErrorCode = -34,
+                hasLoadVoiceErrorEb = false
+            )
+        )
+        assertFalse(
+            AcapelaHostSession.evaluateHexTrialCandidateAcceptance(
+                initCode = 0,
+                voiceCode = 0,
+                speakInvoked = true,
+                speakCode = 0,
+                initErrorCode = null,
+                hasLoadVoiceErrorEb = true
+            )
+        )
+        assertTrue(
+            AcapelaHostSession.evaluateHexTrialCandidateAcceptance(
+                initCode = 0,
+                voiceCode = 0,
+                speakInvoked = true,
+                speakCode = 0,
+                initErrorCode = 0,
+                hasLoadVoiceErrorEb = false
+            )
+        )
+    }
 }
