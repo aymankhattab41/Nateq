@@ -1135,4 +1135,37 @@ class AcapelaPackageResolverTest {
         assertTrue(chosen.isSuccess)
         assertEquals("0x00425df5", chosen.hexFile?.name)
     }
+
+    @Test
+    fun saveLicenseChoiceNone_persistsNoneAndKeepsMatrixRetryPossible() {
+        val voiceDir = tempDir("willsad_none_choice")
+        File(voiceDir, "en_us_will_22k_ns.bvcu.ini").writeText(
+            "SLV \"will_ns/will_22k_ns.bvcu\" [ FILE ]\n" +
+                "VOICE \"WillSad\"\n"
+        )
+        File(voiceDir, "en_us_will_22k_ns.bvcu.inf")
+            .writeText(sampleInf("WillSad"))
+        File(voiceDir, "will_ns").mkdirs()
+        File(voiceDir, "will_ns/will_22k_ns.bvcu")
+            .writeBytes(ByteArray(128))
+        File(voiceDir, "0x00425df5").writeBytes(ByteArray(24) { 0x11 })
+        File(voiceDir, "0x004481f9").writeBytes(ByteArray(24) { 0x22 })
+        File(voiceDir, "0x0065b589").writeBytes(ByteArray(24) { 0x33 })
+
+        AcapelaPackageResolver.saveLicenseChoiceNone(voiceDir)
+        assertEquals("none", AcapelaPackageResolver.readLicenseChoice(voiceDir))
+
+        AcapelaPackageResolver.invalidateCache()
+        val res = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "WillSad",
+            forceRetry = true
+        )
+        assertEquals(
+            AcapelaPackageResolver.ResolutionStatus.MULTIPLE_CANDIDATES,
+            res.status
+        )
+        assertTrue(res.canResolveViaHexTrial)
+        assertEquals(3, res.candidateHexFiles.size)
+    }
 }

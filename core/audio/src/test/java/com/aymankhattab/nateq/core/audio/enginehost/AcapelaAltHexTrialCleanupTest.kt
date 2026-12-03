@@ -171,4 +171,55 @@ class AcapelaAltHexTrialCleanupTest {
             )
         )
     }
+
+    @Test
+    fun buildLicenseMatrixVariants_ordersThreeCandidatesThenNone() {
+        val dir = tempFolder.newFolder("matrix_voice")
+        val f3 = File(dir, "0x0065b589").apply { writeBytes(ByteArray(8)) }
+        val f1 = File(dir, "0x00425df5").apply { writeBytes(ByteArray(8)) }
+        val f2 = File(dir, "0x004481f9").apply { writeBytes(ByteArray(8)) }
+
+        val variants = AcapelaHostSession.buildLicenseMatrixVariants(
+            voiceDir = dir,
+            baseContainer = dir,
+            sortedCandidates = listOf(f3, f1, f2)
+        )
+        assertEquals(
+            listOf("0x00425df5", "0x004481f9", "0x0065b589", "none"),
+            variants.map { it.variantName }
+        )
+        assertFalse(variants[0].isNone)
+        assertTrue(variants[3].isNone)
+    }
+
+    @Test
+    fun isLicenseMatrixVariantAccepted_requiresNonNegEbAndNon34InitErr() {
+        assertFalse(
+            AcapelaHostSession.isLicenseMatrixVariantAccepted(
+                initCode = 0,
+                voiceCode = 0,
+                ebErrorCode = -25,
+                initErrorCode = 0,
+                hasLoadVoiceErrorEb = false
+            )
+        )
+        assertFalse(
+            AcapelaHostSession.isLicenseMatrixVariantAccepted(
+                initCode = 0,
+                voiceCode = 0,
+                ebErrorCode = 0,
+                initErrorCode = -34,
+                hasLoadVoiceErrorEb = false
+            )
+        )
+        assertTrue(
+            AcapelaHostSession.isLicenseMatrixVariantAccepted(
+                initCode = 0,
+                voiceCode = 0,
+                ebErrorCode = 0,
+                initErrorCode = 0,
+                hasLoadVoiceErrorEb = false
+            )
+        )
+    }
 }

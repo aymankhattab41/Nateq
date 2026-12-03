@@ -752,6 +752,10 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.204 — مصفوفة تجربة الترخيص لكل صوت، وكتابة lic مضمونة، وWillSad بلا حجب
+  • Wrote &lt;voice&gt;.bvcu.lic before every nInit with post-write verification, [EngineLicense] readback log, and explicit failure reason on write error.
+  • Executed a four-variant loading matrix per voice (three 0x candidates then no license, safely backed up and restored) with [LicenseTrial] telemetry and saved license.choice.
+  • Prevented MULTIPLE_CANDIDATES from blocking WillSad, added cross-voice license comparison diagnostics, and decoded initError via babileErrorName.
 1.6.203 — كتابة ملف الترخيص بمسار lic الذي تطلبه المكتبة، وحسم مرشحي الترخيص بالتجربة، وتجهيز userdicos
   • Created &lt;voice&gt;.bvcu.lic from the matched license file before every nInit, logging fingerprint and size while backing up any prior .lic in licenses-backup/ and leaving 0x originals untouched.
   • Resolved multiple 0x license candidates by ordered trial instead of failing early, saving the accepted choice in license.choice and logging [LicenseTrial] telemetry per candidate.

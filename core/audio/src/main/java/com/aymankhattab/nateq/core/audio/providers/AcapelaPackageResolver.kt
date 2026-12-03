@@ -498,6 +498,18 @@ object AcapelaPackageResolver {
         return shortFp
     }
 
+    /** حفظ `none` في `<voice>/license.choice` عند فشل المحاولات الأربع. */
+    fun saveLicenseChoiceNone(voiceDir: File) {
+        if (!voiceDir.isDirectory) return
+        runCatching {
+            File(voiceDir, LICENSE_CHOICE_FILE).writeText(
+                "fp=none\n",
+                StandardCharsets.UTF_8
+            )
+            invalidateCache()
+        }
+    }
+
     /** قراءة البصمة المحفوظة من `<voice>/license.choice` إن وُجدت. */
     fun readLicenseChoice(voiceDir: File?): String? {
         val f = voiceDir?.let { File(it, LICENSE_CHOICE_FILE) } ?: return null
@@ -505,6 +517,9 @@ object AcapelaPackageResolver {
         val txt = runCatching {
             f.readText(StandardCharsets.UTF_8)
         }.getOrDefault("")
+        if (Regex("""(?im)^(?:fp\s*=\s*)?none\s*$""").containsMatchIn(txt)) {
+            return "none"
+        }
         return Regex("""(?i)\b([0-9a-f]{8}|[0-9a-f]{64})\b""")
             .find(txt)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
     }

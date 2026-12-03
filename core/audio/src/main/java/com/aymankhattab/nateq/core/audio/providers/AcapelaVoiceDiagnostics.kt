@@ -1727,15 +1727,32 @@ object AcapelaVoiceDiagnostics {
         }
     }
 
+    const val ACAPELA_FORCE_MATRIX_FLAG_FILE =
+        "acapela_force_license_matrix.flag"
+    private const val BABILE_INIT_EX_34_NOTE =
+        "فحص الترخيص في JNI طبع check license done ثم رجع " +
+            "BABILE_initEx بـ -34، أي أن الرفض داخل تهيئة " +
+            "BABILE لا في غياب الملف"
+
+    fun diagSnapshotFile(context: Context, voiceId: String): File {
+        val safe = voiceId.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+        return File(context.cacheDir, "acapela_diag_snapshot_$safe.txt")
+    }
+
     /**
-     * بند 4: قسم «مدخلات تحميل الصوت» لكل صوت — يعرض المسار الممرر إلى
-     * nInit، واسم ini، ومسار lic المتوقع ووجوده وحجمه وبصمته المختصرة،
-     * وملف 0x المصدر والمرشح المعتمد، وعدد ملفات 0x، ووجود مجلد userdicos.
+     * بند 1 و 2: قسم «مدخلات تحميل الصوت» لكل صوت — يعرض المسار الممرر إلى
+     * nInit، واسم ini، ومسار lic المتوقع ووجوده وحجمه وبصمته المختصرة
+     * مع سبب فشل الكتابة عند عدم الوجود، وكل ملفات 0x وبصماتها، واستدعاء
+     * setLicense، وطول وبصمة بارام config.yaml، ووجود مجلد userdicos.
      */
     fun buildVoiceLoadingInputsSection(
         voiceDir: File?,
         iniFile: File?,
-        expectedSpeakerHint: String = ""
+        expectedSpeakerHint: String = "",
+        setLicenseCalled: Boolean = false,
+        setLicenseCodeText: String =
+            "غير مطبق (AcattsandroidService يمرر عبر ctor + .lic)",
+        writeOutcome: AcapelaVoiceImporter.LicenseWriteOutcome? = null
     ): String {
         val sb = StringBuilder()
         sb.appendLine("=== مدخلات تحميل الصوت ===")
@@ -1749,6 +1766,8 @@ object AcapelaVoiceDiagnostics {
             }
         }
         val licFile = expectedLicensePath(effectiveIni)
+        val outcome = writeOutcome
+            ?: AcapelaVoiceImporter.lastLicenseWriteOutcome(voiceDir)
         val licExists = licFile?.isFile == true
         val licSize = if (licExists) licFile!!.length() else 0L
         val licFp = if (licExists) {
@@ -1764,6 +1783,13 @@ object AcapelaVoiceDiagnostics {
                 }?.sortedBy { it.name }.orEmpty()
             } else emptyList()
         }.orEmpty()
+        val hexSummaries = if (hexFiles.isEmpty()) {
+            "لا يوجد"
+        } else {
+            hexFiles.joinToString(", ") { hf ->
+                "${hf.name}=${AcapelaVoiceImporter.shortHexFingerprint(hf)}"
+            }
+        }
         val pkgRes = if (voiceDir?.isDirectory == true) {
             runCatching {
                 AcapelaPackageResolver.resolvePackage(
@@ -1786,6 +1812,12 @@ object AcapelaVoiceDiagnostics {
         } else {
             "-"
         }
+        val rawParam = voiceDir?.let {
+            AcapelaVoiceManifest.findConfigYamlWithParam(it)?.second
+                ?: AcapelaVoiceManifest.readParamFromConfigYaml(it)
+        }
+        val paramLen = rawParam?.length ?: 0
+        val paramFp = AcapelaVoiceImporter.shortTextFingerprint(rawParam)
         val userdicosDir = voiceDir?.let { File(it, "userdicos") }
         val userdicosExists = userdicosDir?.isDirectory == true
         val userdicoCount = if (userdicosExists) {
@@ -1804,22 +1836,157 @@ object AcapelaVoiceDiagnostics {
         )
         val licPath = licFile?.absolutePath ?: "غير محدد"
         val licState = if (licExists) "نعم" else "لا"
+        val writeReason = when {
+            licExists && outcome?.writeOk == true -> "كتابة=ok"
+            outcome != null && !outcome.writeOk ->
+                "كتابة=fail | سبب=${outcome.reason}"
+            !licExists -> "سبب=لم_تُنفَّذ_الكتابة_أو_ملف_المصدر_ناقص"
+            else -> "كتابة=موجود"
+        }
         sb.appendLine(
             "- مسار الرخصة المتوقع: $licPath | موجود=$licState | " +
-                "حجم=$licSize بايت | بصمة=$licFp"
+                "حجم=$licSize بايت | بصمة=$licFp | $writeReason"
         )
         sb.appendLine(
             "- ملف 0x المصدر: ${sourceHex?.name ?: "غير محدد"} " +
                 "(بصمة=$sourceFp | " +
                 "المرشح المعتمد=${choiceFp ?: "بانتظار التجربة"})"
         )
-        sb.appendLine("- عدد ملفات 0x في المجلد: ${hexFiles.size}")
+        sb.appendLine(
+            "- عدد ملفات 0x في المجلد: ${hexFiles.size} | " +
+                "البصمات=[$hexSummaries]"
+        )
+        val setLicTxt = if (setLicenseCalled) "نعم" else "لا"
+        sb.appendLine(
+            "- استدعاء setLicense قبل nInit: $setLicTxt | " +
+                "كود=$setLicenseCodeText"
+        )
+        sb.appendLine(
+            "- بارام التسجيل من config.yaml: طول=$paramLen | fp=$paramFp"
+        )
         val udState = if (userdicosExists) "نعم" else "لا"
         sb.appendLine(
             "- مجلد userdicos: موجود=$udState " +
                 "(ملفات=.userdico عدد=$userdicoCount)"
         )
         return sb.toString().trimEnd()
+    }
+
+    /**
+     * بند 5: جدول مقارنة التراخيص بين مجلدات الأصوات لحسم هل الترخيص
+     * مشترك أم مخصص لكل صوت دون طباعة أي بايت من المحتوى.
+     */
+    fun buildLicenseComparisonSection(
+        voiceDirs: List<Pair<String, File>>
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("=== مقارنة التراخيص بين الأصوات ===")
+        if (voiceDirs.isEmpty()) {
+            sb.appendLine("- لا توجد مجلدات أصوات للمقارنة.")
+            sb.appendLine("الاستنتاج: غير محدد (لا توجد أصوات)")
+            return sb.toString().trimEnd()
+        }
+        val hexSetSignatures = mutableListOf<String>()
+        val paramSignatures = mutableListOf<String>()
+        for ((label, dir) in voiceDirs) {
+            val hexFiles = if (dir.isDirectory) {
+                dir.listFiles { f ->
+                    f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                        .matches(f.name) && f.length() > 0L
+                }?.sortedBy { it.name }.orEmpty()
+            } else emptyList()
+            val hexSig = if (hexFiles.isEmpty()) {
+                "none"
+            } else {
+                hexFiles.joinToString(",") { f ->
+                    "${f.name}=${AcapelaVoiceImporter.shortHexFingerprint(f)}"
+                }
+            }
+            if (hexFiles.isNotEmpty()) hexSetSignatures += hexSig
+
+            val rawParam = if (dir.isDirectory) {
+                AcapelaVoiceManifest.findConfigYamlWithParam(dir)?.second
+                    ?: AcapelaVoiceManifest.readParamFromConfigYaml(dir)
+            } else null
+            val pLen = rawParam?.length ?: 0
+            val pFp = AcapelaVoiceImporter.shortTextFingerprint(rawParam)
+            if (pLen > 0) paramSignatures += "$pLen:$pFp"
+
+            val extraFiles = if (dir.isDirectory) {
+                dir.listFiles()?.filter { f ->
+                    f.isFile &&
+                        !AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                            .matches(f.name) &&
+                        !f.name.equals("config.yaml", ignoreCase = true) &&
+                        (f.extension.equals("lic", ignoreCase = true) ||
+                            f.name.equals(
+                                AcapelaPackageResolver.LICENSE_CHOICE_FILE,
+                                ignoreCase = true
+                            ) ||
+                            f.name.equals(
+                                AcapelaPackageResolver.HEX_FINGERPRINT_FILE,
+                                ignoreCase = true
+                            ) ||
+                            f.name.contains("lic", ignoreCase = true) ||
+                            f.name.contains("key", ignoreCase = true) ||
+                            f.name.contains("reg", ignoreCase = true))
+                }?.sortedBy { it.name }.orEmpty()
+            } else emptyList()
+            val extraDesc = if (extraFiles.isEmpty()) {
+                "لا يوجد"
+            } else {
+                extraFiles.joinToString(", ") { f ->
+                    val fp = AcapelaVoiceImporter.shortHexFingerprint(f)
+                    "${f.name}(${f.length()}B,fp=$fp)"
+                }
+            }
+            sb.appendLine(
+                "- $label | 0x=[$hexSig] | param(طول=$pLen,fp=$pFp) | " +
+                    "ملفات_أخرى=[$extraDesc]"
+            )
+        }
+        val distinctHexSets = hexSetSignatures.distinct().size
+        val distinctParams = paramSignatures.distinct().size
+        val conclusion = if (hexSetSignatures.size > 1 &&
+            distinctHexSets == 1
+        ) {
+            "الاستنتاج: الترخيص مشترك " +
+                "(ملفات 0x وبصماتها متطابقة عبر المجلدات; " +
+                "نماذج_param_مختلفة=$distinctParams)"
+        } else {
+            "الاستنتاج: الترخيص لكل صوت " +
+                "(تختلف بصمات 0x=$distinctHexSets أو " +
+                "بارام_التسجيل=$distinctParams)"
+        }
+        sb.appendLine(conclusion)
+        return sb.toString().trimEnd()
+    }
+
+    /**
+     * بند 6: تفكيك initError بـ babileErrorName وربط -34 بخطوة BABILE_initEx
+     * وذكر أي متغير من المصفوفة أعطى كوداً مختلفاً.
+     */
+    fun formatInitErrorDiagnostic(
+        initErrorCode: Int?,
+        variantCodes: List<Pair<String, Int?>> = emptyList()
+    ): String {
+        val codeText = initErrorCode?.toString() ?: "غير مرصود"
+        val errName = initErrorCode?.let { babileErrorName(it) } ?: "UNKNOWN"
+        val distinctOthers = variantCodes.filter { (_, code) ->
+            code != null && code != -34
+        }
+        val diffLine = if (distinctOthers.isEmpty()) {
+            "كل المتغيرات المجربة أعادت نفس الكود (-34) أو لم يظهر غيره"
+        } else {
+            distinctOthers.joinToString(", ") { (v, c) ->
+                "$v=$c (${babileErrorName(c!!)})"
+            }
+        }
+        return buildString {
+            appendLine("- تفكيك initError: $codeText ($errName)")
+            appendLine("- تشخيص الخطوة: $BABILE_INIT_EX_34_NOTE")
+            appendLine("- اختلافات المتغيرات: $diffLine")
+        }.trimEnd()
     }
 
     /**
@@ -3434,142 +3601,188 @@ object AcapelaVoiceDiagnostics {
             reportSb.appendLine("")
             reportSb.appendLine(nativeLibrariesSection(context))
             reportSb.appendLine("")
+            reportSb.appendLine(
+                buildLicenseComparisonSection(
+                    voicesToProbe.map { v ->
+                        (v.rawSpeaker ?: v.voiceName) to v.dir
+                    }
+                )
+            )
+            reportSb.appendLine("")
+
+            val matrixFlag = File(
+                context.cacheDir,
+                ACAPELA_FORCE_MATRIX_FLAG_FILE
+            )
+            runCatching { matrixFlag.writeText("1", StandardCharsets.UTF_8) }
 
             var anySuccess = false
 
-            for ((idx, voice) in voicesToProbe.withIndex()) {
-                val speaker = voice.rawSpeaker ?: voice.voiceName
-                reportSb.appendLine(
-                    "--- صوت (${idx + 1}/${voicesToProbe.size}): " +
-                        "$speaker [${voice.id}] ---"
-                )
-                reportSb.appendLine("اللغة: ${voice.locale}")
-                reportSb.appendLine("المجلد: ${voice.dir.absolutePath}")
-                reportSb.appendLine(
-                    buildVoiceLoadingInputsSection(
-                        voiceDir = voice.dir,
-                        iniFile = voice.configFile,
-                        expectedSpeakerHint = speaker
-                    )
-                )
-
-                // 1. التحقق
-                val verification = if (voice.dir.exists() &&
-                    voice.dir.isDirectory
-                ) {
-                    verifyAuthenticVoicePackage(
-                        voiceDir = voice.dir,
-                        expectedSpeakerHint = speaker
-                    )
-                } else null
-                val verOk = verification?.ok == true
-                val verDetails = if (verOk) {
-                    val count = verification?.checked?.size ?: 0
-                    "الحزمة أصلية ومكتملة ($count ملفات)"
-                } else {
-                    verification?.issues?.joinToString {
-                        "${it.dependency}: ${it.reason}"
-                    } ?: "مجلد الصوت غير موجود أو غير مكتمل"
-                }
-                reportSb.appendLine(
-                    "1. التحقق: ${if (verOk) "ناجح" else "فشل"} - $verDetails"
-                )
-
-                if (!verOk) {
+            try {
+                for ((idx, voice) in voicesToProbe.withIndex()) {
+                    val speaker = voice.rawSpeaker ?: voice.voiceName
                     reportSb.appendLine(
-                        "2. التخليق: تخطي (فشل التحقق من الحزمة)"
+                        "--- صوت (${idx + 1}/${voicesToProbe.size}): " +
+                            "$speaker [${voice.id}] ---"
                     )
-                    reportSb.appendLine("3. تسليم PCM للمشغل: 0 بايت")
-                    reportSb.appendLine("4. إكمال التشغيل: تخطي")
-                    reportSb.appendLine("")
-                    continue
-                }
-
-                // 2. التخليق (مع إعادة ضبط الجلسة بين الأصوات لمحاولة مستقلة)
-                if (idx > 0) {
+                    reportSb.appendLine("اللغة: ${voice.locale}")
+                    reportSb.appendLine("المجلد: ${voice.dir.absolutePath}")
+                    // تنظيف أي لقطة قديمة لهذا الصوت قبل التجربة
                     runCatching {
-                        EngineHostClient.init(
-                            context = context,
-                            engineId = HostProtocol.ENGINE_ACAPELA,
-                            dataDir = baseDir.absolutePath,
-                            force = true
-                        )
+                        diagSnapshotFile(context, voice.id).delete()
                     }
-                }
-                val probeText = if (voice.locale.language.startsWith("ar")) {
-                    "مرحبا، هذا فحص صوتي تجريبي"
-                } else {
-                    "Hello, this is a voice test"
-                }
-                val chunks = mutableListOf<ByteArray>()
-                var totalBytes = 0L
-                var sampleRate = 22050
-                val ttfbStartMs = SystemClock.elapsedRealtime()
-                var ttfbMeasuredMs: Long? = null
 
-                val synthRes = EngineHostClient.synthesize(
-                    context = context,
-                    engineId = HostProtocol.ENGINE_ACAPELA,
-                    voiceId = voice.id,
-                    text = probeText,
-                    rate = 1.0f,
-                    pitch = 1.0f,
-                    volume = 1.0f,
-                    onFormatInfo = { rate, _ ->
-                        if (rate > 0) sampleRate = rate
-                    },
-                    onAudioChunk = { bArr, len ->
-                        if (len > 0) {
-                            if (ttfbMeasuredMs == null) {
-                                ttfbMeasuredMs =
-                                    SystemClock.elapsedRealtime() - ttfbStartMs
-                            }
-                            chunks.add(bArr.copyOf(len))
-                            totalBytes += len
+                    // 1. التحقق
+                    val verification = if (voice.dir.exists() &&
+                        voice.dir.isDirectory
+                    ) {
+                        verifyAuthenticVoicePackage(
+                            voiceDir = voice.dir,
+                            expectedSpeakerHint = speaker
+                        )
+                    } else null
+                    val verOk = verification?.ok == true
+                    val verDetails = if (verOk) {
+                        val count = verification?.checked?.size ?: 0
+                        "الحزمة أصلية ومكتملة ($count ملفات)"
+                    } else {
+                        verification?.issues?.joinToString {
+                            "${it.dependency}: ${it.reason}"
+                        } ?: "مجلد الصوت غير موجود أو غير مكتمل"
+                    }
+                    reportSb.appendLine(
+                        "1. التحقق: ${if (verOk) "ناجح" else "فشل"} - " +
+                            verDetails
+                    )
+
+                    if (!verOk) {
+                        reportSb.appendLine(
+                            buildVoiceLoadingInputsSection(
+                                voiceDir = voice.dir,
+                                iniFile = voice.configFile,
+                                expectedSpeakerHint = speaker
+                            )
+                        )
+                        reportSb.appendLine(
+                            "2. التخليق: تخطي (فشل التحقق من الحزمة)"
+                        )
+                        reportSb.appendLine("3. تسليم PCM للمشغل: 0 بايت")
+                        reportSb.appendLine("4. إكمال التشغيل: تخطي")
+                        reportSb.appendLine("")
+                        continue
+                    }
+
+                    // 2. التخليق (مع إعادة ضبط الجلسة بين الأصوات)
+                    if (idx > 0) {
+                        runCatching {
+                            EngineHostClient.init(
+                                context = context,
+                                engineId = HostProtocol.ENGINE_ACAPELA,
+                                dataDir = baseDir.absolutePath,
+                                force = true
+                            )
                         }
                     }
-                )
+                    val isArabicLang =
+                        voice.locale.language.startsWith("ar")
+                    val probeText = if (isArabicLang) {
+                        "مرحبا، هذا فحص صوتي تجريبي"
+                    } else {
+                        "Hello, this is a voice test"
+                    }
+                    val chunks = mutableListOf<ByteArray>()
+                    var totalBytes = 0L
+                    var sampleRate = 22050
+                    val ttfbStartMs = SystemClock.elapsedRealtime()
+                    var ttfbMeasuredMs: Long? = null
 
-                val synthOk = synthRes.ok && totalBytes > 0L
-                val estSamples = totalBytes / 2L
-                reportSb.appendLine(
-                    formatSynthesisReportLine(
-                        synthOk = synthOk,
-                        code = synthRes.code,
-                        message = synthRes.message,
-                        estSamples = estSamples,
-                        totalBytes = totalBytes,
-                        ttfbMeasuredMs = ttfbMeasuredMs
+                    val synthRes = EngineHostClient.synthesize(
+                        context = context,
+                        engineId = HostProtocol.ENGINE_ACAPELA,
+                        voiceId = voice.id,
+                        text = probeText,
+                        rate = 1.0f,
+                        pitch = 1.0f,
+                        volume = 1.0f,
+                        onFormatInfo = { rate, _ ->
+                            if (rate > 0) sampleRate = rate
+                        },
+                        onAudioChunk = { bArr, len ->
+                            if (len > 0) {
+                                if (ttfbMeasuredMs == null) {
+                                    ttfbMeasuredMs =
+                                        SystemClock.elapsedRealtime() -
+                                        ttfbStartMs
+                                }
+                                chunks.add(bArr.copyOf(len))
+                                totalBytes += len
+                            }
+                        }
                     )
-                )
 
-                // 3 & 4. تسليم PCM للمشغل والمعاينة الصوتية
-                var deliveredBytes = 0L
-                var playbackState = if (synthOk) "لم يبدأ" else "تخطي (لا صوت)"
-                var playbackErr: String? = null
+                    // قراءة لقطة المضيف الدقيقة بعد انتهاء المحاولات
+                    val snapFile = diagSnapshotFile(context, voice.id)
+                    val snapText = if (snapFile.isFile) {
+                        runCatching {
+                            snapFile.readText(StandardCharsets.UTF_8)
+                        }.getOrDefault("")
+                    } else ""
+                    if (snapText.isNotBlank()) {
+                        reportSb.appendLine(snapText.trimEnd())
+                    } else {
+                        reportSb.appendLine(
+                            buildVoiceLoadingInputsSection(
+                                voiceDir = voice.dir,
+                                iniFile = voice.configFile,
+                                expectedSpeakerHint = speaker
+                            )
+                        )
+                    }
 
-                if (synthOk && chunks.isNotEmpty()) {
-                    anySuccess = true
-                    val playResult = playAudioChunks(chunks, sampleRate)
-                    deliveredBytes = playResult.deliveredBytes
-                    playbackState = playResult.state
-                    playbackErr = playResult.error
+                    val synthOk = synthRes.ok && totalBytes > 0L
+                    val estSamples = totalBytes / 2L
+                    reportSb.appendLine(
+                        formatSynthesisReportLine(
+                            synthOk = synthOk,
+                            code = synthRes.code,
+                            message = synthRes.message,
+                            estSamples = estSamples,
+                            totalBytes = totalBytes,
+                            ttfbMeasuredMs = ttfbMeasuredMs
+                        )
+                    )
+
+                    // 3 & 4. تسليم PCM للمشغل والمعاينة الصوتية
+                    var deliveredBytes = 0L
+                    var playbackState =
+                        if (synthOk) "لم يبدأ" else "تخطي (لا صوت)"
+                    var playbackErr: String? = null
+
+                    if (synthOk && chunks.isNotEmpty()) {
+                        anySuccess = true
+                        val playResult = playAudioChunks(chunks, sampleRate)
+                        deliveredBytes = playResult.deliveredBytes
+                        playbackState = playResult.state
+                        playbackErr = playResult.error
+                    }
+
+                    reportSb.appendLine(
+                        "3. تسليم PCM للمشغل: " +
+                            "$deliveredBytes بايت سُلِّمت إلى AudioTrack"
+                    )
+                    val errSuffix = playbackErr?.let { " [خطأ: $it]" } ?: ""
+                    reportSb.appendLine(
+                        "4. إكمال التشغيل: $playbackState$errSuffix"
+                    )
+                    reportSb.appendLine(
+                        "  * تنبيه السماع: وصول البايتات للمشغل يثبت " +
+                            "السلامة التقنية، لكن السماع الحقيقي من قبل " +
+                            "المستخدم يظل غير مؤكد حتى تجربته عيانياً."
+                    )
+                    reportSb.appendLine("")
                 }
-
-                reportSb.appendLine(
-                    "3. تسليم PCM للمشغل: " +
-                        "$deliveredBytes بايت سُلِّمت إلى AudioTrack"
-                )
-                val errSuffix = playbackErr?.let { " [خطأ: $it]" } ?: ""
-                reportSb.appendLine(
-                    "4. إكمال التشغيل: $playbackState$errSuffix"
-                )
-                reportSb.appendLine(
-                    "  * تنبيه السماع: وصول البايتات للمشغل يثبت السلامة " +
-                        "التقنية، لكن السماع الحقيقي من قبل المستخدم " +
-                        "يظل غير مؤكد حتى تجربته عيانياً."
-                )
-                reportSb.appendLine("")
+            } finally {
+                runCatching { matrixFlag.delete() }
             }
 
             if (anySuccess) {

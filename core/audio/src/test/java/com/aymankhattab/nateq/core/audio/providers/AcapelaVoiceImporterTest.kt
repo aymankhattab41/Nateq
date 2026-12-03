@@ -780,4 +780,41 @@ class AcapelaVoiceImporterTest {
         assertEquals("dummy-dico", copied.readText())
         assertTrue(rootDico.isFile)
     }
+
+    @Test
+    fun ensureEngineLicenseFileWithReport_verifiesReadbackAndRecordsReason() {
+        val voiceDir = tempFolder.newFolder("lic_report_voice")
+        val iniFile = File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.ini").apply {
+            writeText("VOICE \"Mehdi\"\n")
+        }
+        // عند غياب مصدر 0x: يوثق سبب الفشل بدل الصمت
+        val missingOut = AcapelaVoiceImporter.ensureEngineLicenseFileWithReport(
+            voiceDir = voiceDir,
+            iniFile = iniFile,
+            licenseFile = null,
+            voiceLabel = "Mehdi"
+        )
+        assertFalse(missingOut.writeOk)
+        assertFalse(missingOut.existsAfter)
+        assertEquals("source_0x_file_missing", missingOut.reason)
+        assertEquals(
+            "source_0x_file_missing",
+            AcapelaVoiceImporter.lastLicenseWriteOutcome(voiceDir)?.reason
+        )
+
+        val hex = File(voiceDir, "0x004481f9").apply {
+            writeBytes("mehdi-real-lic-bytes".toByteArray())
+        }
+        val okOut = AcapelaVoiceImporter.ensureEngineLicenseFileWithReport(
+            voiceDir = voiceDir,
+            iniFile = iniFile,
+            licenseFile = hex,
+            voiceLabel = "Mehdi"
+        )
+        assertTrue(okOut.writeOk)
+        assertTrue(okOut.existsAfter)
+        assertEquals(hex.length(), okOut.sizeAfter)
+        assertEquals("-", okOut.reason)
+        assertEquals(8, okOut.fp8.length)
+    }
 }

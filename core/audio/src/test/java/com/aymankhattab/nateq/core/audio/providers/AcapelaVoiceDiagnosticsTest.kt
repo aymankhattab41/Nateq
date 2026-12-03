@@ -2010,7 +2010,49 @@ class AcapelaVoiceDiagnosticsTest {
         assertTrue(section.contains("عدد ملفات 0x في المجلد: 2"))
         assertTrue(section.contains("مجلد userdicos: موجود=نعم"))
         assertTrue(section.contains("عدد=1"))
+        assertTrue(section.contains("استدعاء setLicense قبل nInit"))
+        assertTrue(section.contains("بارام التسجيل من config.yaml"))
         assertFalse(section.contains("SECRET_REG_VALUE_12345"))
         assertFalse(section.contains("OTHER_SECRET_999"))
+    }
+
+    @Test
+    fun buildLicenseComparisonSection_distinguishesSharedAndPerVoice() {
+        val root = tempDir()
+        val v1 = File(root, "Mehdi").apply { mkdirs() }
+        val v2 = File(root, "Salma").apply { mkdirs() }
+        File(v1, "0x00425df5").writeBytes("SHARED_A".toByteArray())
+        File(v2, "0x00425df5").writeBytes("SHARED_A".toByteArray())
+        File(v1, "config.yaml").writeText("param: \"Mehdi,x@y.com,SECRET_P1\"")
+        File(v2, "config.yaml").writeText("param: \"Salma,x@y.com,SECRET_P2\"")
+
+        val sharedOut = AcapelaVoiceDiagnostics.buildLicenseComparisonSection(
+            listOf("Mehdi" to v1, "Salma" to v2)
+        )
+        assertTrue(sharedOut.contains("=== مقارنة التراخيص بين الأصوات ==="))
+        assertTrue(sharedOut.contains("الترخيص مشترك"))
+        assertFalse(sharedOut.contains("SECRET_P1"))
+        assertFalse(sharedOut.contains("SHARED_A"))
+
+        // اختلاف محتوى 0x يحسم أن الترخيص لكل صوت
+        File(v2, "0x00425df5").writeBytes("DIFFERENT_SALMA".toByteArray())
+        val perVoiceOut = AcapelaVoiceDiagnostics.buildLicenseComparisonSection(
+            listOf("Mehdi" to v1, "Salma" to v2)
+        )
+        assertTrue(perVoiceOut.contains("الترخيص لكل صوت"))
+    }
+
+    @Test
+    fun formatInitErrorDiagnostic_decodesMinus34AndIncludesFixedNote() {
+        val text = AcapelaVoiceDiagnostics.formatInitErrorDiagnostic(
+            initErrorCode = -34,
+            variantCodes = listOf(
+                "0x00425df5" to -34,
+                "none" to -25
+            )
+        )
+        assertTrue(text.contains("-34 (E_BABILE_LICENSE)"))
+        assertTrue(text.contains("BABILE_initEx بـ -34"))
+        assertTrue(text.contains("none=-25 (E_BABILE_NULLARG)"))
     }
 }
