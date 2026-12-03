@@ -3077,6 +3077,12 @@ speechCycle.incrementAndGet()
             languageSegments
         }
         val enVoice = englishFallbackVoice()
+        val multiVoiceEnabled = runCatching {
+            settings?.isMultiVoiceReaderEnabled() == true
+        }.getOrDefault(false)
+        val anchorVoices = HashMap<Boolean, String?>()
+        var prevUnitVoice: String? = null
+        var prevUnitLang: String? = null
         effective.forEach { segment ->
             val arabic = LanguageCode.isArabic(segment.languageTag)
             val segmentLocale = if (arabic) {
@@ -3104,7 +3110,7 @@ speechCycle.incrementAndGet()
             val candidateVoice = resolved.voiceId
             val knownVoices = runCatching { tts?.voices }
                 .getOrNull()?.map { it.name }
-            val segmentVoice = if (
+            var segmentVoice = if (
                 candidateVoice != null &&
                 !boundEngine.isNullOrBlank() &&
                 !VoiceIdContract.isVoiceBelongingToEngine(
@@ -3115,6 +3121,28 @@ speechCycle.incrementAndGet()
             } else {
                 candidateVoice
             }
+            if (!multiVoiceEnabled && role == SpeechRole.TEXT) {
+                val anchor = anchorVoices.getOrPut(arabic) { segmentVoice }
+                if (anchor != null && segmentVoice != anchor) {
+                    segmentVoice = anchor
+                }
+            }
+            if (prevUnitVoice != null && segmentVoice != prevUnitVoice) {
+                val reason = when {
+                    role == SpeechRole.NUMBER -> "category_override"
+                    prevUnitLang != segment.languageTag -> "language_switch"
+                    else -> "voice_resolution"
+                }
+                Log.i(
+                    TAG,
+                    "[VoiceChangeInsideUtterance] from='$prevUnitVoice' " +
+                        "to='$segmentVoice' reason='$reason' " +
+                        "source='${resolved.voiceSource}' " +
+                        "multiVoice=$multiVoiceEnabled"
+                )
+            }
+            prevUnitVoice = segmentVoice
+            prevUnitLang = segment.languageTag
             // بند الأوامر 1: معالجة نص المقطع عبر TextProcessor بلغته (أرقام،
             // أوقات، عملات، روابط...) قبل إرساله للمحرك — موحّداً مع القارئ.
             // أي خطأ في المعالجة (قاموس مفقود...) يُسقط النص الخام لا الصمت.

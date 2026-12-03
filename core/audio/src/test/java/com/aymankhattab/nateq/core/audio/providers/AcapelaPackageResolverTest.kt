@@ -909,4 +909,116 @@ class AcapelaPackageResolverTest {
             res.status
         )
     }
+
+    @Test
+    fun resolvePackage_mehdiIni_resolvesSharedParentNlpAndLogsFirstPath() {
+        val sharedRoot = tempDir("shared_acapela_root")
+        val nlpDir = File(sharedRoot, "NLP").apply { mkdirs() }
+        val trzFile = File(nlpDir, "ar_sa.trz").apply {
+            writeBytes(ByteArray(32))
+        }
+        val voiceDir = File(sharedRoot, "ar_sa_mehdi_22k_ns").apply {
+            mkdirs()
+        }
+        val subDir = File(voiceDir, "mehdi_ns").apply { mkdirs() }
+        val bvcuFile = File(subDir, "mehdi_22k_ns.bvcu").apply {
+            writeBytes(ByteArray(128))
+        }
+        File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.ini").writeText(
+            "PRO \"NLP/ar_sa.trz\"\n" +
+                "SLV \"mehdi_ns/mehdi_22k_ns.bvcu\" [ FILE ]\n" +
+                "VOICE \"Mehdi\"\n" +
+                "SPEAKER \"Mehdi\"\n"
+        )
+        File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.inf")
+            .writeText(sampleInf("Mehdi"))
+        File(voiceDir, "0x00123456").writeText("mehdi license")
+
+        val res = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "Mehdi"
+        )
+        assertTrue(res.isSuccess)
+        assertTrue(
+            "يجب أن يُحلّ NLP المشترك فوق جذر الحزمة",
+            res.resolvedDependencies.any {
+                it.canonicalPath == trzFile.canonicalPath
+            }
+        )
+        assertTrue(
+            "يجب أن يُحلّ ملف bvcu داخل الحزمة الفرعية",
+            res.resolvedDependencies.any {
+                it.canonicalPath == bvcuFile.canonicalPath
+            }
+        )
+        assertTrue(res.missingDependencies.isEmpty())
+
+        // عند فقدان ملف فعلي، يُسجَّل أول مسار بُحث فيه
+        trzFile.delete()
+        AcapelaPackageResolver.invalidateCache()
+        val missingRes = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "Mehdi",
+            forceRetry = true
+        )
+        assertTrue(
+            missingRes.missingDependencies.any {
+                it.contains("NLP/ar_sa.trz") &&
+                    it.contains("أول مسار بُحث فيه:")
+            }
+        )
+    }
+
+    @Test
+    fun resolvePackage_willSadThreeHexFiles_usesThreeKeysAndReportsFailures() {
+        val voiceDir = tempDir("willsad_three_hex")
+        File(voiceDir, "en_us_will_22k_ns.bvcu.ini").writeText(
+            "SLV \"will_ns/will_22k_ns.bvcu\" [ FILE ]\n" +
+                "VOICE \"WillSad\"\n"
+        )
+        File(voiceDir, "en_us_will_22k_ns.bvcu.inf")
+            .writeText(sampleInf("Will"))
+        File(voiceDir, "will_ns").mkdirs()
+        File(voiceDir, "will_ns/will_22k_ns.bvcu")
+            .writeBytes(ByteArray(128))
+
+        // 3 ملفات ترخيص متجاورة: واحد فقط يطابق الاسم داخل ini (WillSad)
+        File(voiceDir, "0x00111111").writeText("salma license")
+        File(voiceDir, "0x00222222").writeText("mehdi license")
+        val willHex = File(voiceDir, "0x00333333").apply {
+            writeText("willsad license")
+        }
+
+        val resolved = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "en_us_will_22k_ns"
+        )
+        assertTrue(
+            "اعتماد المرشح الوحيد المطابق لمفتاح الاسم داخل ini",
+            resolved.isSuccess
+        )
+        assertEquals(willHex.name, resolved.hexFile?.name)
+
+        // عند عدم مطابقة أي ملف من الثلاثة، يُذكر لكل ملف أي مفتاح فشل
+        willHex.writeText("other license")
+        AcapelaPackageResolver.invalidateCache()
+        val rejected = AcapelaPackageResolver.resolvePackage(
+            voiceDir = voiceDir,
+            expectedSpeakerHint = "en_us_will_22k_ns",
+            forceRetry = true
+        )
+        assertEquals(
+            AcapelaPackageResolver.ResolutionStatus.MULTIPLE_CANDIDATES,
+            rejected.status
+        )
+        assertTrue(rejected.diagnosticReason.contains("0x00111111"))
+        assertTrue(rejected.diagnosticReason.contains("0x00222222"))
+        assertTrue(rejected.diagnosticReason.contains("0x00333333"))
+        assertTrue(rejected.diagnosticReason.contains("اسم: لا (ini)"))
+        assertTrue(
+            rejected.diagnosticReason.contains("محتوى: لا (بصمة المحتوى)")
+        )
+        assertTrue(rejected.diagnosticReason.contains("yaml: لا (config.yaml)"))
+        assertTrue(rejected.diagnosticReason.contains("فشل مفاتيح:"))
+    }
 }

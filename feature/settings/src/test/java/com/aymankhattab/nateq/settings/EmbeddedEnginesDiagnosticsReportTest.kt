@@ -173,4 +173,65 @@ class EmbeddedEnginesDiagnosticsReportTest {
         assertTrue(provider.independentFailureTtsWasUsed())
         provider.resetIndependentFailureTtsForTest()
     }
+
+    @Test
+    fun discoverAndReport_countsActualVoicesAndNoGenericUnsupportedFormat() =
+        kotlinx.coroutines.runBlocking {
+            val baseDir = EmbeddedStorage.baseDir(
+                context,
+                EmbeddedStorage.Engine.ACAPELA
+            )
+            baseDir.deleteRecursively()
+            baseDir.mkdirs()
+
+            // إنشاء 3 أصوات مع مجلدات فرعية وحاوية NLP لا تُحسب أصواتاً إضافية
+            File(baseDir, "NLP").apply { mkdirs() }
+            val speakers = listOf("Mehdi", "Salma", "Nizar")
+            for (spk in speakers) {
+                val vDir = File(baseDir, "ar_sa_${spk.lowercase()}")
+                    .apply { mkdirs() }
+                val sub = File(vDir, "${spk.lowercase()}_ns")
+                    .apply { mkdirs() }
+                File(sub, "${spk.lowercase()}_22k.bvcu")
+                    .writeBytes(ByteArray(32))
+                val spkLow = spk.lowercase()
+                File(vDir, "$spkLow.ini").writeText(
+                    "SLV \"${spkLow}_ns/${spkLow}_22k.bvcu\"\n" +
+                        "VOICE \"$spk\"\n"
+                )
+                File(sub, "${spk.lowercase()}.ini").writeText(
+                    "SLV \"${spk.lowercase()}_22k.bvcu\"\n" +
+                        "VOICE \"$spk\"\n"
+                )
+                File(vDir, "${spk.lowercase()}.inf").writeText(
+                    "[Voice]\nSpeaker=$spk\nLanguage=arabic\n"
+                )
+                File(vDir, "0x00112233").writeText("$spk license")
+            }
+
+            val discovered = discoverAcapelaDiagnosticVoiceDirs(listOf(baseDir))
+            assertEquals(
+                "عدد الأصوات المكتشفة يجب أن يكون 3 لا 5 أو 6",
+                3,
+                discovered.size
+            )
+
+            // التأكد من عدم إسناد UNSUPPORTED_FORMAT لجذر عام مثل voice
+            val genericRoot = File(baseDir, "voice").apply { mkdirs() }
+            val genericRes = com.aymankhattab.nateq.core.audio.providers
+                .AcapelaPackageResolver.resolvePackage(
+                    voiceDir = genericRoot,
+                    expectedSpeakerHint = "Mehdi"
+                )
+            assertFalse(
+                genericRes.status == com.aymankhattab.nateq.core.audio.providers
+                    .AcapelaPackageResolver.ResolutionStatus.UNSUPPORTED_FORMAT
+            )
+            assertTrue(genericRes.diagnosticReason.contains("Mehdi"))
+
+            val report = buildEmbeddedEnginesDiagnosticsSection(context)
+            val acapelaSection = report.substringAfter("محرك: Acapela")
+            assertTrue(acapelaSection.contains("الأصوات المكتشفة: 3"))
+            assertFalse(acapelaSection.contains("UNSUPPORTED_FORMAT"))
+        }
 }

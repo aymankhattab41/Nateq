@@ -15,6 +15,7 @@ import com.aymankhattab.nateq.util.announceCompat
 import com.aymankhattab.nateq.util.setSeekStateDescription
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import java.util.Locale
 
 /** صف لغةٍ في إعداد التحويل التلقائي (كل صف = لغة مكتشفة عبر المحركات). */
 internal data class LanguageRow(
@@ -142,27 +143,58 @@ internal fun voiceChoice(
         if (exact >= 0) {
             exact
         } else {
-            // توافق قديم: طابق بالاسم القانوني/البدائل أو احتواء وحيد.
-            val byCanonical = voiceNames.withIndex().filter { (_, n) ->
-                VoiceIdContract.sameVoiceName(n, savedVoice) ||
-                    VoiceIdContract.canonicalVoiceName(n)
-                        .equals(
-                            VoiceIdContract.canonicalVoiceName(savedVoice),
-                            ignoreCase = true
-                        )
-            }
-            if (byCanonical.size == 1) {
-                byCanonical.first().index
-            } else {
-                val byContains = voiceNames.withIndex().filter { (_, n) ->
-                    n.contains(savedVoice, ignoreCase = true) ||
-                        savedVoice.contains(n, ignoreCase = true)
+            val savedFamily = familyNameOf(savedVoice)
+            val savedQual = qualityTokenOf(savedVoice)
+            val byCanonicalAndQuality = if (savedQual != null) {
+                voiceNames.withIndex().filter { (_, n) ->
+                    familyNameOf(n).equals(savedFamily, ignoreCase = true) &&
+                        qualityTokenOf(n) == savedQual
                 }
-                if (byContains.size == 1) byContains.first().index else null
+            } else emptyList()
+            if (byCanonicalAndQuality.size == 1) {
+                byCanonicalAndQuality.first().index
+            } else {
+                // توافق قديم: طابق بالاسم القانوني/البدائل أو احتواء وحيد.
+                val byCanonical = voiceNames.withIndex().filter { (_, n) ->
+                    VoiceIdContract.sameVoiceName(n, savedVoice) ||
+                        familyNameOf(n).equals(savedFamily, ignoreCase = true)
+                }
+                if (byCanonical.size == 1) {
+                    byCanonical.first().index
+                } else {
+                    val byContains = voiceNames.withIndex().filter { (_, n) ->
+                        n.contains(savedVoice, ignoreCase = true) ||
+                            savedVoice.contains(n, ignoreCase = true)
+                    }
+                    if (byContains.size == 1) byContains.first().index else null
+                }
             }
         }
     }
     return ConvertChoice(voiceNames, idx)
+}
+
+private val QUALITY_SUFFIX_REGEX = Regex(
+    """(_\d+-\d+-\d+|[-\s](compact|high|standard|enhanced|premium)|""" +
+        """\s*\([^)]*\))$""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun familyNameOf(name: String): String {
+    val stripped = name.replace(QUALITY_SUFFIX_REGEX, "").trim()
+    return VoiceIdContract.canonicalVoiceName(stripped)
+}
+
+private fun qualityTokenOf(name: String): String? {
+    val lower = name.lowercase(Locale.ROOT)
+    return when {
+        lower.contains("high") -> "high"
+        lower.contains("compact") -> "compact"
+        lower.contains("premium") -> "premium"
+        lower.contains("enhanced") -> "enhanced"
+        lower.contains("standard") -> "standard"
+        else -> null
+    }
 }
 
 /** أسماء أصوات محركٍ مرتّبة للعرض.

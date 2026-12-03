@@ -752,13 +752,17 @@ object AcapelaVoiceDiagnostics {
                             }
                         }
                     }
+                    val depPkgRoot = discovery.packageRoot ?: voiceDir
                     for (dep in deps) {
-                        val resolved = AcapelaVoiceManifest
-                            .resolveRelativeFile(
-                                refRoot, dep.relativePath
-                            )
-                        val expected =
-                            File(refRoot, dep.relativePath).absolutePath
+                        val depRes = AcapelaPackageResolver
+                            .resolveIniDependency(
+                            dep = dep,
+                            iniFile = ini,
+                            packageRoot = depPkgRoot,
+                            nativeSearchRoot = effectiveVoiceDir
+                        )
+                        val resolved = depRes.resolvedFile
+                        val expected = depRes.firstSearchPath
                         val isUserDico = dep.relativePath.endsWith(
                             ".userdico", ignoreCase = true
                         ) || dep.key.contains(
@@ -792,7 +796,8 @@ object AcapelaVoiceDiagnostics {
                                     checked += "userdico-sibling:$dName ($cfp)"
                                 } else {
                                     checked += "userdico-optional-missing:" +
-                                        "${dep.key} -> ${dep.relativePath}"
+                                        "${dep.key} -> ${dep.relativePath} " +
+                                        "(أول مسار: $expected)"
                                 }
                                 continue
                             }
@@ -801,11 +806,13 @@ object AcapelaVoiceDiagnostics {
                                     dependency = dep.key,
                                     expectedPath = expected,
                                     reason = "تبعية ناقصة معلنة في " +
-                                        "${ini.name}: ${dep.relativePath}"
+                                        "${ini.name}: ${dep.relativePath} " +
+                                        "| أول مسار بُحث فيه: $expected"
                                 )
                             } else {
                                 checked += "optional-missing:" +
-                                    "${dep.key} -> ${dep.relativePath}"
+                                    "${dep.key} -> ${dep.relativePath} " +
+                                    "(أول مسار: $expected)"
                             }
                             continue
                         }
@@ -836,7 +843,8 @@ object AcapelaVoiceDiagnostics {
                         }
                         val fp = fingerprintOf(resolved, computeFullHashes)
                         checked += "${dep.key}:${dep.relativePath} " +
-                            "-> ${resolved.absolutePath} ($fp)"
+                            "-> ${resolved.absolutePath} " +
+                            "(أول مسار: $expected) ($fp)"
                         if (stagedDir != null) {
                             val stagedSibling = File(
                                 stagedDir.parentFile ?: stagedDir, "userdicos"

@@ -10,6 +10,7 @@ import com.aymankhattab.nateq.core.audio.accessibility.AccessibilityBridge
 import com.aymankhattab.nateq.core.audio.accessibility.BatteryDiagnosticsTracker
 import com.aymankhattab.nateq.core.audio.accessibility.ProtectedAppTimelineTracker
 import com.aymankhattab.nateq.core.audio.accessibility.VoiceResolutionTracker
+import com.aymankhattab.nateq.core.data.SettingsRepository
 
 /**
  * مزود تشخيص يعمل في عملية :tts لقراءة بيانات الخدمة الحقيقية
@@ -78,7 +79,9 @@ class TtsDiagnosticsProvider : ContentProvider() {
                 putString(KEY_SPEED_REPORT, speedReport)
                 putString(
                     KEY_DIALOGUE_REPORT,
-                    SpeechPlanner.formatDialogueNarrationDiagnostics(null)
+                    SpeechPlanner.formatDialogueNarrationDiagnostics(
+                        SettingsRepository.create(ctx)
+                    )
                 )
                 putInt(KEY_A11Y_EVENTS_PER_MIN, a11yEventsPerMin)
                 putInt(KEY_USAGE_STATS_POLLS, usageStatsPolls)

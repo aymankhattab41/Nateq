@@ -1215,4 +1215,116 @@ class EngineHostRecoveryAndWarmupGuardsTest {
         // lastKnownHostPid تشخيصي؛ المهم عدم الحجب/الانهيار.
         assertTrue(EngineHostClient.lastKnownHostPid >= -1)
     }
+
+    @Test
+    fun acapelaFailureReport_logsAllReturnCodesPathAndRedactedLast40LogLines() {
+        val voiceDir = File(
+            context.cacheDir,
+            "test_fail_codes_${System.currentTimeMillis()}"
+        ).apply { mkdirs() }
+        try {
+            val logLines = (1..55).map { idx ->
+                if (idx == 50) {
+                    "line $idx license=0xDEADBEEF12345678 key=SECRET_VAL"
+                } else {
+                    "native log line $idx"
+                }
+            }
+            File(voiceDir, "logfile.txt").writeText(logLines.joinToString("\n"))
+
+            val session = AcapelaHostSession(context)
+            session.setTrialCodesForTest(
+                initCode = 0,
+                voiceCode = -1,
+                loadLangCode = -25,
+                stagePath = voiceDir.absolutePath + File.separator
+            )
+            val voice = AcapelaVoiceManifest.VoiceInfo(
+                id = "Salma",
+                voiceName = "Salma",
+                displayName = "Salma",
+                locale = java.util.Locale.forLanguageTag("ar-SA"),
+                sampleRate = 22050,
+                dir = voiceDir,
+                rawSpeaker = "salma22k",
+                registration = "reg_secret_value"
+            )
+            val res = session.handleRealSpeechFailure(
+                voice = voice,
+                path = "extended",
+                chunk = "مرحبا",
+                speakRes = 0,
+                startMarker = "s_m",
+                endMarker = "e_m",
+                runId = "run_40_tail"
+            )
+            assertFalse(res.ok)
+            val msg = res.message.orEmpty()
+            assertTrue(msg.contains("nInit=0"))
+            assertTrue(msg.contains("nSpeak=0"))
+            assertTrue(msg.contains("nloadLanguage=-25"))
+            assertTrue(msg.contains("nSetCurrentVoice=-1"))
+            assertTrue(msg.contains(voiceDir.absolutePath))
+
+            val failFile = File(
+                context.cacheDir,
+                AcapelaVoiceDiagnostics.ACAPELA_LAST_REAL_SPEECH_FAILURE_FILE
+            )
+            val report = failFile.readText()
+            assertTrue(report.contains("كود nInit: 0"))
+            assertTrue(report.contains("كود nSetCurrentVoice: -1"))
+            assertTrue(report.contains("كود nloadLanguage: -25"))
+            assertTrue(report.contains("كود nSpeak: 0"))
+            assertTrue(report.contains("مسار الصوت المرسل للمكتبة:"))
+            assertFalse(
+                "يجب أن يحتوي التقرير آخر 40 سطراً فقط",
+                report.contains("native log line 1\n")
+            )
+            assertTrue(report.contains("native log line 55"))
+            assertFalse(report.contains("0xDEADBEEF12345678"))
+        } finally {
+            voiceDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun validateModelFilesBeforeNativeCall_catchesMissingBvcuAndNuul() {
+        val voiceDir = File(
+            context.cacheDir,
+            "test_model_precheck_${System.currentTimeMillis()}"
+        ).apply { mkdirs() }
+        try {
+            val session = AcapelaHostSession(context)
+            val hdDir = File(voiceDir, "ar_sa_hd_salma_22k_lf").apply {
+                mkdirs()
+            }
+            val missingBvcu = session.validateModelFilesBeforeNativeCall(
+                searchDir = hdDir,
+                iniFile = null,
+                packageRoot = hdDir
+            )
+            assertNotNull(missingBvcu)
+            assertTrue(missingBvcu!!.contains(".bvcu"))
+
+            File(hdDir, "salma_22k_lf.bvcu").writeBytes(ByteArray(64))
+            val missingNuul = session.validateModelFilesBeforeNativeCall(
+                searchDir = hdDir,
+                iniFile = null,
+                packageRoot = hdDir
+            )
+            assertNotNull(missingNuul)
+            assertTrue(missingNuul!!.contains(".nuul"))
+
+            File(hdDir, "salma_22k_lf.bvcu.nuul216vqfp")
+                .writeBytes(ByteArray(64))
+            val ok = session.validateModelFilesBeforeNativeCall(
+                searchDir = hdDir,
+                iniFile = null,
+                packageRoot = hdDir
+            )
+            assertNull(ok)
+        } finally {
+            voiceDir.deleteRecursively()
+        }
+    }
 }

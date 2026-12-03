@@ -22,7 +22,14 @@ data class SpeechPlanItem(
     val voiceId: String?,
     val rate: Float = 1.0f,
     val pitch: Float = 1.0f,
-    val volume: Float = 1.0f
+    val volume: Float = 1.0f,
+    val rateUser: Float = rate,
+    val ratePlanned: Float = rate,
+    val rateSent: Float = SpeechRatePolicy.clamp(rate),
+    val appliedFactor: Float = 1.0f,
+    val factorSource: String = "none",
+    val voiceSource: String = VoiceResolutionPolicy.SOURCE_LANGUAGE_DEFAULT,
+    val voiceChangeReason: String? = null
 )
 
 /**
@@ -33,7 +40,8 @@ data class VoiceResolution(
     val voiceId: String?,
     val rate: Float = 1.0f,
     val pitch: Float = 1.0f,
-    val volume: Float = 1.0f
+    val volume: Float = 1.0f,
+    val voiceSource: String = VoiceResolutionPolicy.SOURCE_LANGUAGE_DEFAULT
 )
 
 /**
@@ -234,7 +242,8 @@ object SpeechPlanner {
             voiceId = resolved.voiceId,
             rate = rate,
             pitch = pitch,
-            volume = volume
+            volume = volume,
+            voiceSource = resolved.source
         )
     }
 
@@ -325,7 +334,8 @@ object SpeechPlanner {
                         voiceId = resolved.voiceId,
                         rate = resolved.rate,
                         pitch = resolved.pitch,
-                        volume = resolved.volume
+                        volume = resolved.volume,
+                        voiceSource = resolved.voiceSource
                     )
                 )
             } else {
@@ -391,7 +401,8 @@ object SpeechPlanner {
                                 voiceId = resolved.voiceId,
                                 rate = resolved.rate,
                                 pitch = resolved.pitch,
-                                volume = resolved.volume
+                                volume = resolved.volume,
+                                voiceSource = resolved.voiceSource
                             )
                         )
                     } else if (multiVoiceEnabled) {
@@ -429,7 +440,8 @@ object SpeechPlanner {
                                     voiceId = resolved.voiceId,
                                     rate = resolved.rate,
                                     pitch = resolved.pitch,
-                                    volume = resolved.volume
+                                    volume = resolved.volume,
+                                    voiceSource = resolved.voiceSource
                                 )
                             )
                         }
@@ -463,7 +475,8 @@ object SpeechPlanner {
                                 voiceId = resolved.voiceId,
                                 rate = resolved.rate,
                                 pitch = resolved.pitch,
-                                volume = resolved.volume
+                                volume = resolved.volume,
+                                voiceSource = resolved.voiceSource
                             )
                         )
                     }
@@ -471,10 +484,68 @@ object SpeechPlanner {
             }
         }
 
+        // توحيد الصوت ضمن اللغة الواحدة عند تعطيل القارئ متعدد الأصوات،
+        // وتسجيل سبب ومصدر أي تغيّر صوتي داخل النطق الواحد.
+        val anchorByLang = HashMap<String, SpeechPlanItem>()
+        val voiceCheckedItems = ArrayList<SpeechPlanItem>(items.size)
+        for (item in items) {
+            val langFamily = when {
+                LanguageCode.isArabic(item.languageTag) -> LanguageCode.AR.tag
+                LanguageCode.isEnglish(item.languageTag) -> LanguageCode.EN.tag
+                else -> item.languageTag.substringBefore('-')
+                    .substringBefore('_').lowercase()
+            }
+            val normalizedItem = if (!multiVoiceEnabled &&
+                item.role == SpeechRole.TEXT
+            ) {
+                val anchor = anchorByLang.getOrPut(langFamily) { item }
+                if (anchor.voiceId != null && item.voiceId != anchor.voiceId) {
+                    item.copy(
+                        engine = anchor.engine,
+                        voiceId = anchor.voiceId,
+                        voiceSource = anchor.voiceSource
+                    )
+                } else {
+                    item
+                }
+            } else {
+                item
+            }
+            val prev = voiceCheckedItems.lastOrNull()
+            val withReason = if (prev != null &&
+                prev.voiceId != normalizedItem.voiceId
+            ) {
+                val reason = when {
+                    normalizedItem.role == SpeechRole.DIALOGUE ||
+                        normalizedItem.role == SpeechRole.NARRATION ->
+                        "multi_voice_role"
+                    normalizedItem.role == SpeechRole.EMOJI ||
+                        normalizedItem.role == SpeechRole.NUMBER ->
+                        "category_override"
+                    prev.languageTag != normalizedItem.languageTag ->
+                        "language_switch"
+                    else -> "voice_resolution"
+                }
+                Log.i(
+                    TAG,
+                    "[VoiceChangeInsideUtterance] " +
+                        "from='${prev.voiceId ?: "default"}' " +
+                        "to='${normalizedItem.voiceId ?: "default"}' " +
+                        "reason='$reason' " +
+                        "source='${normalizedItem.voiceSource}' " +
+                        "multiVoice=$multiVoiceEnabled"
+                )
+                normalizedItem.copy(voiceChangeReason = reason)
+            } else {
+                normalizedItem
+            }
+            voiceCheckedItems.add(withReason)
+        }
+
         // دمج المقاطع المتجاورة التي تتطابق كل إعداداتها (الجولة 50 - الأمر 3)
         // مع عدم دمج أدوار الحوار/السرد المختلفة في القارئ متعدد الأصوات.
         val mergedItems = ArrayList<SpeechPlanItem>()
-        for (item in items) {
+        for (item in voiceCheckedItems) {
             val last = mergedItems.lastOrNull()
             val rolesCompatible = last?.role == item.role ||
                 (last?.role != SpeechRole.EMOJI &&
@@ -529,14 +600,28 @@ object SpeechPlanner {
 
         val rateAdjustedItems = ArrayList<SpeechPlanItem>(phoneSplitItems.size)
         for (item in phoneSplitItems) {
-            val isDialogueOrNarration = item.role == SpeechRole.DIALOGUE ||
-                item.role == SpeechRole.NARRATION
-            val factor = if (dynamicSpeedEnabled && !isDialogueOrNarration) {
+            val rawFactor = if (dynamicSpeedEnabled) {
                 dynamicSpeedFactor(item)
             } else {
                 1.0f
             }
-            rateAdjustedItems.add(item.copy(rate = item.rate * factor))
+            val ratePlan = SpeechRatePolicy.planRate(
+                userRate = item.rate,
+                dynamicSpeedEnabled = dynamicSpeedEnabled,
+                dynamicFactor = rawFactor,
+                boost = 1.0f,
+                role = item.role
+            )
+            rateAdjustedItems.add(
+                item.copy(
+                    rate = ratePlan.ratePlanned,
+                    rateUser = ratePlan.rateUser,
+                    ratePlanned = ratePlan.ratePlanned,
+                    rateSent = ratePlan.rateSent,
+                    appliedFactor = ratePlan.appliedFactor,
+                    factorSource = ratePlan.factorSource
+                )
+            )
         }
 
         // 2. تقسيم المقاطع الطويلة (> 220 حرفاً) عند الحدود اللغوية
@@ -762,7 +847,14 @@ object SpeechPlanner {
         val volume: Float,
         val pitch: Float,
         val voiceId: String?,
-        val engine: String?
+        val engine: String?,
+        val rateUser: Float = rate,
+        val ratePlanned: Float = rate,
+        val rateSent: Float = SpeechRatePolicy.clamp(rate),
+        val appliedFactor: Float = 1.0f,
+        val factorSource: String = "none",
+        val voiceSource: String = VoiceResolutionPolicy.SOURCE_LANGUAGE_DEFAULT,
+        val voiceChangeReason: String? = null
     )
 
     private const val MAX_DIAG_SEGMENTS = 20
@@ -781,9 +873,73 @@ object SpeechPlanner {
                 volume = item.volume,
                 pitch = item.pitch,
                 voiceId = item.voiceId,
-                engine = item.engine
+                engine = item.engine,
+                rateUser = item.rateUser,
+                ratePlanned = item.ratePlanned,
+                rateSent = item.rateSent,
+                appliedFactor = item.appliedFactor,
+                factorSource = item.factorSource,
+                voiceSource = item.voiceSource,
+                voiceChangeReason = item.voiceChangeReason
             )
         )
+    }
+
+    /** يحدّث ملخص آخر مقطع بالقيم الفعلية المحسومة قبل الإرسال للمحرك. */
+    fun recordResolvedSegmentRates(
+        role: SpeechRole,
+        textLength: Int,
+        rateUser: Float,
+        ratePlanned: Float,
+        rateSent: Float,
+        appliedFactor: Float,
+        factorSource: String,
+        voiceId: String? = null,
+        engine: String? = null,
+        voiceSource: String? = null,
+        voiceChangeReason: String? = null
+    ) {
+        val last = recentPlannedSegments.pollLast()
+        val updated = if (last != null &&
+            last.role == role &&
+            last.textLength == textLength
+        ) {
+            last.copy(
+                rate = rateSent,
+                rateUser = rateUser,
+                ratePlanned = ratePlanned,
+                rateSent = rateSent,
+                appliedFactor = appliedFactor,
+                factorSource = factorSource,
+                voiceId = voiceId ?: last.voiceId,
+                engine = engine ?: last.engine,
+                voiceSource = voiceSource ?: last.voiceSource,
+                voiceChangeReason = voiceChangeReason ?: last.voiceChangeReason
+            )
+        } else {
+            if (last != null) recentPlannedSegments.addLast(last)
+            if (recentPlannedSegments.size >= MAX_DIAG_SEGMENTS) {
+                recentPlannedSegments.pollFirst()
+            }
+            PlannedSegmentSummary(
+                role = role,
+                textLength = textLength,
+                rate = rateSent,
+                volume = 1.0f,
+                pitch = 1.0f,
+                voiceId = voiceId,
+                engine = engine,
+                rateUser = rateUser,
+                ratePlanned = ratePlanned,
+                rateSent = rateSent,
+                appliedFactor = appliedFactor,
+                factorSource = factorSource,
+                voiceSource = voiceSource
+                    ?: VoiceResolutionPolicy.SOURCE_LANGUAGE_DEFAULT,
+                voiceChangeReason = voiceChangeReason
+            )
+        }
+        recentPlannedSegments.addLast(updated)
     }
 
     fun getRecentPlannedSegments(): List<PlannedSegmentSummary> =
@@ -812,20 +968,24 @@ object SpeechPlanner {
         if (recent.isNotEmpty()) {
             sb.appendLine("• معاملات المقاطع الأخيرة (${recent.size}):")
             for ((idx, seg) in recent.takeLast(10).withIndex()) {
-                val rStr = String.format(
-                    java.util.Locale.ROOT, "%.2f", seg.rate
-                )
-                val vStr = String.format(
-                    java.util.Locale.ROOT, "%.2f", seg.volume
-                )
-                val pStr = String.format(
-                    java.util.Locale.ROOT, "%.2f", seg.pitch
-                )
+                val ruStr = fmt2(seg.rateUser)
+                val rpStr = fmt2(seg.ratePlanned)
+                val rsStr = fmt2(seg.rateSent)
+                val afStr = fmt2(seg.appliedFactor)
+                val vStr = fmt2(seg.volume)
+                val pStr = fmt2(seg.pitch)
                 val vId = seg.voiceId ?: "default"
+                val reasonSuffix = if (!seg.voiceChangeReason.isNullOrBlank()) {
+                    "، سبب_تبديل=${seg.voiceChangeReason}"
+                } else ""
                 sb.appendLine(
                     "  [${idx + 1}] دور=${seg.role}، " +
                         "طول=${seg.textLength}، " +
-                        "rate=$rStr، vol=$vStr، pitch=$pStr، صوت=$vId"
+                        "rateUser=$ruStr، ratePlanned=$rpStr، " +
+                        "rateSent=$rsStr، المعامل=$afStr، " +
+                        "المصدر=${seg.factorSource}، " +
+                        "vol=$vStr، pitch=$pStr، " +
+                        "صوت=$vId (${seg.voiceSource}$reasonSuffix)"
                 )
             }
         } else {
@@ -833,4 +993,7 @@ object SpeechPlanner {
         }
         return sb.toString().trimEnd()
     }
+
+    private fun fmt2(v: Float): String =
+        String.format(java.util.Locale.ROOT, "%.2f", v)
 }

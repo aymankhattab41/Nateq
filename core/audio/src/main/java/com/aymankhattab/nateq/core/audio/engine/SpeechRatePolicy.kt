@@ -39,6 +39,19 @@ object SpeechRatePolicy {
         val overridden: Boolean
     )
 
+    /**
+     * خطة السرعة الموحّدة للمقطع: تفصل سرعة المستخدم الأصلية عن أي معامل
+     * إضافي وتُثبت عدم تطبيق معامل دور أو طول نص إلا بتفعيل السرعة
+     * الديناميكية صراحةً.
+     */
+    data class RatePlan(
+        val rateUser: Float,
+        val ratePlanned: Float,
+        val rateSent: Float,
+        val appliedFactor: Float,
+        val factorSource: String
+    )
+
     private data class Notice(
         val requested: Float,
         val applied: Float,
@@ -55,6 +68,54 @@ object SpeechRatePolicy {
 
     /** تحويل السرعة النهائية إلى نسبة مئوية بلا أي قصّ إضافي. */
     fun percentOf(rate: Float): Int = (rate * 100f).roundToInt()
+
+    /**
+     * يخطّط سرعة المقطع من سرعة المستخدم للفئة/اللغة دون أي معامل دور
+     * أو طول نص، إلا إذا كان مفتاح السرعة الديناميكية مفعّلاً صراحةً.
+     */
+    fun planRate(
+        userRate: Float,
+        dynamicSpeedEnabled: Boolean,
+        dynamicFactor: Float = 1.0f,
+        boost: Float = 1.0f,
+        appFactor: Float = 1.0f,
+        role: SpeechRole = SpeechRole.TEXT
+    ): RatePlan {
+        val isDialogueOrNarration = role == SpeechRole.DIALOGUE ||
+            role == SpeechRole.NARRATION
+        val effDynamic = if (dynamicSpeedEnabled && !isDialogueOrNarration) {
+            dynamicFactor
+        } else {
+            1.0f
+        }
+        val safeBoost = if (boost > 0f) boost else 1.0f
+        val safeApp = if (appFactor > 0f) appFactor else 1.0f
+        val appliedFactor = effDynamic * safeBoost * safeApp
+        val ratePlanned = userRate * appliedFactor
+        val rateSent = clamp(ratePlanned)
+        val sources = mutableListOf<String>()
+        if (abs(effDynamic - 1.0f) > EPSILON) {
+            sources.add("dynamic_speed")
+        }
+        if (abs(safeBoost - 1.0f) > EPSILON) {
+            sources.add("speech_boost")
+        }
+        if (abs(safeApp - 1.0f) > EPSILON) {
+            sources.add("app_profile")
+        }
+        val sourceStr = if (sources.isEmpty()) {
+            "none"
+        } else {
+            sources.joinToString("+")
+        }
+        return RatePlan(
+            rateUser = userRate,
+            ratePlanned = ratePlanned,
+            rateSent = rateSent,
+            appliedFactor = appliedFactor,
+            factorSource = sourceStr
+        )
+    }
 
     /**
      * يحسم السرعة النهائية: سرعة الصوت المحلول إن تجاوزت سرعة الفئة،

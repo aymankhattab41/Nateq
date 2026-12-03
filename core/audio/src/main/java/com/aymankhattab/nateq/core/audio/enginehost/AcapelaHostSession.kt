@@ -800,6 +800,30 @@ internal class AcapelaHostSession(
     @Volatile
     private var activeStageDir: File? = null
 
+    @Volatile
+    private var lastTrialInitCode: Int? = null
+
+    @Volatile
+    private var lastTrialVoiceCode: Int? = null
+
+    @Volatile
+    private var lastTrialLoadLangCode: Int? = null
+
+    @Volatile
+    private var lastTrialStagePath: String? = null
+
+    internal fun setTrialCodesForTest(
+        initCode: Int?,
+        voiceCode: Int?,
+        loadLangCode: Int?,
+        stagePath: String?
+    ) {
+        lastTrialInitCode = initCode
+        lastTrialVoiceCode = voiceCode
+        lastTrialLoadLangCode = loadLangCode
+        lastTrialStagePath = stagePath
+    }
+
     /**
      * المرشح الناجح لكل صوت بعد فحصه مرة واحدة (مفتاح: مجلد + متحدث).
      * يُسقَط عند فشل النطق فيُعاد الفحص، وإلا تكرّر الفحص كل طلب.
@@ -2171,27 +2195,21 @@ internal class AcapelaHostSession(
             endMarker,
             1000
         )
-        val effectiveLogFile = activeStageDir?.let { sDir ->
-            File(sDir, AcapelaVoiceDiagnostics.LOG_FILE_NAME).takeIf {
-                it.exists() && it.length() > 0L
-            } ?: sDir.walkTopDown().filter {
-                it.isFile && it.length() > 0L &&
-                    it.name.equals(AcapelaVoiceDiagnostics.LOG_FILE_NAME, true)
-            }.maxByOrNull { it.lastModified() }
-        } ?: File(voice.dir, AcapelaVoiceDiagnostics.LOG_FILE_NAME).takeIf {
-            it.exists() && it.length() > 0L
-        }
-        val logFileContent = if (effectiveLogFile != null) {
-            runCatching {
-                AcapelaVoiceDiagnostics.redactSensitiveText(
-                    effectiveLogFile.readText(StandardCharsets.ISO_8859_1)
-                )
-            }.getOrDefault("(تعذر قراءة logfile.txt)")
-        } else {
-            "(لم يُنشأ ملف logfile.txt أو فارغ)"
-        }
+        val effectiveLogFile = findNonEmptyLogFile(
+            activeStageDir,
+            lastResolvedPackage?.voiceDir,
+            voice.dir
+        )
+        val logFileContent = readLastLogLinesRedacted(effectiveLogFile, 40)
         val firstErr = AcapelaVoiceDiagnostics
             .findFirstErrorAndPreceding(nativeLines)
+        val sentPath = lastTrialStagePath
+            ?: activeStageDir?.let { directoryArgument(it) }
+            ?: directoryArgument(voice.dir)
+        val initStr = lastTrialInitCode?.toString() ?: "غير مقيس"
+        val voiceStr = lastTrialVoiceCode?.toString() ?: "غير مقيس"
+        val loadLangStr = lastTrialLoadLangCode?.toString() ?: "غير مقيس"
+        val speakStr = speakRes?.toString() ?: "غير مقيس"
 
         val failTimestamp = SimpleDateFormat(
             "yyyy-MM-dd HH:mm:ss.SSS",
@@ -2208,9 +2226,13 @@ internal class AcapelaHostSession(
                     "(${voice.locale.toLanguageTag()})"
             )
             appendLine("المسار: $path")
+            appendLine("مسار الصوت المرسل للمكتبة: $sentPath")
             appendLine("النص: \"${chunk.take(100)}\"")
-            appendLine("كود رجوع nSpeak الرقمي: ${speakRes ?: "غير مقيس"}")
-            appendLine("كود nSpeak: ${speakRes ?: "غير مقيس"}")
+            appendLine("كود nInit: $initStr")
+            appendLine("كود nSetCurrentVoice: $voiceStr")
+            appendLine("كود nloadLanguage: $loadLangStr")
+            appendLine("كود رجوع nSpeak الرقمي: $speakStr")
+            appendLine("كود nSpeak: $speakStr")
             appendLine("عدد العينات: $samples")
             appendLine("عينات PCM: $samples")
             appendLine("بايتات PCM: $bytes")
@@ -2230,12 +2252,10 @@ internal class AcapelaHostSession(
             } else {
                 "غير موجود"
             }
-            appendLine("--- سجل logfile.txt ($logFileSizeDesc) ---")
             appendLine(
-                AcapelaVoiceDiagnostics.redactSensitiveText(
-                    logFileContent
-                ).trimEnd()
+                "--- سجل logfile.txt (آخر 40 سطراً - $logFileSizeDesc) ---"
             )
+            appendLine(logFileContent.trimEnd())
             appendLine()
             appendLine(
                 "--- أسطر المكتبة الأصلية (المسار: $path) " +
@@ -2288,15 +2308,16 @@ internal class AcapelaHostSession(
             connectionGeneration = connectionGen,
             engineName = HostProtocol.ENGINE_ACAPELA,
             stage = "RealSpeech",
-            verifiedVoiceDir = voice.dir.absolutePath,
+            verifiedVoiceDir = sentPath,
             speaker = voice.rawSpeaker ?: voice.voiceName,
-            initInvoked = true,
-            initCode = 0,
-            voiceInvoked = true,
-            voiceCode = 0,
+            initInvoked = lastTrialInitCode != null,
+            initCode = lastTrialInitCode,
+            voiceInvoked = lastTrialVoiceCode != null,
+            voiceCode = lastTrialVoiceCode,
             speakInvoked = true,
             speakCode = speakRes,
-            speakDesc = "nSpeak=$speakRes",
+            speakDesc = "nInit=$initStr, nSetCurrentVoice=$voiceStr, " +
+                "nloadLanguage=$loadLangStr, nSpeak=$speakStr",
             samples = samples,
             bytes = bytes,
             exitReasonDesc = exitDesc,
@@ -2343,10 +2364,14 @@ internal class AcapelaHostSession(
         closeExtended()
 
         val errSummary = if (speakRes == 0 && samples == 0L) {
-            "فشل نطق Acapela: لم تصدر أي عينات صوتية (0 samples) " +
-                "لـ ${voice.rawSpeaker ?: voice.id}"
+            "فشل نطق Acapela: 0 عينات لـ ${voice.rawSpeaker ?: voice.id} | " +
+                "nInit=$initStr, nSpeak=$speakStr, " +
+                "nloadLanguage=$loadLangStr, nSetCurrentVoice=$voiceStr | " +
+                "مسار=$sentPath"
         } else {
-            "فشل nSpeak ($speakRes) | عينات=$samples | " +
+            "فشل nSpeak ($speakStr) | nInit=$initStr, " +
+                "nloadLanguage=$loadLangStr, nSetCurrentVoice=$voiceStr | " +
+                "عينات=$samples | مسار=$sentPath | " +
                 "أول خطأ: ${firstErr?.first ?: "لم تُرصد"}"
         }
         val errCode = if (speakRes == 0 && samples == 0L) {
@@ -2366,8 +2391,17 @@ internal class AcapelaHostSession(
             "yyyy-MM-dd HH:mm:ss.SSS",
             Locale.US
         ).format(Date())
-        val logFileContent = trial.logFileContent.ifBlank {
-            "(لم يُنشأ ملف logfile.txt أو فارغ)"
+        val logFileContent = if (trial.logFileContent.isNotBlank()) {
+            trial.logFileContent
+        } else {
+            readLastLogLinesRedacted(
+                findNonEmptyLogFile(
+                    activeStageDir,
+                    File(trial.path),
+                    voice.dir
+                ),
+                40
+            )
         }
         val firstErr = AcapelaVoiceDiagnostics
             .findFirstErrorAndPreceding(trial.nativeLines)
@@ -2377,6 +2411,9 @@ internal class AcapelaHostSession(
         } else {
             "=== فشل تحميل الصوت قبل استدعاء النطق ==="
         }
+        val initCodeText = trial.initCode?.toString() ?: "غير مقيس"
+        val voiceCodeText = trial.voiceCode?.toString() ?: "غير مقيس"
+        val loadLangCodeText = trial.loadLangCode?.toString() ?: "غير مقيس"
         val speakCodeText = if (trial.speakInvoked) {
             trial.speakCode?.toString() ?: "غير مقيس"
         } else {
@@ -2403,8 +2440,12 @@ internal class AcapelaHostSession(
                     "(${voice.locale.toLanguageTag()})"
             )
             appendLine("المسار: ${trial.method}")
+            appendLine("مسار الصوت المرسل للمكتبة: ${trial.path}")
             val currentProbe = trial.probeText.ifBlank { "مرحبا" }
             appendLine("النص: \"$currentProbe\"")
+            appendLine("كود nInit: $initCodeText")
+            appendLine("كود nSetCurrentVoice: $voiceCodeText")
+            appendLine("كود nloadLanguage: $loadLangCodeText")
             appendLine("كود رجوع nSpeak الرقمي: $speakCodeText")
             appendLine("كود nSpeak: $speakCodeText")
             appendLine("عدد العينات: $pcmSamplesText")
@@ -2935,6 +2976,8 @@ internal class AcapelaHostSession(
         val utf8Code: Int? = null,
         val langInvoked: Boolean,
         val langCode: Int?,
+        val loadLangInvoked: Boolean = false,
+        val loadLangCode: Int? = null,
         val voiceInvoked: Boolean,
         val voiceCode: Int?,
         val speakInvoked: Boolean,
@@ -3174,6 +3217,11 @@ internal class AcapelaHostSession(
         val trialDir = resolvedPackage.voiceDir
         val speaker = resolvedPackage.speaker
         val stagePath = directoryArgument(trialDir)
+        activeStageDir = trialDir
+        lastTrialStagePath = stagePath
+        lastTrialInitCode = null
+        lastTrialVoiceCode = null
+        lastTrialLoadLangCode = null
         val cleanLabel = label.filter { it.isLetterOrDigit() }
 
         val trialLogFile = File(trialDir, "logfile.txt")
@@ -3371,6 +3419,7 @@ internal class AcapelaHostSession(
         try {
             AcapelaPerformanceCounters.recordEngineInit()
             initRes = srv.nInit(stagePath)
+            lastTrialInitCode = initRes
             lastNativeSymbolCheck =
                 "رمز nInit متاح (كود الرجوع=$initRes)"
         } catch (t: Throwable) {
@@ -3502,6 +3551,8 @@ internal class AcapelaHostSession(
         var utf8Res: Int? = null
         var langInvoked = false
         var langRes: Int? = null
+        var loadLangInvoked = false
+        var loadLangRes: Int? = null
         var voiceInvoked = false
         var voiceRes: Int? = null
 
@@ -3512,8 +3563,14 @@ internal class AcapelaHostSession(
             utf8Res = srv.nUtf8Mode(iso3.language, iso3.country)
             langInvoked = true
             langRes = srv.nSetLanguage(iso3.language, iso3.country, "")
+            loadLangInvoked = true
+            loadLangRes = runCatching {
+                srv.nloadLanguage(iso3.language, iso3.country, "")
+            }.getOrElse { -99 }
+            lastTrialLoadLangCode = loadLangRes
             voiceInvoked = true
             voiceRes = srv.nSetCurrentVoice(speaker)
+            lastTrialVoiceCode = voiceRes
             if (voiceRes == 0) {
                 managed.markVoiceLoaded()
             } else {
@@ -3533,7 +3590,6 @@ internal class AcapelaHostSession(
 
         val prefRes: Int? = null
         val enumRes: Int? = null
-        val loadLangRes: Int? = null
         val getLangRes: String? = null
         val closestVoiceRes: String? = null
         val isLangAvailRes: Int? = null
@@ -3695,13 +3751,15 @@ internal class AcapelaHostSession(
             )
         val nativeTail = if (markersFound) capturedLogcat else evidenceLines
 
-        val effectiveLogFile = if (isFreshLogFile) trialLogFile else null
+        val effectiveLogFile = if (isFreshLogFile) {
+            trialLogFile
+        } else {
+            findNonEmptyLogFile(trialDir, trialDir.parentFile)
+        }
         val logFileContent = if (isFreshLogFile && effectiveLogFile != null) {
-            runCatching {
-                AcapelaVoiceDiagnostics.redactSensitiveText(
-                    effectiveLogFile.readText(StandardCharsets.ISO_8859_1)
-                )
-            }.getOrDefault("(تعذر قراءة logfile.txt)")
+            readLastLogLinesRedacted(effectiveLogFile, 40)
+        } else if (effectiveLogFile != null) {
+            readLastLogLinesRedacted(effectiveLogFile, 40)
         } else if (trialLogFile.exists()) {
             "(ملف logfile.txt قديم من محاولة سابقة: تم استبعاده كدليل)"
         } else {
@@ -4183,6 +4241,8 @@ internal class AcapelaHostSession(
             utf8Code = utf8Res,
             langInvoked = langInvoked,
             langCode = langRes,
+            loadLangInvoked = loadLangInvoked,
+            loadLangCode = loadLangRes,
             voiceInvoked = voiceInvoked,
             voiceCode = voiceRes,
             speakInvoked = speakInvoked,
@@ -4382,9 +4442,9 @@ internal class AcapelaHostSession(
                 )
             }
 
-            // تحديد سياق ملفات الدعم وحل الحزمة الموحد بنطاق الحزمة
+            // تحديد سياق ملفات الدعم وحل الحزمة الموحد من نفس جذر الفحص
             val pkgResolution = AcapelaPackageResolver.resolvePackage(
-                voiceDir = verifiedDir,
+                voiceDir = voice.dir,
                 expectedSpeakerHint = expectedSpeaker
             )
             if (!pkgResolution.isSuccess) {
@@ -4397,6 +4457,23 @@ internal class AcapelaHostSession(
                     pkgResolution.diagnosticReason
                 )
             }
+            val unifiedDir = if (
+                pkgResolution.nativeEngineSearchRoot.isDirectory
+            ) {
+                pkgResolution.nativeEngineSearchRoot
+            } else {
+                verifiedDir
+            }
+            val modelError = validateModelFilesBeforeNativeCall(
+                searchDir = unifiedDir,
+                iniFile = verifiedIni ?: pkgResolution.authenticIni,
+                packageRoot = pkgResolution.packageContainerRoot
+            )
+            if (modelError != null) {
+                Log.e(TAG, "[ModelPrecheck] $modelError")
+                return HostResult.failure("MODEL_FILES_MISSING", modelError)
+            }
+            activeStageDir = unifiedDir
 
             val supportYaml = pkgResolution.metadataYaml
             val matchedHexFile = pkgResolution.hexFile
@@ -4640,10 +4717,10 @@ internal class AcapelaHostSession(
                 }
             }
 
-            val supportDir = pkgResolution.hexFile?.parentFile ?: verifiedDir
+            val supportDir = pkgResolution.hexFile?.parentFile ?: unifiedDir
             val resolvedVerifiedPackage = ResolvedVerifiedPackage(
-                voiceDir = verifiedDir,
-                iniFile = verifiedIni,
+                voiceDir = unifiedDir,
+                iniFile = verifiedIni ?: pkgResolution.authenticIni,
                 speaker = expectedSpeaker,
                 dependencies = verification.checked,
                 metadataFile = metadataSource,
@@ -4875,6 +4952,11 @@ internal class AcapelaHostSession(
                     voice,
                     "فشل تجربة runId=$runId: ${effectiveTrial.method}"
                 )
+                val initDesc = "nInit=${effectiveTrial.initCode ?: "غير مقيس"}"
+                val voiceDesc = "nSetCurrentVoice=" +
+                    "${effectiveTrial.voiceCode ?: "غير مقيس"}"
+                val loadLangDesc = "nloadLanguage=" +
+                    "${effectiveTrial.loadLangCode ?: "غير مقيس"}"
                 val speakDesc = if (effectiveTrial.speakInvoked) {
                     "nSpeak=${effectiveTrial.speakCode ?: "غير مقيس"}"
                 } else {
@@ -4893,7 +4975,8 @@ internal class AcapelaHostSession(
                 return HostResult.failure(
                     "VOICE_LOAD_FAILED",
                     "فشل تحميل صوت Acapela (runId=$runId): " +
-                        "$speakDesc, $pcmDesc"
+                        "$initDesc, $speakDesc, $loadLangDesc, $voiceDesc, " +
+                        "$pcmDesc, مسار=${effectiveTrial.path}"
                 )
             }
 
@@ -5009,6 +5092,105 @@ internal class AcapelaHostSession(
         val path = norm.absolutePath
         return if (path.endsWith(File.separator)) path
         else path + File.separator
+    }
+
+    internal fun findNonEmptyLogFile(vararg dirs: File?): File? {
+        for (dir in dirs) {
+            if (dir == null || !dir.isDirectory) continue
+            val direct = File(dir, AcapelaVoiceDiagnostics.LOG_FILE_NAME)
+            if (direct.isFile && direct.length() > 0L) return direct
+            val nested = runCatching {
+                dir.walkTopDown().maxDepth(3).filter {
+                    it.isFile && it.length() > 0L &&
+                        it.name.equals(
+                            AcapelaVoiceDiagnostics.LOG_FILE_NAME,
+                            true
+                        )
+                }.maxByOrNull { it.lastModified() }
+            }.getOrNull()
+            if (nested != null) return nested
+        }
+        return null
+    }
+
+    internal fun readLastLogLinesRedacted(
+        logFile: File?,
+        maxLines: Int = 40
+    ): String {
+        if (logFile == null || !logFile.isFile || logFile.length() <= 0L) {
+            return "(لم يُنشأ ملف logfile.txt أو فارغ)"
+        }
+        return runCatching {
+            val lines = logFile.readLines(StandardCharsets.ISO_8859_1)
+            val tail = lines.takeLast(maxLines).joinToString("\n")
+            AcapelaVoiceDiagnostics.redactSensitiveText(tail)
+        }.getOrDefault("(تعذر قراءة logfile.txt)")
+    }
+
+    /**
+     * يتحقق قبل استدعاء المكتبة الأصلية من وجود ملفات النموذج (.bvcu و.nuul)
+     * في المسار الموحد الممرَّر إلى nInit.
+     */
+    internal fun validateModelFilesBeforeNativeCall(
+        searchDir: File,
+        iniFile: File?,
+        packageRoot: File = searchDir
+    ): String? {
+        val roots = listOf(searchDir, packageRoot).distinctBy {
+            runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+        }
+        val bvcuOnDisk = roots.any { root ->
+            root.isDirectory && runCatching {
+                root.walkTopDown().maxDepth(3).any {
+                    it.isFile && it.length() > 0L &&
+                        it.extension.equals("bvcu", ignoreCase = true)
+                }
+            }.getOrDefault(false)
+        }
+        val bvcuInIni = iniFile?.let { ini ->
+            AcapelaVoiceManifest.parseIniDependencies(ini).any { dep ->
+                dep.relativePath.endsWith(".bvcu", true) &&
+                    AcapelaPackageResolver.resolveIniDependency(
+                        dep, ini, packageRoot, searchDir
+                    ).resolvedFile?.let { it.isFile && it.length() > 0L } ==
+                    true
+            }
+        } ?: false
+        if (!bvcuOnDisk && !bvcuInIni) {
+            return "ملف النموذج (.bvcu) مفقود في مسار المكتبة: " +
+                searchDir.absolutePath
+        }
+        val nuulRequired = roots.any { root ->
+            root.name.contains("_hd_", ignoreCase = true)
+        } || iniFile?.name?.contains("_hd_", ignoreCase = true) == true ||
+            iniFile?.let { ini ->
+                runCatching {
+                    ini.readText(StandardCharsets.ISO_8859_1)
+                        .contains(".nuul", ignoreCase = true)
+                }.getOrDefault(false)
+            } == true ||
+            roots.any { root ->
+                root.isDirectory && runCatching {
+                    root.walkTopDown().maxDepth(3).any {
+                        it.isFile && it.name.contains(".nuul", true)
+                    }
+                }.getOrDefault(false)
+            }
+        if (nuulRequired) {
+            val nuulPresent = roots.any { root ->
+                root.isDirectory && runCatching {
+                    root.walkTopDown().maxDepth(3).any {
+                        it.isFile && it.length() > 0L &&
+                            it.name.contains(".nuul", ignoreCase = true)
+                    }
+                }.getOrDefault(false)
+            }
+            if (!nuulPresent) {
+                return "ملف النموذج (.nuul) مفقود في مسار المكتبة: " +
+                    searchDir.absolutePath
+            }
+        }
+        return null
     }
 
     private data class Iso3(val language: String, val country: String)

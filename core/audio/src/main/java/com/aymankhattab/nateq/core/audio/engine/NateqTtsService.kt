@@ -1225,11 +1225,19 @@ class NateqTtsService : TextToSpeechService() {
                     settings.isEmojiPronunciationEnabled()
                 }.getOrDefault(false)
 
-                val defaultLordRate = requestHandler.getSpeechRateFor(
-                    languageTag, null
-                )
-                val effectiveDefaultRate = computeFinalSpeechRate(
-                    readerRate, defaultLordRate, currentSpeechBoost()
+                val followReader = settings.isFollowReaderRateEnabled()
+                val defaultLordRate = if (followReader) {
+                    1.0f
+                } else {
+                    requestHandler.getSpeechRateFor(
+                        languageTag,
+                        effectCategory.takeIf { it.isNotEmpty() }
+                    )
+                }
+                val effectiveDefaultRate = SpeechRatePolicy.clamp(
+                    computeFinalSpeechRate(
+                        readerRate, defaultLordRate, 1.0f
+                    )
                 )
                 val startPlanning = SystemClock.uptimeMillis()
                 val planItems = SpeechPlanner.plan(
@@ -1594,8 +1602,37 @@ class NateqTtsService : TextToSpeechService() {
         } else {
             convertRate ?: lordRate
         }
-        val speechRate = computeFinalSpeechRate(
-            readerRate, nateqMultiplier, currentSpeechBoost()
+        val userRate = computeFinalSpeechRate(
+            readerRate, nateqMultiplier, 1.0f
+        )
+        val dynEnabled = runCatching {
+            settings.isDynamicSpeedEnabled()
+        }.getOrDefault(false)
+        val dynFactor = if (dynEnabled) {
+            SpeechPlanner.dynamicSpeedFactor(
+                SpeechPlanItem(
+                    text = rawText,
+                    languageTag = languageTag,
+                    role = role,
+                    engine = null,
+                    voiceId = null
+                )
+            )
+        } else {
+            1.0f
+        }
+        val appRate = if (role == SpeechRole.TEXT) {
+            appVoice?.speechRate
+        } else {
+            null
+        }
+        val ratePlan = SpeechRatePolicy.planRate(
+            userRate = userRate,
+            dynamicSpeedEnabled = dynEnabled,
+            dynamicFactor = dynFactor,
+            boost = currentSpeechBoost(),
+            appFactor = appRate ?: 1.0f,
+            role = role
         )
         val pitch = requestHandler.getPitchFor(languageTag, singleCategory)
         val volume = requestHandler.getVolumeFor(languageTag, singleCategory)
@@ -1609,12 +1646,15 @@ class NateqTtsService : TextToSpeechService() {
                 " loc=${convertTarget.convertLocale}" +
                 " rate=${convertTarget.convertRate}")
         }
-        Log.d(TAG,
-            "synthesizeSingle lang=$languageTag" +
-            " lordRate=$lordRate readerRate=$readerRate" +
-            " usedRate=$speechRate voice=${voice.id}" +
-            " provider=${provider.providerId}" +
-            " autoConvert=$autoConvert")
+        Log.i(
+            TAG,
+            "[SpeechRatePlan] path=single role=$role " +
+                "rateUser=${ratePlan.rateUser} " +
+                "ratePlanned=${ratePlan.ratePlanned} " +
+                "rateSent=${ratePlan.rateSent} " +
+                "factor=${ratePlan.appliedFactor} " +
+                "source=${ratePlan.factorSource}"
+        )
 
         // **توجيه locale حسب لغة النص:** engine/locale من التحويل لا يُمرَّران
         // إلا إذا كانت لغة الهدف تطابق لغة النص الفعلية (المقطع) لا لغة
@@ -1632,12 +1672,7 @@ class NateqTtsService : TextToSpeechService() {
             ?: pitch
         val baseVolume = convertTarget?.convertVolume?.takeIf { it != 1.0f }
             ?: volume
-        val appRate = appVoice?.speechRate
-        val finalRate = if (appRate != null) {
-            (speechRate * appRate).coerceIn(0.1f, 6.0f)
-        } else {
-            speechRate
-        }
+        val finalRate = ratePlan.rateSent
         val appPitch = appVoice?.pitch
         val finalPitch = if (appPitch != null) {
             (basePitch * appPitch).coerceIn(0.2f, 2.0f)
@@ -1923,11 +1958,11 @@ class NateqTtsService : TextToSpeechService() {
                             languageTag
                         )
                     ) {
-                        installedAr ?: acVoices.firstOrNull()?.voiceName ?:
-                            "Mehdi"
+                        installedAr ?: "Mehdi"
                     } else {
-                        installedEn ?: acVoices.firstOrNull()?.voiceName ?:
-                            "Ryan"
+                        installedEn ?: acVoices.firstOrNull {
+                            LanguageCode.isEnglish(it.locale.language)
+                        }?.voiceName ?: "Ryan"
                     }
                     if (isGeneric) {
                         fallbackVoice
@@ -1983,6 +2018,23 @@ class NateqTtsService : TextToSpeechService() {
                 activeTargetProvider
             }
             attemptedProvider = effProvider
+            SpeechPlanner.recordResolvedSegmentRates(
+                role = role,
+                textLength = rawText.length,
+                rateUser = ratePlan.rateUser,
+                ratePlanned = ratePlan.ratePlanned,
+                rateSent = effRate,
+                appliedFactor = ratePlan.appliedFactor,
+                factorSource = ratePlan.factorSource,
+                voiceId = effVoice ?: finalVoiceName ?: voice.id,
+                engine = effEngine ?: effProvider.providerId
+            )
+            SpeechRatePolicy.noteSentToEngine(
+                engine = effEngine ?: effProvider.providerId,
+                finalRate = effRate,
+                unit = "x",
+                sentValue = String.format(Locale.US, "%.2f", effRate)
+            )
 
             effProvider.synthesize(
                 speechText, voice, effRate, effPitch, effVolume,
@@ -2272,7 +2324,9 @@ class NateqTtsService : TextToSpeechService() {
         val engine: String?,
         val locale: Locale?,
         val voiceName: String?,
-        val category: String? = null
+        val category: String? = null,
+        val voiceSource: String = VoiceResolutionPolicy.SOURCE_LANGUAGE_DEFAULT,
+        val voiceChangeReason: String? = null
     )
 
     /** صوتُ مقطعٍ واحد مخلَّق (شريحاته PCM الخام بلا معاينة) — حصيلة
@@ -2311,7 +2365,18 @@ class NateqTtsService : TextToSpeechService() {
         effectCategory: String = ""
     ): SegmentParams? {
         val segTag = segment.languageTag
-        val segmentCategory = when (segment.role) {
+        val multiVoiceEnabled = runCatching {
+            settings.isMultiVoiceReaderEnabled()
+        }.getOrDefault(false)
+        val effectiveRole = if (!multiVoiceEnabled &&
+            (segment.role == SpeechRole.DIALOGUE ||
+                segment.role == SpeechRole.NARRATION)
+        ) {
+            SpeechRole.TEXT
+        } else {
+            segment.role
+        }
+        val segmentCategory = when (effectiveRole) {
             SpeechRole.EMOJI -> SettingsRepository.VOICE_CATEGORY_EMOJI
             SpeechRole.NUMBER -> SettingsRepository.VOICE_CATEGORY_NUMBERS
             SpeechRole.DIALOGUE ->
@@ -2320,8 +2385,8 @@ class NateqTtsService : TextToSpeechService() {
                 SettingsRepository.VOICE_CATEGORY_NARRATION
             SpeechRole.TEXT -> effectCategory.takeIf { it.isNotEmpty() }
         }
-        val isDialogueOrNarration = segment.role == SpeechRole.DIALOGUE ||
-            segment.role == SpeechRole.NARRATION
+        val isDialogueOrNarration = effectiveRole == SpeechRole.DIALOGUE ||
+            effectiveRole == SpeechRole.NARRATION
         val effCategory = if (isDialogueOrNarration) {
             effectCategory.takeIf { it.isNotEmpty() }
         } else {
@@ -2352,19 +2417,48 @@ class NateqTtsService : TextToSpeechService() {
         } else {
             convertRate ?: segRate
         }
-        val computedRate = computeFinalSpeechRate(
-            readerRate, nateqMultiplier, currentSpeechBoost()
+        val userRate = computeFinalSpeechRate(
+            readerRate, nateqMultiplier, 1.0f
         )
+        val dynEnabled = runCatching {
+            settings.isDynamicSpeedEnabled()
+        }.getOrDefault(false)
+        val dynFactor = if (dynEnabled) {
+            SpeechPlanner.dynamicSpeedFactor(
+                SpeechPlanItem(
+                    text = segment.text,
+                    languageTag = segTag,
+                    role = segment.role,
+                    engine = null,
+                    voiceId = null
+                )
+            )
+        } else {
+            1.0f
+        }
         val appRate = if (segment.role == SpeechRole.TEXT) {
             appVoice?.speechRate
         } else {
             null
         }
-        val finalRate = if (appRate != null) {
-            (computedRate * appRate).coerceIn(0.1f, 6.0f)
-        } else {
-            computedRate
-        }
+        val ratePlan = SpeechRatePolicy.planRate(
+            userRate = userRate,
+            dynamicSpeedEnabled = dynEnabled,
+            dynamicFactor = dynFactor,
+            boost = currentSpeechBoost(),
+            appFactor = appRate ?: 1.0f,
+            role = segment.role
+        )
+        val finalRate = ratePlan.rateSent
+        Log.i(
+            TAG,
+            "[SpeechRatePlan] path=segment role=${segment.role} " +
+                "rateUser=${ratePlan.rateUser} " +
+                "ratePlanned=${ratePlan.ratePlanned} " +
+                "rateSent=${ratePlan.rateSent} " +
+                "factor=${ratePlan.appliedFactor} " +
+                "source=${ratePlan.factorSource}"
+        )
         val convertedPitch = convert?.convertPitch?.takeIf { it != 1.0f }
         val basePitch = convertedPitch ?: segPitch
         val appPitch = if (segment.role == SpeechRole.TEXT) {
@@ -2413,7 +2507,7 @@ class NateqTtsService : TextToSpeechService() {
             null
         }
         val resolvedSegment = VoiceResolutionPolicy.resolveSegmentVoice(
-            role = segment.role,
+            role = effectiveRole,
             languageTag = segTag,
             settings = settings,
             appVoice = applyVoice,
@@ -2581,9 +2675,11 @@ class NateqTtsService : TextToSpeechService() {
                 targetVoiceName
             } else {
                 val fallbackVoice = if (LanguageCode.isArabic(segTag)) {
-                    installedAr ?: acVoices.firstOrNull()?.voiceName ?: "Mehdi"
+                    installedAr ?: "Mehdi"
                 } else {
-                    installedEn ?: acVoices.firstOrNull()?.voiceName ?: "Ryan"
+                    installedEn ?: acVoices.firstOrNull {
+                        LanguageCode.isEnglish(it.locale.language)
+                    }?.voiceName ?: "Ryan"
                 }
                 if (isGeneric) {
                     fallbackVoice
@@ -2683,8 +2779,22 @@ class NateqTtsService : TextToSpeechService() {
         } else {
             finalProvider
         }
+        val sentRate = SpeechRatePolicy.clamp(effRate)
+        SpeechPlanner.recordResolvedSegmentRates(
+            role = segment.role,
+            textLength = segment.text.length,
+            rateUser = ratePlan.rateUser,
+            ratePlanned = ratePlan.ratePlanned,
+            rateSent = sentRate,
+            appliedFactor = ratePlan.appliedFactor,
+            factorSource = ratePlan.factorSource,
+            voiceId = effVoiceName ?: voice.id,
+            engine = effTargetEngine ?: effProvider.providerId,
+            voiceSource = resolvedSegment.source,
+            voiceChangeReason = fallbackReason
+        )
         return SegmentParams(
-            speechText, voice, effProvider, effRate, effPitch,
+            speechText, voice, effProvider, sentRate, effPitch,
             effVol, effTargetEngine,
             if (matches) {
                 convert?.convertLocale
@@ -2693,7 +2803,9 @@ class NateqTtsService : TextToSpeechService() {
                 Locale.forLanguageTag(segTag)
             },
             effVoiceName,
-            segmentCategory
+            segmentCategory,
+            voiceSource = resolvedSegment.source,
+            voiceChangeReason = fallbackReason
         )
     }
 
@@ -2988,6 +3100,11 @@ class NateqTtsService : TextToSpeechService() {
         val maxBytes = callback.maxBufferSize
         val crossfader = ChunkCrossfader(CROSSFADE_FRAMES)
         var lastSegmentEndUptime = -1L
+        var prevSegVoice: String? = null
+        var prevSegLang: String? = null
+        val multiVoiceOn = runCatching {
+            settings.isMultiVoiceReaderEnabled()
+        }.getOrDefault(false)
         for (segment in segments) {
             SpeechLock.heartbeat(applicationContext)
             val segStart = SystemClock.uptimeMillis()
@@ -3012,13 +3129,35 @@ class NateqTtsService : TextToSpeechService() {
                 )
                 continue
             }
+            val resolvedVoice = params.voiceName ?: params.voice.id
+            if (prevSegVoice != null && resolvedVoice != prevSegVoice) {
+                val changeReason = params.voiceChangeReason ?: when {
+                    segment.role == SpeechRole.DIALOGUE ||
+                        segment.role == SpeechRole.NARRATION ->
+                        "multi_voice_role"
+                    segment.role == SpeechRole.EMOJI ||
+                        segment.role == SpeechRole.NUMBER ->
+                        "category_override"
+                    prevSegLang != segment.languageTag -> "language_switch"
+                    else -> "voice_resolution"
+                }
+                Log.i(
+                    TAG,
+                    "[VoiceChangeInsideUtterance] from='$prevSegVoice' " +
+                        "to='$resolvedVoice' reason='$changeReason' " +
+                        "source='${params.voiceSource}' " +
+                        "multiVoice=$multiVoiceOn"
+                )
+            }
+            prevSegVoice = resolvedVoice
+            prevSegLang = segment.languageTag
             Log.i(
                 TAG,
                 "[SpeechRouting] تبديل المحرك/اللغة: " +
                     "النص=${TextLogFingerprint.describe(segment.text)}, " +
                     "اللغة='${segment.languageTag}', " +
                     "المحرك='${params.engine ?: "default"}', " +
-                    "الصوت='${params.voiceName ?: params.voice.id}'"
+                    "الصوت='$resolvedVoice'"
             )
             recordLastUsedEngine(params.engine)
             VoiceReadinessCoordinator.recordActuallyUsedVoice(

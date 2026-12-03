@@ -752,6 +752,14 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.200 — مطابقة سرعة النطق لإعداد المستخدم، وحلّ تبعيات ini، وتشخيص VOICE_LOAD_FAILED، وحسم تعدد ملفات الترخيص
+  • Unified segment speech-rate planning via SpeechRatePolicy with no role or text-length multiplier unless dynamic speed is enabled, logged rateUser/ratePlanned/rateSent/factor/source, and measured real PCM sample rates (min/max/diff).
+  • Enforced a single voice per utterance when multi-voice reader is off, and logged reason and source for any mid-utterance voice switch.
+  • Resolved ini dependencies (such as NLP and mehdi_ns) from nativeEngineSearchRoot and shared parent directories first, logging the first searched path.
+  • Logged nInit/nSpeak/nloadLanguage/nSetCurrentVoice return codes, library voice path, and redacted last 40 lines of logfile.txt on VOICE_LOAD_FAILED, unified the library path with verification, and pre-checked .bvcu/.nuul model files.
+  • Matched each 0x license candidate against three keys (config.yaml, ini speaker, and content fingerprint), adopting a unique match or reporting failing keys per file.
+  • Aligned the engine card voice count with actually discovered voices and stopped attributing UNSUPPORTED_FORMAT to generic container roots.
+  • Bound saved-voice verification to actual engine voice lists and unified Tarik High/High Quality matching to prevent false unavailable warnings.
 1.6.199 — حكم صادق للمكتبة الأصلية وتعداد أصوات Acapela وسبب IDENTITY_MISMATCH وإصلاح مقاييس المشغل
   • Judged native-library loading by real evidence, with load attempts and verdict in the no-voices branch.
   • Enumerated Acapela voices from its actual bvcu catalog, excluding voice/userdicos while keeping failed voices visible.

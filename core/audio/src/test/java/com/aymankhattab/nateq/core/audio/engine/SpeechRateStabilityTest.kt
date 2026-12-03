@@ -171,6 +171,70 @@ class SpeechRateStabilityTest {
         assertFalse(stability.contains("غير مقيس"))
     }
 
+    @Test
+    fun planRate_withoutDynamicSpeed_ignoresRoleAndLengthFactors() {
+        SpeechPlanner.clearPlannedSegmentsForTest()
+        val plan = SpeechRatePolicy.planRate(
+            userRate = 1.0f,
+            dynamicSpeedEnabled = false,
+            dynamicFactor = 1.15f,
+            boost = 1.0f,
+            role = SpeechRole.NARRATION
+        )
+        assertEquals(1.0f, plan.rateUser, 0.001f)
+        assertEquals(1.0f, plan.ratePlanned, 0.001f)
+        assertEquals(1.0f, plan.rateSent, 0.001f)
+        assertEquals(1.0f, plan.appliedFactor, 0.001f)
+        assertEquals("none", plan.factorSource)
+
+        SpeechPlanner.plan(
+            rawText = "نص طويل ".repeat(20),
+            settings = null,
+            defaultRate = 1.0f
+        )
+        val diag = SpeechPlanner.formatDialogueNarrationDiagnostics(null)
+        assertTrue(diag.contains("rateUser=1.00"))
+        assertTrue(diag.contains("ratePlanned=1.00"))
+        assertTrue(diag.contains("rateSent=1.00"))
+        assertTrue(diag.contains("المعامل=1.00"))
+        assertTrue(diag.contains("المصدر=none"))
+    }
+
+    @Test
+    fun report_withSingleChunkOrNegativeDrift_measuresMinMaxAndDiff() {
+        val req = SalmaSpeechTracker.startRequest(
+            category = SalmaSpeechTracker.Category.WARM,
+            voiceName = "Mehdi",
+            textLength = 12
+        )
+        req.noteRequestedRate(1.0f)
+        req.notePcmFormat(22_050, 1)
+        req.onPcmChunkReceived(4_410)
+        val rec1 = req.complete(SalmaSpeechTracker.Status.SUCCESS)!!
+        assertTrue(
+            "العبارة ذات الشريحة الواحدة يجب أن تُقاس",
+            rec1.samplesPerSecond > 0.0
+        )
+
+        val recSlow = rec1.copy(
+            correlationId = "req-slow",
+            samplesPerSecond = 20_000.0,
+            driftPercent = -9.3
+        )
+        val recFast = rec1.copy(
+            correlationId = "req-fast",
+            samplesPerSecond = 24_500.0,
+            driftPercent = 11.1
+        )
+        val stability = SalmaSpeechTracker.formatSpeechRateStability(
+            listOf(recSlow, recFast)
+        )
+        assertFalse(stability.contains("غير مقيس"))
+        assertTrue(stability.contains("أقل=20000.0/ث"))
+        assertTrue(stability.contains("أعلى=24500.0/ث"))
+        assertTrue(stability.contains("الفرق=4500.0/ث"))
+    }
+
     private fun logsWith(marker: String) = ShadowLog.getLogs().filter {
         it.tag == "SpeechRatePolicy" &&
             it.msg?.contains(marker) == true

@@ -220,4 +220,11 @@ class LanguageConvertDialogLogicTest {
         assertEquals(0.25f, v.pitch, 0f)
         assertEquals(0.25f, v.rate, 0f)
     }
+
+    @Test
+    fun voiceChoice_matchesTarikHighAgainstHighQualityWithoutWarning() {
+        val names = listOf("Tarik (Compact)", "Tarik (High Quality)", "Laila")
+        val choice = voiceChoice(names, "لا", "Tarik High")
+        assertEquals(1, choice.resolvedIndex)
+    }
 }

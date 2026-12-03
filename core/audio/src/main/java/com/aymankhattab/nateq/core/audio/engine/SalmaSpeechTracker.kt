@@ -327,14 +327,22 @@ object SalmaSpeechTracker {
                     (lastChunkBytes / (2 * channelCount)) * 1000.0 /
                         nominalSampleRateHz.toDouble()
                 } else 0.0
-            val pcmWindowMs = if (lastPcmUptimeMs > firstPcmUptimeMs &&
-                firstPcmUptimeMs >= 0L
+            val pcmWindowMs = if (firstPcmUptimeMs >= 0L &&
+                lastPcmUptimeMs >= firstPcmUptimeMs
             ) {
-                (lastPcmUptimeMs - firstPcmUptimeMs).toDouble() +
-                    lastChunkDurationMs
+                val elapsed = (lastPcmUptimeMs - firstPcmUptimeMs).toDouble()
+                if (elapsed > 0.0) elapsed + lastChunkDurationMs
+                else lastChunkDurationMs
             } else 0.0
+            val effectiveWindowMs = if (pcmWindowMs > 0.0) {
+                pcmWindowMs
+            } else if (totalPcmSamples > 0L && total > 0L) {
+                total.toDouble()
+            } else {
+                0.0
+            }
             samplesPerSecond =
-                computeSamplesPerSecond(totalPcmSamples, pcmWindowMs)
+                computeSamplesPerSecond(totalPcmSamples, effectiveWindowMs)
             driftPercent = computeDriftPercent(
                 samplesPerSecond, nominalSampleRateHz, requestedRate
             )
@@ -938,29 +946,52 @@ object SalmaSpeechTracker {
     ): String {
         val sb = StringBuilder()
         sb.appendLine("=== استقرار سرعة النطق ===")
-        val measured = records.map { it.driftPercent }.filter { it >= 0.0 }
-        if (measured.isEmpty()) {
+        val spsList = records.map { it.samplesPerSecond }.filter { it > 0.0 }
+        val driftRecords = records.mapNotNull { rec ->
+            val drift = when {
+                rec.samplesPerSecond > 0.0 &&
+                    rec.nominalSampleRateHz > 0 &&
+                    rec.requestedRate > 0f -> abs(rec.driftPercent)
+                rec.driftPercent >= 0.0 -> rec.driftPercent
+                else -> null
+            }
+            if (drift != null) rec to drift else null
+        }
+        if (spsList.isEmpty() && driftRecords.isEmpty()) {
             sb.appendLine(
                 "• غير مقيس — لا توجد عينات PCM مقيسة " +
                     "تحسب معدل العينات في هذه العبارات"
             )
             return sb.toString().trimEnd()
         }
-        val sorted = measured.sorted()
-        val avg = measured.average()
-        val median = percentile(sorted, 0.50)
-        val p95 = percentile(sorted, 0.95)
-        sb.appendLine(
-            "• انحراف السرعة: متوسط=${formatRate(avg)} | " +
-                "وسيط=${formatRate(median)} | p95=${formatRate(p95)}"
-        )
-        val worst = records.filter { it.driftPercent >= 0.0 }
-            .maxByOrNull { it.driftPercent }
-        if (worst != null) {
+        if (spsList.isNotEmpty()) {
+            val minSps = spsList.min()
+            val maxSps = spsList.max()
+            val diffSps = maxSps - minSps
             sb.appendLine(
-                "• أكبر انحراف: ${formatRate(worst.driftPercent)} | " +
-                    "معرّف الطلب: ${worst.correlationId}"
+                "• معدل العينات (PCM): أقل=${formatRate(minSps)}/ث | " +
+                    "أعلى=${formatRate(maxSps)}/ث | " +
+                    "الفرق=${formatRate(diffSps)}/ث " +
+                    "(${spsList.size} عبارة)"
             )
+        }
+        if (driftRecords.isNotEmpty()) {
+            val measured = driftRecords.map { it.second }
+            val sorted = measured.sorted()
+            val avg = measured.average()
+            val median = percentile(sorted, 0.50)
+            val p95 = percentile(sorted, 0.95)
+            sb.appendLine(
+                "• انحراف السرعة: متوسط=${formatRate(avg)} | " +
+                    "وسيط=${formatRate(median)} | p95=${formatRate(p95)}"
+            )
+            val worstPair = driftRecords.maxByOrNull { it.second }
+            if (worstPair != null) {
+                sb.appendLine(
+                    "• أكبر انحراف: ${formatRate(worstPair.second)} | " +
+                        "معرّف الطلب: ${worstPair.first.correlationId}"
+                )
+            }
         }
         sb.appendLine(
             "• عبارات تغيّر معدلها داخلياً: " +

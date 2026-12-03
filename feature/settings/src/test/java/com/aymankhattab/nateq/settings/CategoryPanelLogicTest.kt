@@ -142,4 +142,28 @@ class CategoryPanelLogicTest {
             }
         )
     }
+
+    @Test
+    fun emptyInventory_andTarikHighVsHighQuality_blockFalseWarning() {
+        val emptyInv = analyzeSavedVoiceAbsence(
+            savedName = "Tarik High",
+            fullEngineNames = emptyList(),
+            availableNames = emptyList()
+        )
+        assertFalse(
+            "القائمة الفارغة قبل تحميل المحرك لا تثبت غياب الصوت",
+            emptyInv.replacementAllowed
+        )
+
+        val matched = analyzeSavedVoiceAbsence(
+            savedName = "Tarik High",
+            fullEngineNames = listOf("Tarik (High Quality)", "Laila"),
+            availableNames = emptyList()
+        )
+        assertFalse(
+            "تطابق Tarik High مع Tarik (High Quality) يمنع التحذير الكاذب",
+            matched.replacementAllowed
+        )
+        assertTrue(matched.matchKeys.isNotEmpty())
+    }
 }

@@ -438,50 +438,143 @@ object AcapelaPackageResolver {
         }
     }
 
+    private val INI_SPEAKER_KEY_REGEX = Regex(
+        """(?im)^\s*(?:VOICE|SPEAKER|NAME|DESCRIPTION)\s*[:=]?\s*""" +
+            """"?([^"\r\n]+)"?"""
+    )
+
+    /** استخراج كافة أسماء المتحدث المعلنة داخل ملف ini (بما فيها اسم الملف). */
+    fun extractIniSpeakerNames(iniFile: File?): List<String> {
+        if (iniFile == null || !iniFile.isFile) return emptyList()
+        val names = LinkedHashSet<String>()
+        names.add(iniFile.nameWithoutExtension)
+        val cleanBase = AcapelaVoiceManifest.cleanAcapelaSpeaker(
+            iniFile.nameWithoutExtension
+        )
+        if (cleanBase.isNotBlank()) names.add(cleanBase)
+        val content = runCatching {
+            iniFile.readText(StandardCharsets.ISO_8859_1)
+        }.getOrNull().orEmpty()
+        INI_SPEAKER_KEY_REGEX.findAll(content).forEach { m ->
+            val raw = m.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (raw.isNotBlank()) {
+                names.add(raw)
+                val cleaned = AcapelaVoiceManifest.cleanAcapelaSpeaker(raw)
+                if (cleaned.isNotBlank()) names.add(cleaned)
+            }
+        }
+        return names.filter { it.isNotBlank() }.distinct()
+    }
+
+    private fun contentFingerprintOfHex(hexFile: File): String {
+        val bytes = runCatching { hexFile.readBytes() }.getOrNull()
+            ?: return "00000000"
+        return runCatching {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            md.digest(bytes).take(4).joinToString("") { "%02x".format(it) }
+        }.getOrDefault("00000000")
+    }
+
+    private data class HexKeyEvaluation(
+        val file: File,
+        val yamlMatch: Boolean,
+        val iniMatch: Boolean,
+        val contentMatch: Boolean,
+        val fingerprint: String
+    ) {
+        val anyMatch: Boolean get() = yamlMatch || iniMatch || contentMatch
+        fun failedKeys(): List<String> = buildList {
+            if (!yamlMatch) add("config.yaml")
+            if (!iniMatch) add("ini")
+            if (!contentMatch) add("بصمة المحتوى")
+        }
+    }
+
     /**
-     * حسم تعدد المرشحات لملف الترخيص السداسي وفق القواعد (أ) و(ب) و(ج).
+     * حسم تعدد المرشحات لملف الترخيص السداسي بمطابقة كل ملف بثلاثة مفاتيح:
+     * اسم الصوت في config.yaml، والاسم داخل ini، وبصمة المحتوى.
      */
     fun resolveHexCandidateDetailed(
         candidates: List<File>,
         expectedSpeaker: String,
         voiceDir: File? = null,
         yamlFile: File? = null,
-        relationLabel: String = ""
+        relationLabel: String = "",
+        iniFile: File? = null
     ): Pair<File?, String?> {
         if (candidates.isEmpty()) return Pair(null, null)
         if (candidates.size == 1) return Pair(candidates.first(), null)
 
-        // 1) فحص مطابقة اسم الصوت بالاسم أو المحتوى
-        val speakerMatches = candidates.filter {
-            hexFileMatchesSpeaker(it, expectedSpeaker)
+        val iniSpeakers = (listOf(expectedSpeaker) +
+            extractIniSpeakerNames(iniFile)).distinct()
+        val paramForSpeaker = iniSpeakers.firstNotNullOfOrNull { spk ->
+            findParamForSpeaker(voiceDir, yamlFile, spk)
         }
-        if (speakerMatches.size == 1) {
-            return Pair(speakerMatches.first(), null)
-        }
-        if (speakerMatches.size > 1 &&
-            areFilesEquivalentRegistration(speakerMatches)
-        ) {
-            return Pair(speakerMatches.first(), null)
+        val yamlVoiceName = yamlFile?.takeIf { it.isFile }?.let { yFile ->
+            runCatching {
+                val txt = yFile.readText(StandardCharsets.UTF_8)
+                Regex("(?m)^(?:name|speaker)\\s*:\\s*[\"']?([^\"'\\r\\n]+)")
+                    .find(txt)?.groupValues?.get(1)?.trim()
+            }.getOrNull()
         }
 
-        // 2) فحص مطابق عبر تسجيل config.yaml (صيغة param)
-        val paramForSpeaker = findParamForSpeaker(
-            voiceDir, yamlFile, expectedSpeaker
-        )
+        // مطابقة كل ملف بثلاثة مفاتيح قبل أي حكم بالفشل
+        val evaluations = candidates.map { f ->
+            val yamlMatch = (paramForSpeaker != null &&
+                hexFileMatchesYamlParam(f, paramForSpeaker)) ||
+                (!yamlVoiceName.isNullOrBlank() &&
+                    iniSpeakers.any {
+                        AcapelaVoiceManifest.tokenOfIdentity(yamlVoiceName) ==
+                            AcapelaVoiceManifest.tokenOfIdentity(it)
+                    } &&
+                    hexFileMatchesSpeaker(f, yamlVoiceName))
+            val iniMatch = iniSpeakers.any { spk ->
+                hexFileMatchesSpeaker(f, spk)
+            }
+            val contentMatch = iniSpeakers.any { spk ->
+                hexFileContentMatchesSpeaker(f, spk)
+            } || (paramForSpeaker != null &&
+                hexFileMatchesYamlParam(f, paramForSpeaker))
+            HexKeyEvaluation(
+                file = f,
+                yamlMatch = yamlMatch,
+                iniMatch = iniMatch,
+                contentMatch = contentMatch,
+                fingerprint = contentFingerprintOfHex(f)
+            )
+        }
+
+        val iniHits = evaluations.filter { it.iniMatch }.map { it.file }
+        if (iniHits.size == 1 ||
+            (iniHits.size > 1 && areFilesEquivalentRegistration(iniHits))
+        ) {
+            return Pair(iniHits.first(), null)
+        }
+
+        val yamlHits = evaluations.filter { it.yamlMatch }.map { it.file }
+        if (yamlHits.size == 1 ||
+            (yamlHits.size > 1 && areFilesEquivalentRegistration(yamlHits))
+        ) {
+            return Pair(yamlHits.first(), null)
+        }
+
+        val contentHits = evaluations.filter { it.contentMatch }
+            .map { it.file }
+        if (contentHits.size == 1 ||
+            (contentHits.size > 1 &&
+                areFilesEquivalentRegistration(contentHits))
+        ) {
+            return Pair(contentHits.first(), null)
+        }
+
+        val anyHits = evaluations.filter { it.anyMatch }.map { it.file }
+        if (anyHits.size == 1 ||
+            (anyHits.size > 1 && areFilesEquivalentRegistration(anyHits))
+        ) {
+            return Pair(anyHits.first(), null)
+        }
+
         if (paramForSpeaker != null) {
-            val yamlMatches = candidates.filter {
-                hexFileMatchesYamlParam(it, paramForSpeaker)
-            }
-            if (yamlMatches.size == 1) {
-                return Pair(yamlMatches.first(), null)
-            }
-            if (yamlMatches.size > 1 &&
-                areFilesEquivalentRegistration(yamlMatches)
-            ) {
-                return Pair(yamlMatches.first(), null)
-            }
-            // اعتماد التسجيل من param في config.yaml مباشرة مع رصد
-            // تعدد الملفات السداسية كأمر معلوماتي بدلاً من رفض الصوت
             val cleanSpeaker = AcapelaVoiceManifest
                 .cleanAcapelaSpeaker(expectedSpeaker)
             val infoReason = "تم اعتماد التسجيل من config.yaml للصوت " +
@@ -489,46 +582,28 @@ object AcapelaPackageResolver {
             return Pair(candidates.first(), infoReason)
         }
 
-        // 3) فحص تطابق كافة الملفات المرشحة بالمحتوى أو المفتاح (تسجيل موحد)
         if (areFilesEquivalentRegistration(candidates)) {
             return Pair(candidates.first(), null)
         }
 
-        // 4) تعذر الحسم: بناء تقرير تفصيلي بالأسماء والأحجام ونتائج الفحص
         val cleanSpeaker = AcapelaVoiceManifest
             .cleanAcapelaSpeaker(expectedSpeaker)
-        val matchCount = speakerMatches.size
-        val fileDetails = candidates.map { f ->
-            val nameMatch = if (hexFileNameMatchesSpeaker(f, expectedSpeaker)) {
-                "نعم"
+        val matchCount = anyHits.size
+        val fileDetails = evaluations.joinToString("؛ ") { ev ->
+            val yStr = if (ev.yamlMatch) "نعم" else "لا"
+            val iStr = if (ev.iniMatch) "نعم" else "لا"
+            val cStr = if (ev.contentMatch) "نعم" else "لا"
+            val sizeBytes = runCatching { ev.file.length() }.getOrDefault(0L)
+            val failed = ev.failedKeys()
+            val failText = if (failed.isEmpty()) {
+                "تعارض مع مرشح آخر بمفتاح مختلف"
             } else {
-                "لا"
+                "فشل مفاتيح: ${failed.joinToString("، ")}"
             }
-            val contentMatch = if (
-                hexFileContentMatchesSpeaker(f, expectedSpeaker)
-            ) {
-                "نعم"
-            } else {
-                "لا"
-            }
-            val yamlMatch = if (
-                paramForSpeaker != null &&
-                hexFileMatchesYamlParam(f, paramForSpeaker)
-            ) {
-                "نعم"
-            } else {
-                "لا"
-            }
-            val sizeBytes = runCatching { f.length() }.getOrDefault(0L)
-            val rejectReason = when {
-                nameMatch == "لا" && contentMatch == "لا" ->
-                    "لا يطابق الاسم أو المحتوى أو config.yaml"
-                else -> "تعارض مع مرشح آخر بمفتاح مختلف"
-            }
-            "ملف: ${f.name} ($sizeBytes بايت) " +
-                "[اسم: $nameMatch، محتوى: $contentMatch، yaml: $yamlMatch] " +
-                "-> $rejectReason"
-        }.joinToString("؛ ")
+            "ملف: ${ev.file.name} ($sizeBytes بايت | fp:${ev.fingerprint}) " +
+                "[اسم: $iStr (ini)، محتوى: $cStr (بصمة المحتوى)، " +
+                "yaml: $yStr (config.yaml)] -> $failText"
+        }
 
         val labelPart = if (relationLabel.isNotBlank()) {
             " $relationLabel"
@@ -721,13 +796,95 @@ object AcapelaPackageResolver {
         return if (isInside(current) && current.exists()) current else null
     }
 
+    /** نتيجة حل تبعية واحدة معلنة داخل ملف ini. */
+    data class IniDependencyResolution(
+        val resolvedFile: File?,
+        val resolvedRoot: File?,
+        val firstSearchPath: String
+    )
+
+    private val SYSTEM_TOP_ROOTS = setOf("", "/", "\\", "storage", "emulated")
+
+    /**
+     * يبني قائمة جذور البحث المرتّبة لتبعيات ini: الجذر الأصلي للحزمة أولاً
+     * ثم مجلد ini ثم حاوية الحزمة ثم المجلدات المشتركة فوقها (مثل NLP).
+     */
+    fun buildIniSearchRoots(
+        iniFile: File?,
+        packageRoot: File,
+        nativeSearchRoot: File? = null
+    ): List<File> {
+        val candidates = mutableListOf<File>()
+        fun addIfValid(dir: File?) {
+            if (dir == null || !dir.isDirectory) return
+            val name = dir.name.lowercase(Locale.ROOT)
+            if (name in SYSTEM_TOP_ROOTS) return
+            candidates += dir
+        }
+        addIfValid(nativeSearchRoot)
+        addIfValid(iniFile?.parentFile)
+        addIfValid(packageRoot)
+        addIfValid(nativeSearchRoot?.parentFile)
+        addIfValid(packageRoot.parentFile)
+        return candidates.distinctBy {
+            runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+        }
+    }
+
+    /**
+     * يحل تبعية ini بدءاً من الجذر الأصلي للحزمة ثم المجلدات المشتركة فوقه،
+     * ويعيد أول مسار بُحث فيه للتمييز بين النقص الحقيقي وخطأ الجذر.
+     */
+    fun resolveIniDependency(
+        dep: AcapelaVoiceManifest.IniDependency,
+        iniFile: File?,
+        packageRoot: File,
+        nativeSearchRoot: File? = null
+    ): IniDependencyResolution {
+        val searchRoots = buildIniSearchRoots(
+            iniFile = iniFile,
+            packageRoot = packageRoot,
+            nativeSearchRoot = nativeSearchRoot
+        )
+        val primaryRoot = searchRoots.firstOrNull()
+            ?: nativeSearchRoot
+            ?: iniFile?.parentFile
+            ?: packageRoot
+        val firstSearchPath = File(primaryRoot, dep.relativePath).absolutePath
+        val rel = dep.relativePath
+        val parentBound = packageRoot.parentFile
+        val isParentSafe = parentBound != null &&
+            parentBound.parentFile != null &&
+            parentBound.name.lowercase(Locale.ROOT) !in SYSTEM_TOP_ROOTS
+        val boundary = if (isParentSafe) parentBound!! else packageRoot
+
+        for (root in searchRoots) {
+            val direct = AcapelaVoiceManifest.resolveRelativeFile(root, rel)
+            if (direct != null && direct.exists()) {
+                return IniDependencyResolution(direct, root, firstSearchPath)
+            }
+            if (rel.contains("..")) {
+                val bounded = resolveRelativeWithinBoundary(
+                    root, boundary, rel
+                )
+                if (bounded != null && bounded.exists()) {
+                    return IniDependencyResolution(
+                        bounded, root, firstSearchPath
+                    )
+                }
+            }
+        }
+        return IniDependencyResolution(null, null, firstSearchPath)
+    }
+
     /**
      * فحص توجيهات ini وحل تبعياتها داخل حدود الحزمة بأمان.
      */
     private fun evaluateCandidate(
         iniFile: File,
         targetToken: String?,
-        packageRoot: File
+        packageRoot: File,
+        nativeSearchRoot: File? = null
     ): CandidateEvaluation {
         val classification = AcapelaVoiceManifest
             .classifyIniCandidate(iniFile, targetToken ?: "")
@@ -739,57 +896,29 @@ object AcapelaPackageResolver {
         val missing = mutableListOf<String>()
 
         val parentDir = iniFile.parentFile ?: packageRoot
-        val parentBound = packageRoot.parentFile
-        val isParentSafe = parentBound != null &&
-            parentBound.parentFile != null &&
-            parentBound.name.lowercase(Locale.ROOT) !in GENERIC_ROOTS
-        val boundary = if (isParentSafe) parentBound else packageRoot
-
         var resolvedAtParent = 0
         var resolvedAtRoot = 0
 
         dependencies.forEach { dep ->
-            val rel = dep.relativePath
-            val fromParent = AcapelaVoiceManifest
-                .resolveRelativeFile(parentDir, rel)
-            val fromRoot = AcapelaVoiceManifest
-                .resolveRelativeFile(packageRoot, rel)
-
-            when {
-                fromParent != null && fromParent.exists() -> {
-                    resolved += fromParent
+            val res = resolveIniDependency(
+                dep = dep,
+                iniFile = iniFile,
+                packageRoot = packageRoot,
+                nativeSearchRoot = nativeSearchRoot
+            )
+            val found = res.resolvedFile
+            if (found != null && found.exists()) {
+                resolved += found
+                if (res.resolvedRoot?.canonicalPath ==
+                    parentDir.canonicalPath
+                ) {
                     resolvedAtParent++
-                }
-                fromRoot != null && fromRoot.exists() -> {
-                    resolved += fromRoot
+                } else {
                     resolvedAtRoot++
                 }
-                rel.contains("..") -> {
-                    val fromParentBound = resolveRelativeWithinBoundary(
-                        parentDir,
-                        boundary,
-                        rel
-                    )
-                    val fromRootBound = resolveRelativeWithinBoundary(
-                        packageRoot,
-                        boundary,
-                        rel
-                    )
-                    val found = fromParentBound ?: fromRootBound
-                    if (found != null && found.exists()) {
-                        resolved += found
-                        if (fromParentBound != null) {
-                            resolvedAtParent++
-                        } else {
-                            resolvedAtRoot++
-                        }
-                    } else {
-                        missing += "${dep.key}: $rel"
-                    }
-                }
-                else -> {
-                    missing += "${dep.key}: $rel"
-                }
+            } else {
+                missing += "${dep.key}: ${dep.relativePath} " +
+                    "(أول مسار بُحث فيه: ${res.firstSearchPath})"
             }
         }
 
@@ -886,6 +1015,8 @@ object AcapelaPackageResolver {
             )
         }
 
+        val normalizedSpeaker = expectedSpeakerHint?.trim()?.ifBlank { null }
+            ?: voiceDir.name
         val canonicalVoiceDir = runCatching {
             voiceDir.canonicalFile
         }.getOrNull()
@@ -893,13 +1024,14 @@ object AcapelaPackageResolver {
             canonicalVoiceDir.parentFile == null ||
             canonicalVoiceDir.name.lowercase(Locale.ROOT) in GENERIC_ROOTS
         ) {
+            val rootName = canonicalVoiceDir?.name ?: voiceDir.name
             return ResolvedPackage(
-                status = ResolutionStatus.UNSUPPORTED_FORMAT,
+                status = ResolutionStatus.FILE_NOT_FOUND,
                 packageContainerRoot = voiceDir,
                 authenticIni = null,
                 iniDependencyBase = null,
                 nativeEngineSearchRoot = voiceDir,
-                expectedSpeaker = expectedSpeakerHint ?: voiceDir.name,
+                expectedSpeaker = normalizedSpeaker,
                 resolvedSpeaker = null,
                 infFile = null,
                 metadataYaml = null,
@@ -907,12 +1039,10 @@ object AcapelaPackageResolver {
                 registration = "",
                 relation = null,
                 supportFiles = emptyList(),
-                diagnosticReason = "مسار الصوت غير صالح أو يقع في جذر ممنوع"
+                diagnosticReason = "المسار '$rootName' جذر حاوية عام " +
+                    "وليس مجلد الصوت '$normalizedSpeaker'"
             )
         }
-
-        val normalizedSpeaker = expectedSpeakerHint?.trim()?.ifBlank { null }
-            ?: canonicalVoiceDir.name
         val currentRevision = AcapelaVoiceRepository.getStorageRevision()
         val cacheKey = CacheKey(
             canonicalPath = canonicalVoiceDir.canonicalPath,
@@ -1158,8 +1288,6 @@ object AcapelaPackageResolver {
 
         val authenticIni = chosenEvaluation?.file
         val iniDependencyBase = chosenEvaluation?.dependencyBase
-        val resolvedDeps = chosenEvaluation?.resolvedFiles.orEmpty()
-        val missingDeps = chosenEvaluation?.missingDirectives.orEmpty()
 
         val nativeEngineSearchRoot = determineNativeSearchRoot(
             packageRoot = packageContainerRoot,
@@ -1168,6 +1296,18 @@ object AcapelaPackageResolver {
             dependencyBase = iniDependencyBase,
             voiceSubpackageDir = voiceSubpackageDir
         )
+        val finalDepEvaluation = if (authenticIni != null) {
+            evaluateCandidate(
+                iniFile = authenticIni,
+                targetToken = targetToken,
+                packageRoot = packageContainerRoot,
+                nativeSearchRoot = nativeEngineSearchRoot
+            )
+        } else null
+        val resolvedDeps = finalDepEvaluation?.resolvedFiles
+            ?: chosenEvaluation?.resolvedFiles.orEmpty()
+        val missingDeps = finalDepEvaluation?.missingDirectives
+            ?: chosenEvaluation?.missingDirectives.orEmpty()
 
         // 4. فحص ملف config.yaml/engines.yaml (المجلد الفرعي أولاً ثم الحاوية)
         val subYaml = listOf("config.yaml", "engines.yaml")
@@ -1260,7 +1400,8 @@ object AcapelaPackageResolver {
                     expectedSpeaker = expectedSpeaker,
                     voiceDir = canonicalVoiceDir,
                     yamlFile = matchingYaml ?: directYaml,
-                    relationLabel = "المتجاورة"
+                    relationLabel = "المتجاورة",
+                    iniFile = authenticIni
                 )
                 if (matched != null) {
                     hexCandidate = matched
@@ -1295,7 +1436,8 @@ object AcapelaPackageResolver {
                     expectedSpeaker = expectedSpeaker,
                     voiceDir = canonicalVoiceDir,
                     yamlFile = matchingYaml ?: directYaml,
-                    relationLabel = "المتداخلة"
+                    relationLabel = "المتداخلة",
+                    iniFile = authenticIni
                 )
                 if (matched != null) {
                     hexCandidate = matched
@@ -1330,7 +1472,8 @@ object AcapelaPackageResolver {
                     expectedSpeaker = expectedSpeaker,
                     voiceDir = canonicalVoiceDir,
                     yamlFile = matchingYaml ?: directYaml,
-                    relationLabel = "في الحاوية الأب"
+                    relationLabel = "في الحاوية الأب",
+                    iniFile = authenticIni
                 )
                 if (matched != null) {
                     hexCandidate = matched

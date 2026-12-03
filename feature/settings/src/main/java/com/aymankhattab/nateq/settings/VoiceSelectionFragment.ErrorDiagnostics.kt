@@ -1006,9 +1006,13 @@ internal suspend fun VoiceSelectionFragment.buildDiagnosticsInfo(
         val remoteAcapelaLatency = ttsSnapshot?.getString(
             TtsDiagnosticsProvider.KEY_ACAPELA_LATENCY_REPORT
         )
+        val localHasPcm = com.aymankhattab.nateq.core.audio.engine
+            .SalmaSpeechTracker.getAllRecords().any {
+                it.samplesPerSecond > 0.0
+            }
         if (!remoteAcapelaLatency.isNullOrBlank() &&
-            com.aymankhattab.nateq.core.audio.engine
-                .SalmaSpeechTracker.getAllRecords().isEmpty()
+            (!localHasPcm ||
+                !remoteAcapelaLatency.contains("لا عبارات مسجلة بعد"))
         ) {
             sb.appendLine(remoteAcapelaLatency)
         }
@@ -1540,6 +1544,13 @@ internal fun independentTtsExceptionLine(used: Boolean): String =
 internal suspend fun discoverAcapelaDiagnosticVoiceDirs(
     searchDirs: List<File>
 ): List<File> {
+    val infraNames = setOf(
+        "voice", "userdicos", "nlp", "data", "files",
+        "app_voices", "storage", "emulated", "android", "0"
+    )
+    val searchCanonical = searchDirs.map {
+        runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+    }.toSet()
     val found = linkedSetOf<File>()
     for (root in searchDirs) {
         if (!root.isDirectory) continue
@@ -1554,6 +1565,7 @@ internal suspend fun discoverAcapelaDiagnosticVoiceDirs(
             .filter { dir ->
                 dir.isDirectory &&
                     !AcapelaVoiceManifest.isIgnoredOrNonVoiceDirectory(dir) &&
+                    dir.name.lowercase(Locale.ROOT) !in infraNames &&
                     dir.listFiles { f ->
                         f.isFile && (
                             f.extension.equals("inf", ignoreCase = true) ||
@@ -1562,14 +1574,28 @@ internal suspend fun discoverAcapelaDiagnosticVoiceDirs(
                     }?.isNotEmpty() == true
             }.forEach { found.add(it) }
     }
-    return found.filter { dir ->
+    val filtered = found.filter { dir ->
         val name = dir.name.lowercase(Locale.ROOT)
-        name != "voice" && name != "userdicos" &&
+        val canon = runCatching { dir.canonicalPath }
+            .getOrDefault(dir.absolutePath)
+        name !in infraNames &&
+            canon !in searchCanonical &&
             !AcapelaVoiceManifest.isIgnoredOrNonVoiceDirectory(dir) &&
             dir.isDirectory
     }.distinctBy {
         runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
     }
+    // منع عدّ المجلد الفرعي (مثل mehdi_ns) صوتاً ثانياً إذا كانت حاويته
+    // (مثل ar_sa_mehdi_22k_ns) مكتشفةً أصلاً ضمن القائمة.
+    val canonPaths = filtered.map {
+        it to runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+    }
+    return canonPaths.filter { (_, childPath) ->
+        canonPaths.none { (_, parentPath) ->
+            childPath != parentPath &&
+                childPath.startsWith(parentPath + File.separator)
+        }
+    }.map { it.first }
 }
 
 internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
@@ -1620,10 +1646,12 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
         val totalSize = searchDirs.sumOf { dirSize(it) }
         val sizeText = formatSize(totalSize)
 
+        var discoveredAcapelaCount: Int? = null
         val voiceReports = mutableListOf<String>()
         if (diag.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID) {
             val voiceDirs =
                 discoverAcapelaDiagnosticVoiceDirs(searchDirs)
+            discoveredAcapelaCount = voiceDirs.size
 
             val voiceFileCounts = voiceDirs.associateWith { vd ->
                 vd.walkTopDown().filter { it.isFile }.count()
@@ -1753,18 +1781,32 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
             if (failedVoices.isNotEmpty()) {
                 val failedCount = failedVoices.size
                 val totalCount = voiceDirs.size
-                val primaryReason = failedVoices.first().second.second
-                val primaryCode = failedVoices.first().second.first
+                val firstPair = failedVoices.first()
+                val firstVoice = firstPair.first
+                val firstReason = firstPair.second.second
+                val primaryCode = firstPair.second.first
+                val namedReason = if (firstReason.contains(firstVoice, true)) {
+                    firstReason
+                } else {
+                    "$firstReason ($firstVoice)"
+                }
                 stateLabel = "فشل $failedCount من $totalCount " +
-                    "أصوات: $primaryReason"
+                    "أصوات: $firstReason"
                 code = primaryCode
-                if (lastError == "لا يوجد" || lastError.isBlank()) {
-                    lastError = primaryReason
+                lastError = if (failedVoices.size == 1) {
+                    namedReason
+                } else {
+                    failedVoices.joinToString(" | ") { (n, p) ->
+                        "$n [${p.first}]: ${p.second}"
+                    }
                 }
             }
         }
 
         sb.appendLine("محرك: ${diag.name} (${diag.id})")
+        if (discoveredAcapelaCount != null) {
+            sb.appendLine("  الأصوات المكتشفة: $discoveredAcapelaCount")
+        }
         sb.appendLine("  الحالة: $stateLabel")
         sb.appendLine("  الرمز: $code")
         sb.appendLine("  آخر خطأ: $lastError")

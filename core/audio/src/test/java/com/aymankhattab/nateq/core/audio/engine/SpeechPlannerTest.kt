@@ -664,4 +664,54 @@ class SpeechPlannerTest {
             englishNumbers.first { it.role == SpeechRole.NUMBER }.languageTag
         )
     }
+
+    @Test
+    fun plan_multiVoiceDisabled_keepsSingleVoiceAndLogsSwitchWhenChanged() {
+        val prefs = FakeVoicePrefs(
+            voices = mapOf(
+                "ar" to "ara-SAU-Mehdi",
+                "en" to "aaron"
+            ),
+            categoryVoices = mapOf(
+                SettingsRepository.VOICE_CATEGORY_DIALOGUE to "aaron",
+                SettingsRepository.VOICE_CATEGORY_NARRATION to "ara-SAU-Mehdi"
+            ),
+            multiVoiceReaderEnabled = false
+        )
+        val sameLangItems = SpeechPlanner.plan(
+            rawText = "قال زيد: «مرحباً» ثم خرج إلى السوق.",
+            fallbackLanguage = LanguageCode.AR.tag,
+            settings = prefs
+        )
+        assertTrue(sameLangItems.isNotEmpty())
+        assertTrue(
+            "صوت واحد لكل المقاطع عند تعطيل الأصوات المتعددة",
+            sameLangItems.all { it.voiceId == "ara-SAU-Mehdi" }
+        )
+        assertTrue(sameLangItems.all { it.voiceChangeReason == null })
+
+        val multiPrefs = FakeVoicePrefs(
+            voices = mapOf(
+                "ar" to "ara-SAU-Mehdi",
+                "en" to "aaron"
+            ),
+            categoryVoices = mapOf(
+                SettingsRepository.VOICE_CATEGORY_DIALOGUE to "aaron",
+                SettingsRepository.VOICE_CATEGORY_NARRATION to "ara-SAU-Mehdi"
+            ),
+            multiVoiceReaderEnabled = true
+        )
+        val multiItems = SpeechPlanner.plan(
+            rawText = "قال زيد: «مرحباً» ثم خرج",
+            fallbackLanguage = LanguageCode.AR.tag,
+            settings = multiPrefs
+        )
+        val changed = multiItems.firstOrNull { it.voiceChangeReason != null }
+        assertTrue(
+            "تسجيل سبب ومصدر التبديل عند تغير الصوت داخل النطق",
+            changed != null &&
+                changed.voiceChangeReason == "multi_voice_role" &&
+                changed.voiceSource.isNotBlank()
+        )
+    }
 }

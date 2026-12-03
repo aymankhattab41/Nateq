@@ -22,7 +22,12 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.lifecycle.lifecycleScope
 import com.aymankhattab.nateq.core.audio.engine.VoiceCatalog
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
+import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceRepository
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedProviders
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.VocalizerDownloader
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModelCatalog
 import com.aymankhattab.nateq.core.common.AppDispatchers
 import com.aymankhattab.nateq.core.common.VisibleEngines
 import com.aymankhattab.nateq.core.common.VisibleLanguages
@@ -131,7 +136,8 @@ internal fun analyzeSavedVoiceAbsence(
     availableNames: List<String>
 ): SavedVoiceAbsence {
     val suffixRegex = Regex(
-        """(_\d+-\d+-\d+|[-\s](compact|high|standard|enhanced|premium))$""",
+        """(_\d+-\d+-\d+|[-\s](compact|high|standard|enhanced|premium)|""" +
+            """\s*\([^)]*\))$""",
         RegexOption.IGNORE_CASE
     )
     fun familyOf(name: String): String =
@@ -157,7 +163,7 @@ internal fun analyzeSavedVoiceAbsence(
         }
     }
 
-    val allowed = full != null && keys.isEmpty()
+    val allowed = !full.isNullOrEmpty() && keys.isEmpty()
     val visibleMatches = availableNames.count { name ->
         name.equals(savedName, ignoreCase = true) ||
             VoiceIdContract.sameVoiceName(name, savedName)
@@ -891,7 +897,8 @@ if (!dirtyPanel) {
 
     /** لاحقة إصدار الرأس أو الجودة — تُجرَّد قبل مقارنة عائلة الصوت. */
     private val voiceSuffixRegex = Regex(
-        """(_\d+-\d+-\d+|[-\s](compact|high|standard|enhanced|premium))$""",
+        """(_\d+-\d+-\d+|[-\s](compact|high|standard|enhanced|premium)|""" +
+            """\s*\([^)]*\))$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -900,9 +907,59 @@ if (!dirtyPanel) {
         return VoiceIdContract.canonicalVoiceName(raw)
     }
 
-    private fun voiceQuality(name: String): String? =
-        Regex("""[-\s](compact|high|standard|enhanced|premium)$""")
-            .find(name)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
+    private fun voiceQuality(name: String): String? {
+        val lower = name.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("high") -> "high"
+            lower.contains("compact") -> "compact"
+            lower.contains("premium") -> "premium"
+            lower.contains("enhanced") -> "enhanced"
+            lower.contains("standard") -> "standard"
+            else -> null
+        }
+    }
+
+    private fun actualEngineVoiceNames(enginePkg: String?): List<String>? {
+        if (enginePkg.isNullOrBlank()) return null
+        val cached = VoiceCatalog.getCachedEngineVoices(enginePkg)
+            ?.map { it.name }
+            ?.filter { it.isNotBlank() }
+        if (!cached.isNullOrEmpty()) return cached
+        val ctx = fragment.context ?: return null
+        val norm = HostProtocol.normalizeEngineId(enginePkg)
+        return when (norm) {
+            HostProtocol.ENGINE_VOCALIZER -> {
+                val baseDir = VocalizerDownloader.getVocalizerBaseDir(ctx)
+                val installed = VocalizerModelCatalog.ITEMS.filter {
+                    VocalizerModelCatalog.isVoiceInstalled(baseDir, it)
+                }.flatMap {
+                    listOf(
+                        "${it.voiceName} ${it.quality}",
+                        it.displayNameEn,
+                        it.voiceName
+                    )
+                }.distinct()
+                installed.takeIf { it.isNotEmpty() }
+            }
+            HostProtocol.ENGINE_MICROSOFT -> {
+                val baseDir = MicrosoftDownloader.getMicrosoftBaseDir(ctx)
+                val installed = MicrosoftModelCatalog.getItems(ctx).filter {
+                    MicrosoftModelCatalog.isVoiceInstalled(baseDir, it)
+                }.flatMap {
+                    listOf(it.voiceName, it.displayNameEn)
+                }.distinct()
+                installed.takeIf { it.isNotEmpty() }
+            }
+            HostProtocol.ENGINE_ACAPELA -> {
+                val voices = AcapelaVoiceRepository.getSnapshot().voices
+                    .map { it.voiceName }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                voices.takeIf { it.isNotEmpty() }
+            }
+            else -> null
+        }
+    }
 
     /**
      * مقارنة الاسم المحفوظ بالأسماء المتاحة وتحديثه عند وجود بديل واضح
@@ -917,6 +974,15 @@ if (!dirtyPanel) {
         val savedName = settings.getPreferredVoiceIdForCategory(categoryKey)
             ?: return
         if (available.any { it.name.equals(savedName, ignoreCase = true) }) {
+            return
+        }
+        val savedFam = voiceFamily(savedName)
+        val savedQual = voiceQuality(savedName)
+        if (savedQual != null && available.any {
+                voiceFamily(it.name).equals(savedFam, ignoreCase = true) &&
+                    voiceQuality(it.name) == savedQual
+            }
+        ) {
             return
         }
 
@@ -939,9 +1005,7 @@ if (!dirtyPanel) {
 
         // بند ٧: لا يُكتب أي بديل إلا إن ثبت غياب المحفوظ من جرد المحرك
         // الكامل. الصوت قد يكون موجوداً لكنه خارج لغة اللوحة الحالية.
-        val fullNames = enginePkg?.let { pkg ->
-            VoiceCatalog.getCachedEngineVoices(pkg)?.map { v -> v.name }
-        }
+        val fullNames = actualEngineVoiceNames(enginePkg)
         val absence = analyzeSavedVoiceAbsence(
             savedName,
             fullNames,
@@ -998,7 +1062,7 @@ if (!dirtyPanel) {
 
         val fallback = available.firstOrNull { opt ->
             enginePkg == null ||
-                VoiceIdContract.isVoiceBelongingToEngine(opt.name, enginePkg)
+                VoiceIdContract.isVoiceBelongingToEngine(enginePkg, opt.name)
         } ?: available.firstOrNull()
         if (fallback != null) {
             Log.w(
