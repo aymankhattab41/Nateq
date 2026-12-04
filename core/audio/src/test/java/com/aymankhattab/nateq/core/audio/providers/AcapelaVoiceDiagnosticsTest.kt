@@ -2055,4 +2055,93 @@ class AcapelaVoiceDiagnosticsTest {
         assertTrue(text.contains("BABILE_initEx بـ -34"))
         assertTrue(text.contains("none=-25 (E_BABILE_NULLARG)"))
     }
+
+    @Test
+    fun buildVoiceDirectivesSection_reportsNlpRootMissingAndInf() {
+        val voiceDir = tempDir().resolve("ar_sa_mehdi_22k_ns").apply {
+            mkdirs()
+        }
+        File(voiceDir, "NLP").mkdirs()
+        File(voiceDir, "NLP/ar_sa.oso").writeBytes(ByteArray(16))
+        File(voiceDir, "mehdi.bvcu").writeBytes(ByteArray(16))
+        val iniFile = File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.ini").apply {
+            writeText(
+                "PRO \"NLP/ar_sa.oso\" [ PROSODY ]\n" +
+                    "SLV \"mehdi.bvcu\" [ FILE ]\n" +
+                    "DIC \"NLP/missing.dca\" [ DICO ]\n"
+            )
+        }
+        File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.inf").apply {
+            writeText("VoiceName=Mehdi\nSampleRate=22050\nLanguage=arabic\n")
+        }
+
+        val out = AcapelaVoiceDiagnostics.buildVoiceDirectivesSection(
+            voiceDir = voiceDir,
+            iniFile = iniFile
+        )
+        assertTrue(out.contains("=== توجيهات الصوت ==="))
+        assertTrue(out.contains("PRO -> NLP/ar_sa.oso : موجود في NLP/"))
+        assertTrue(out.contains("SLV -> mehdi.bvcu : موجود في الجذر"))
+        assertTrue(out.contains("DIC -> NLP/missing.dca : ناقص"))
+        assertTrue(out.contains("VoiceName=Mehdi"))
+        assertTrue(out.contains("توجيهات ناقصة: 1"))
+    }
+
+    @Test
+    fun buildVoiceLoadingInputsSection_unifiesUser0PathAndDisplaysNone() {
+        val voiceDir = File("/data/data/com.pkg/files/voices/will").apply {}
+        val ini = File("/data/data/com.pkg/files/voices/will/will.ini")
+        val section = AcapelaVoiceDiagnostics.buildVoiceLoadingInputsSection(
+            voiceDir = voiceDir,
+            iniFile = ini,
+            expectedSpeakerHint = "WillSad"
+        )
+        val normSec = section.replace('\\', '/')
+        assertTrue(normSec.contains("/data/user/0/com.pkg/files/voices/will"))
+        assertTrue(
+            normSec.contains("/data/user/0/com.pkg/files/voices/will/will.lic")
+        )
+        assertFalse(normSec.contains("/data/data/com.pkg"))
+
+        val tmpVoice = tempDir().resolve("willsad_none").apply { mkdirs() }
+        val tmpIni = File(tmpVoice, "en_us_will_22k_ns.bvcu.ini").apply {
+            writeText("VOICE \"WillSad\"\n")
+        }
+        AcapelaPackageResolver.saveLicenseChoiceNone(tmpVoice)
+        val noneSec = AcapelaVoiceDiagnostics.buildVoiceLoadingInputsSection(
+            voiceDir = tmpVoice,
+            iniFile = tmpIni,
+            expectedSpeakerHint = "WillSad"
+        )
+        assertTrue(noneSec.contains("none (لا ترخيص مقبول)"))
+    }
+
+    @Test
+    fun probeVariantAndSnapshotRow_roundTripCorrectly() {
+        val spec = AcapelaVoiceDiagnostics.ProbeVariantSpec(
+            variant = "c",
+            pathTrailingSlash = true,
+            voiceMode = null
+        )
+        AcapelaVoiceDiagnostics.writeProbeVariantSpec(context, spec)
+        val read = AcapelaVoiceDiagnostics.readProbeVariantSpec(context)
+        assertEquals("c", read?.variant)
+        assertTrue(read?.pathTrailingSlash == true)
+        assertEquals(null, read?.voiceMode)
+        AcapelaVoiceDiagnostics.clearProbeVariantSpec(context)
+
+        val row = AcapelaVoiceDiagnostics.VoiceLoadTrialSnapshotRow(
+            variant = "b",
+            pathTrailingSlash = false,
+            voiceMode = "prep_hd",
+            pid = 4321,
+            eb = -25,
+            initError = -34,
+            pcm = 0L,
+            ok = false
+        )
+        val line = AcapelaVoiceDiagnostics.formatVoiceLoadSnapshotRow(row)
+        val parsed = AcapelaVoiceDiagnostics.parseVoiceLoadSnapshotRow(line)
+        assertEquals(row, parsed)
+    }
 }

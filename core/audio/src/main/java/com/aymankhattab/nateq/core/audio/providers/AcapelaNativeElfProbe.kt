@@ -293,18 +293,8 @@ object AcapelaNativeElfProbe {
         }
     }
 
-    /** البحث أولاً في مجلد المكتبات ثم داخل الـAPK及其 الحزم المقسّمة. */
-    fun findLibrary(
-        nativeDir: String?,
-        apkPaths: List<String> = emptyList()
-    ): FoundLibrary? {
-        if (!nativeDir.isNullOrBlank()) {
-            val file = File(nativeDir, LIBRARY_FILE)
-            if (file.isFile) {
-                val bytes = runCatching { file.readBytes() }.getOrNull()
-                if (bytes != null) return FoundLibrary(file.path, bytes)
-            }
-        }
+    /** قراءة المكتبة من ملفات الـAPK الحية أولاً إن وُجدت. */
+    private fun findLibraryInApks(apkPaths: List<String>): FoundLibrary? {
         for (path in apkPaths.distinct()) {
             val found = runCatching {
                 ZipFile(path).use { zip ->
@@ -325,6 +315,104 @@ object AcapelaNativeElfProbe {
             if (found != null) return found
         }
         return null
+    }
+
+    /** البحث أولاً في مجلد المكتبات ثم داخل الـAPK وملفاته المقسّمة. */
+    fun findLibrary(
+        nativeDir: String?,
+        apkPaths: List<String> = emptyList()
+    ): FoundLibrary? {
+        if (!nativeDir.isNullOrBlank()) {
+            val file = File(nativeDir, LIBRARY_FILE)
+            if (file.isFile) {
+                val bytes = runCatching { file.readBytes() }.getOrNull()
+                if (bytes != null) return FoundLibrary(file.path, bytes)
+            }
+        }
+        return findLibraryInApks(apkPaths)
+    }
+
+    private val VOCAB_KEYWORDS = listOf(
+        "babile",
+        "license",
+        "init",
+        "voice",
+        "error"
+    )
+
+    /**
+     * بند 4: استخراج السلاسل النصية المطبوعة (4 أحرف فأكثر) من بايتات
+     * المكتبة المرشّحة لكلمات BABILE/license/init/voice/error.
+     */
+    fun extractLibraryVocabulary(
+        bytes: ByteArray,
+        limit: Int = 40
+    ): List<String> {
+        val unique = LinkedHashSet<String>()
+        val cur = StringBuilder()
+
+        fun flushToken() {
+            if (cur.length >= 4) {
+                val str = cur.toString().trim()
+                if (str.length >= 4 && str.length <= 160) {
+                    val low = str.lowercase()
+                    if (VOCAB_KEYWORDS.any { low.contains(it) }) {
+                        unique += AcapelaVoiceDiagnostics.redactSensitiveLine(
+                            str
+                        )
+                    }
+                }
+            }
+            cur.setLength(0)
+        }
+
+        for (b in bytes) {
+            val code = b.toInt() and 0xFF
+            if (code in 0x20..0x7E) {
+                cur.append(code.toChar())
+            } else {
+                flushToken()
+                if (unique.size >= limit) break
+            }
+        }
+        if (unique.size < limit) flushToken()
+        return unique.take(limit)
+    }
+
+    /** قسم «مفردات المكتبة» من الـAPK مباشرة (أول 40 سلسلة فريدة). */
+    fun buildLibraryVocabularySection(context: Context?): String {
+        val info = context?.applicationInfo
+        val apks = listOfNotNull(
+            info?.sourceDir,
+            *(info?.splitSourceDirs ?: emptyArray())
+        )
+        val found = findLibraryInApks(apks)
+            ?: findLibrary(info?.nativeLibraryDir, apks)
+        return buildLibraryVocabularySection(found)
+    }
+
+    /** بناء قسم «مفردات المكتبة» من مكتبة مقروءة (قابل للاختبار النقي). */
+    fun buildLibraryVocabularySection(found: FoundLibrary?): String {
+        val sb = StringBuilder()
+        sb.appendLine("=== مفردات المكتبة ===")
+        if (found == null) {
+            sb.appendLine("- لم يُعثر على $LIBRARY_FILE لقراءة مفرداتها.")
+            return sb.toString().trimEnd()
+        }
+        val terms = extractLibraryVocabulary(found.bytes, limit = 40)
+        val hasBabileErrNames = terms.any {
+            it.contains("E_BABILE_", ignoreCase = true)
+        }
+        sb.appendLine("- المصدر: ${found.path}")
+        sb.appendLine("- عدد المفردات الفريدة (حد 40): ${terms.size}")
+        sb.appendLine(
+            "- هل تحمل أسماء أكواد E_BABILE_*: " +
+                if (hasBabileErrNames) "نعم" else "لا"
+        )
+        terms.forEachIndexed { idx, s ->
+            sb.appendLine("  ${idx + 1}. $s")
+        }
+        return sb.toString().trimEnd()
     }
 
     fun parse(bytes: ByteArray, source: String = "memory"): ElfFacts {

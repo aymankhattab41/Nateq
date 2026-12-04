@@ -18,6 +18,7 @@ import com.aymankhattab.nateq.core.audio.enginehost.AcapelaHostSession
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.audio.enginehost.HostCrashDiagnostics
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
+import com.aymankhattab.nateq.core.audio.enginehost.HostResult
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -1729,10 +1730,101 @@ object AcapelaVoiceDiagnostics {
 
     const val ACAPELA_FORCE_MATRIX_FLAG_FILE =
         "acapela_force_license_matrix.flag"
+    const val PROBE_VARIANT_FILE = "acapela_probe_variant.txt"
+    const val LICENSE_MATRIX_EXCLUDED_LINE =
+        "مصفوفة الترخيص: كل المتغيرات متطابقة (-25/-34) " +
+            "⇒ الترخيص مستبعد كسبب"
     private const val BABILE_INIT_EX_34_NOTE =
         "فحص الترخيص في JNI طبع check license done ثم رجع " +
             "BABILE_initEx بـ -34، أي أن الرفض داخل تهيئة " +
             "BABILE لا في غياب الملف"
+
+    data class ProbeVariantSpec(
+        val variant: String,
+        val pathTrailingSlash: Boolean,
+        val voiceMode: String?
+    )
+
+    data class VoiceLoadTrialSnapshotRow(
+        val variant: String,
+        val pathTrailingSlash: Boolean,
+        val voiceMode: String,
+        val pid: Int,
+        val eb: Int?,
+        val initError: Int?,
+        val pcm: Long,
+        val ok: Boolean
+    )
+
+    fun writeProbeVariantSpec(context: Context, spec: ProbeVariantSpec) {
+        val modeTxt = spec.voiceMode ?: "none"
+        runCatching {
+            File(context.cacheDir, PROBE_VARIANT_FILE).writeText(
+                "variant=${spec.variant}\n" +
+                    "pathTrailingSlash=${spec.pathTrailingSlash}\n" +
+                    "voiceMode=$modeTxt\n",
+                StandardCharsets.UTF_8
+            )
+        }
+    }
+
+    fun readProbeVariantSpec(context: Context): ProbeVariantSpec? {
+        val f = File(context.cacheDir, PROBE_VARIANT_FILE)
+        if (!f.isFile || f.length() !in 1..4096) return null
+        val txt = runCatching {
+            f.readText(StandardCharsets.UTF_8)
+        }.getOrDefault("")
+        val v = Regex("""(?im)^variant\s*=\s*([a-z0-9_]+)\s*$""")
+            .find(txt)?.groupValues?.get(1)?.trim() ?: return null
+        val slash = Regex("""(?im)^pathTrailingSlash\s*=\s*(true|false)\s*$""")
+            .find(txt)?.groupValues?.get(1)?.equals("true", true) ?: true
+        val modeRaw = Regex("""(?im)^voiceMode\s*=\s*([^\r\n]+)\s*$""")
+            .find(txt)?.groupValues?.get(1)?.trim() ?: "prep_hd"
+        val voiceMode = if (modeRaw.equals("none", ignoreCase = true)) {
+            null
+        } else if (modeRaw.equals("prep_hd", ignoreCase = true)) {
+            "MODE=prep_hd"
+        } else {
+            modeRaw
+        }
+        return ProbeVariantSpec(v, slash, voiceMode)
+    }
+
+    fun clearProbeVariantSpec(context: Context) {
+        runCatching { File(context.cacheDir, PROBE_VARIANT_FILE).delete() }
+    }
+
+    fun formatVoiceLoadSnapshotRow(row: VoiceLoadTrialSnapshotRow): String {
+        val ebS = row.eb?.toString() ?: "-"
+        val ieS = row.initError?.toString() ?: "-"
+        val okS = if (row.ok) "ok" else "fail"
+        return "VLT_ROW|${row.variant}|${row.pathTrailingSlash}|" +
+            "${row.voiceMode}|${row.pid}|$ebS|$ieS|${row.pcm}|$okS"
+    }
+
+    fun parseVoiceLoadSnapshotRow(text: String): VoiceLoadTrialSnapshotRow? {
+        val line = text.lineSequence().firstOrNull {
+            it.startsWith("VLT_ROW|")
+        } ?: return null
+        val parts = line.split('|')
+        if (parts.size < 9) return null
+        return VoiceLoadTrialSnapshotRow(
+            variant = parts[1],
+            pathTrailingSlash = parts[2].toBooleanStrictOrNull() ?: true,
+            voiceMode = parts[3],
+            pid = parts[4].toIntOrNull() ?: -1,
+            eb = parts[5].toIntOrNull(),
+            initError = parts[6].toIntOrNull(),
+            pcm = parts[7].toLongOrNull() ?: 0L,
+            ok = parts[8].equals("ok", ignoreCase = true)
+        )
+    }
+
+    fun extractSnapshotSectionsBody(snapText: String): String =
+        snapText.lineSequence()
+            .filterNot { it.startsWith("VLT_ROW|") }
+            .joinToString("\n")
+            .trimEnd()
 
     fun diagSnapshotFile(context: Context, voiceId: String): File {
         val safe = voiceId.replace(Regex("[^A-Za-z0-9_.-]"), "_")
@@ -1765,7 +1857,9 @@ object AcapelaVoiceDiagnostics {
                 it.isFile && it.extension.equals("ini", ignoreCase = true)
             }
         }
-        val licFile = expectedLicensePath(effectiveIni)
+        val licFile = expectedLicensePath(effectiveIni)?.let {
+            normalizeToUser0(it)
+        }
         val outcome = writeOutcome
             ?: AcapelaVoiceImporter.lastLicenseWriteOutcome(voiceDir)
         val licExists = licFile?.isFile == true
@@ -1847,10 +1941,15 @@ object AcapelaVoiceDiagnostics {
             "- مسار الرخصة المتوقع: $licPath | موجود=$licState | " +
                 "حجم=$licSize بايت | بصمة=$licFp | $writeReason"
         )
+        val choiceDisplay = when (choiceFp) {
+            null -> "بانتظار التجربة"
+            "none" -> "none (لا ترخيص مقبول)"
+            else -> choiceFp
+        }
         sb.appendLine(
             "- ملف 0x المصدر: ${sourceHex?.name ?: "غير محدد"} " +
                 "(بصمة=$sourceFp | " +
-                "المرشح المعتمد=${choiceFp ?: "بانتظار التجربة"})"
+                "المرشح المعتمد=$choiceDisplay)"
         )
         sb.appendLine(
             "- عدد ملفات 0x في المجلد: ${hexFiles.size} | " +
@@ -1987,6 +2086,110 @@ object AcapelaVoiceDiagnostics {
             appendLine("- تشخيص الخطوة: $BABILE_INIT_EX_34_NOTE")
             appendLine("- اختلافات المتغيرات: $diffLine")
         }.trimEnd()
+    }
+
+    /**
+     * بند 3: قسم «توجيهات الصوت» — يعرض كل توجيه ini بمفتاحه ومساره
+     * النسبي وحالة الملف (في الجذر / في NLP/ / ناقص)، وتوجيهات `.inf`،
+     * وعدد التوجيهات الناقصة مع أسمائها.
+     */
+    fun buildVoiceDirectivesSection(
+        voiceDir: File?,
+        iniFile: File?,
+        infFile: File? = null
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("=== توجيهات الصوت ===")
+        val effectiveIni = iniFile ?: voiceDir?.let { dir ->
+            dir.listFiles()?.firstOrNull {
+                it.isFile && it.extension.equals("ini", ignoreCase = true)
+            }
+        }
+        val effectiveInf = infFile ?: voiceDir?.let { dir ->
+            dir.listFiles()?.firstOrNull {
+                it.isFile && it.extension.equals("inf", ignoreCase = true)
+            }
+        }
+        sb.appendLine("- ملف ini: ${effectiveIni?.name ?: "غير محدد"}")
+        val deps = effectiveIni?.takeIf { it.isFile }?.let {
+            AcapelaVoiceManifest.parseIniDependencies(it)
+        }.orEmpty()
+        val missingNames = mutableListOf<String>()
+        if (deps.isEmpty()) {
+            sb.appendLine("- توجيهات ini: لا توجد توجيهات مسارات")
+        } else {
+            sb.appendLine("- توجيهات ini (${deps.size}):")
+            for (dep in deps) {
+                val safeRel = redactSensitiveLine(dep.relativePath)
+                val fileName = dep.relativePath.substringAfterLast('/')
+                val inNlpDirect = voiceDir?.let { dir ->
+                    AcapelaVoiceManifest.resolveRelativeFile(
+                        dir,
+                        dep.relativePath
+                    )?.takeIf { f ->
+                        dep.relativePath.contains("NLP/", ignoreCase = true) ||
+                            f.parentFile?.name.equals("NLP", ignoreCase = true)
+                    } ?: File(dir, "NLP/$fileName").takeIf { it.isFile }
+                        ?: dir.parentFile?.let { p ->
+                            File(p, "NLP/$fileName").takeIf { it.isFile }
+                        }
+                }
+                val inRootDirect = voiceDir?.let { dir ->
+                    AcapelaVoiceManifest.resolveRelativeFile(
+                        dir,
+                        dep.relativePath
+                    )?.takeIf { f ->
+                        !f.parentFile?.name.equals("NLP", ignoreCase = true)
+                    } ?: File(dir, fileName).takeIf { it.isFile }
+                        ?: AcapelaPackageResolver.resolveIniDependency(
+                            dep = dep,
+                            iniFile = effectiveIni,
+                            packageRoot = dir,
+                            nativeSearchRoot = dir
+                        ).resolvedFile
+                }
+                val expectNlp = dep.relativePath.contains(
+                    "NLP/",
+                    ignoreCase = true
+                )
+                val statusText = when {
+                    inNlpDirect != null -> "موجود في NLP/"
+                    inRootDirect != null && expectNlp ->
+                        "موجود في الجذر (ينقص NLP/$fileName)"
+                    inRootDirect != null -> "موجود في الجذر"
+                    else -> {
+                        missingNames += "${dep.key}:$safeRel"
+                        "ناقص"
+                    }
+                }
+                if (inRootDirect != null && inNlpDirect == null && expectNlp) {
+                    missingNames += "${dep.key}:NLP/$fileName"
+                }
+                sb.appendLine("  • ${dep.key} -> $safeRel : $statusText")
+            }
+        }
+        sb.appendLine("- ملف inf: ${effectiveInf?.name ?: "غير محدد"}")
+        if (effectiveInf != null && effectiveInf.isFile) {
+            val infLines = runCatching {
+                effectiveInf.readLines(StandardCharsets.ISO_8859_1)
+            }.getOrDefault(emptyList())
+                .map { redactSensitiveLine(it.trim()) }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+            if (infLines.isEmpty()) {
+                sb.appendLine("  (فارغ)")
+            } else {
+                infLines.forEach { l -> sb.appendLine("  • $l") }
+            }
+        }
+        val missingDetail = if (missingNames.isEmpty()) {
+            "(لا يوجد)"
+        } else {
+            missingNames.distinct().joinToString(", ")
+        }
+        sb.appendLine(
+            "- توجيهات ناقصة: ${missingNames.distinct().size} | $missingDetail"
+        )
+        return sb.toString().trimEnd()
     }
 
     /**
@@ -3598,8 +3801,13 @@ object AcapelaVoiceDiagnostics {
             reportSb.appendLine(nativeVerdict)
             reportSb.appendLine("=== [تقرير تشخيص ومعاينة أصوات Acapela] ===")
             reportSb.appendLine("عدد الأصوات المفحوصة: ${voicesToProbe.size}")
+            reportSb.appendLine(LICENSE_MATRIX_EXCLUDED_LINE)
             reportSb.appendLine("")
             reportSb.appendLine(nativeLibrariesSection(context))
+            reportSb.appendLine("")
+            reportSb.appendLine(
+                AcapelaNativeElfProbe.buildLibraryVocabularySection(context)
+            )
             reportSb.appendLine("")
             reportSb.appendLine(
                 buildLicenseComparisonSection(
@@ -3610,11 +3818,12 @@ object AcapelaVoiceDiagnostics {
             )
             reportSb.appendLine("")
 
-            val matrixFlag = File(
-                context.cacheDir,
-                ACAPELA_FORCE_MATRIX_FLAG_FILE
+            val loadVariants = listOf(
+                ProbeVariantSpec("a", true, "MODE=prep_hd"),
+                ProbeVariantSpec("b", false, "MODE=prep_hd"),
+                ProbeVariantSpec("c", true, null),
+                ProbeVariantSpec("d", false, null)
             )
-            runCatching { matrixFlag.writeText("1", StandardCharsets.UTF_8) }
 
             var anySuccess = false
 
@@ -3627,12 +3836,11 @@ object AcapelaVoiceDiagnostics {
                     )
                     reportSb.appendLine("اللغة: ${voice.locale}")
                     reportSb.appendLine("المجلد: ${voice.dir.absolutePath}")
-                    // تنظيف أي لقطة قديمة لهذا الصوت قبل التجربة
                     runCatching {
                         diagSnapshotFile(context, voice.id).delete()
                     }
 
-                    // 1. التحقق
+                    // 1. التحقق + قسم «توجيهات الصوت» (بند 3)
                     val verification = if (voice.dir.exists() &&
                         voice.dir.isDirectory
                     ) {
@@ -3654,6 +3862,12 @@ object AcapelaVoiceDiagnostics {
                         "1. التحقق: ${if (verOk) "ناجح" else "فشل"} - " +
                             verDetails
                     )
+                    reportSb.appendLine(
+                        buildVoiceDirectivesSection(
+                            voiceDir = voice.dir,
+                            iniFile = voice.configFile
+                        )
+                    )
 
                     if (!verOk) {
                         reportSb.appendLine(
@@ -3662,6 +3876,13 @@ object AcapelaVoiceDiagnostics {
                                 iniFile = voice.configFile,
                                 expectedSpeakerHint = speaker
                             )
+                        )
+                        EngineStatusRegistry.recordVoiceStatus(
+                            AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                            voice.dir.name,
+                            isReady = false,
+                            code = verification?.state?.name ?: "VERIFY_FAIL",
+                            errorMessage = verDetails
                         )
                         reportSb.appendLine(
                             "2. التخليق: تخطي (فشل التحقق من الحزمة)"
@@ -3672,8 +3893,39 @@ object AcapelaVoiceDiagnostics {
                         continue
                     }
 
-                    // 2. التخليق (مع إعادة ضبط الجلسة بين الأصوات)
-                    if (idx > 0) {
+                    // 2. أربع محاولات تحميل بمتغيرات المسار وvoiceMode (بند 2)
+                    val isArabicLang =
+                        voice.locale.language.startsWith("ar")
+                    val probeText = if (isArabicLang) {
+                        "مرحبا، هذا فحص صوتي تجريبي"
+                    } else {
+                        "Hello, this is a voice test"
+                    }
+                    val trialRows = mutableListOf<VoiceLoadTrialSnapshotRow>()
+                    val seenPids = mutableSetOf<Int>()
+                    var dirtyPidWarning = false
+                    var lastSnapBody = ""
+                    var winningSpec: ProbeVariantSpec? = null
+                    var lastSynthRes: HostResult = HostResult.failure(
+                        "VOICE_LOAD_FAILED",
+                        "لم تنفذ أي محاولة"
+                    )
+                    var winningChunks = emptyList<ByteArray>()
+                    var winningTotalBytes = 0L
+                    var winningSampleRate = 22050
+                    var winningTtfbMs: Long? = null
+
+                    for (spec in loadVariants) {
+                        runCatching {
+                            EngineHostClient.restartHostProcess(
+                                context,
+                                HostProtocol.ENGINE_ACAPELA
+                            )
+                        }
+                        runCatching {
+                            diagSnapshotFile(context, voice.id).delete()
+                        }
+                        writeProbeVariantSpec(context, spec)
                         runCatching {
                             EngineHostClient.init(
                                 context = context,
@@ -3682,53 +3934,90 @@ object AcapelaVoiceDiagnostics {
                                 force = true
                             )
                         }
-                    }
-                    val isArabicLang =
-                        voice.locale.language.startsWith("ar")
-                    val probeText = if (isArabicLang) {
-                        "مرحبا، هذا فحص صوتي تجريبي"
-                    } else {
-                        "Hello, this is a voice test"
-                    }
-                    val chunks = mutableListOf<ByteArray>()
-                    var totalBytes = 0L
-                    var sampleRate = 22050
-                    val ttfbStartMs = SystemClock.elapsedRealtime()
-                    var ttfbMeasuredMs: Long? = null
+                        val chunks = mutableListOf<ByteArray>()
+                        var totalBytes = 0L
+                        var sampleRate = 22050
+                        val ttfbStartMs = SystemClock.elapsedRealtime()
+                        var ttfbMeasuredMs: Long? = null
 
-                    val synthRes = EngineHostClient.synthesize(
-                        context = context,
-                        engineId = HostProtocol.ENGINE_ACAPELA,
-                        voiceId = voice.id,
-                        text = probeText,
-                        rate = 1.0f,
-                        pitch = 1.0f,
-                        volume = 1.0f,
-                        onFormatInfo = { rate, _ ->
-                            if (rate > 0) sampleRate = rate
-                        },
-                        onAudioChunk = { bArr, len ->
-                            if (len > 0) {
-                                if (ttfbMeasuredMs == null) {
-                                    ttfbMeasuredMs =
-                                        SystemClock.elapsedRealtime() -
-                                        ttfbStartMs
+                        val synthRes = EngineHostClient.synthesize(
+                            context = context,
+                            engineId = HostProtocol.ENGINE_ACAPELA,
+                            voiceId = voice.id,
+                            text = probeText,
+                            rate = 1.0f,
+                            pitch = 1.0f,
+                            volume = 1.0f,
+                            onFormatInfo = { rate, _ ->
+                                if (rate > 0) sampleRate = rate
+                            },
+                            onAudioChunk = { bArr, len ->
+                                if (len > 0) {
+                                    if (ttfbMeasuredMs == null) {
+                                        ttfbMeasuredMs =
+                                            SystemClock.elapsedRealtime() -
+                                            ttfbStartMs
+                                    }
+                                    chunks.add(bArr.copyOf(len))
+                                    totalBytes += len
                                 }
-                                chunks.add(bArr.copyOf(len))
-                                totalBytes += len
                             }
-                        }
-                    )
+                        )
+                        lastSynthRes = synthRes
 
-                    // قراءة لقطة المضيف الدقيقة بعد انتهاء المحاولات
-                    val snapFile = diagSnapshotFile(context, voice.id)
-                    val snapText = if (snapFile.isFile) {
-                        runCatching {
-                            snapFile.readText(StandardCharsets.UTF_8)
-                        }.getOrDefault("")
-                    } else ""
-                    if (snapText.isNotBlank()) {
-                        reportSb.appendLine(snapText.trimEnd())
+                        val snapFile = diagSnapshotFile(context, voice.id)
+                        val snapRaw = if (snapFile.isFile) {
+                            runCatching {
+                                snapFile.readText(StandardCharsets.UTF_8)
+                            }.getOrDefault("")
+                        } else ""
+                        val parsedRow = parseVoiceLoadSnapshotRow(snapRaw)
+                        val modeLabel = if (spec.voiceMode == null) {
+                            "none"
+                        } else {
+                            "prep_hd"
+                        }
+                        val row = parsedRow ?: VoiceLoadTrialSnapshotRow(
+                            variant = spec.variant,
+                            pathTrailingSlash = spec.pathTrailingSlash,
+                            voiceMode = modeLabel,
+                            pid = -1,
+                            eb = null,
+                            initError = null,
+                            pcm = totalBytes / 2L,
+                            ok = synthRes.ok && totalBytes > 0L
+                        )
+                        if (row.pid > 0 && !seenPids.add(row.pid)) {
+                            dirtyPidWarning = true
+                        }
+                        trialRows += row
+                        if (snapRaw.isNotBlank()) {
+                            lastSnapBody = extractSnapshotSectionsBody(snapRaw)
+                        }
+                        if ((row.ok || (synthRes.ok && totalBytes > 0L)) &&
+                            winningSpec == null
+                        ) {
+                            winningSpec = spec
+                            winningChunks = chunks.toList()
+                            winningTotalBytes = totalBytes
+                            winningSampleRate = sampleRate
+                            winningTtfbMs = ttfbMeasuredMs
+                        }
+                    }
+                    clearProbeVariantSpec(context)
+
+                    if (winningSpec != null) {
+                        val win = winningSpec!!
+                        AcapelaPackageResolver.saveLoadChoice(
+                            voiceDir = voice.dir,
+                            variant = win.variant,
+                            pathTrailingSlash = win.pathTrailingSlash,
+                            voiceMode = win.voiceMode
+                        )
+                    }
+
+                    if (lastSnapBody.isNotBlank()) {
+                        reportSb.appendLine(lastSnapBody)
                     } else {
                         reportSb.appendLine(
                             buildVoiceLoadingInputsSection(
@@ -3739,16 +4028,73 @@ object AcapelaVoiceDiagnostics {
                         )
                     }
 
-                    val synthOk = synthRes.ok && totalBytes > 0L
-                    val estSamples = totalBytes / 2L
+                    reportSb.appendLine("=== متغيرات التحميل ===")
+                    for (r in trialRows) {
+                        val ebS = r.eb?.toString() ?: "-"
+                        val ieS = if (r.initError != null) {
+                            "${r.initError} (${babileErrorName(r.initError)})"
+                        } else "-"
+                        val resS = if (r.ok) "ok" else "fail"
+                        reportSb.appendLine(
+                            "- variant=${r.variant} | " +
+                                "trailingSlash=${r.pathTrailingSlash} | " +
+                                "voiceMode=${r.voiceMode} | pid=${r.pid} | " +
+                                "eb=$ebS | initError=$ieS | " +
+                                "pcm=${r.pcm} | result=$resS"
+                        )
+                    }
+                    if (dirtyPidWarning) {
+                        reportSb.appendLine(
+                            "- تحذير: تساوى pid بين محاولتين؛ " +
+                                "المحاولة غير نظيفة."
+                        )
+                    }
+                    val winDesc = winningSpec?.let { w ->
+                        val sl = w.pathTrailingSlash
+                        "${w.variant} (trailingSlash=$sl, " +
+                            "voiceMode=${w.voiceMode ?: "none"})"
+                    } ?: "لم ينجح أي متغير من الأربعة (a..d)"
+                    reportSb.appendLine(
+                        "- المتغير الفائز (load.choice): $winDesc"
+                    )
+                    reportSb.appendLine(
+                        formatInitErrorDiagnostic(
+                            initErrorCode = trialRows.firstNotNullOfOrNull {
+                                it.initError
+                            },
+                            variantCodes = trialRows.map {
+                                it.variant to it.initError
+                            }
+                        )
+                    )
+
+                    val synthOk = winningSpec != null && winningTotalBytes > 0L
+                    val estSamples = winningTotalBytes / 2L
+                    val finalCode = if (synthOk) {
+                        "OK"
+                    } else {
+                        lastSynthRes.code ?: "VOICE_LOAD_FAILED"
+                    }
+                    val finalMsg = if (synthOk) {
+                        null
+                    } else {
+                        lastSynthRes.message
+                    }
+                    EngineStatusRegistry.recordVoiceStatus(
+                        AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                        voice.dir.name,
+                        isReady = synthOk,
+                        code = if (synthOk) null else finalCode,
+                        errorMessage = finalMsg
+                    )
                     reportSb.appendLine(
                         formatSynthesisReportLine(
                             synthOk = synthOk,
-                            code = synthRes.code,
-                            message = synthRes.message,
+                            code = finalCode,
+                            message = finalMsg,
                             estSamples = estSamples,
-                            totalBytes = totalBytes,
-                            ttfbMeasuredMs = ttfbMeasuredMs
+                            totalBytes = winningTotalBytes,
+                            ttfbMeasuredMs = winningTtfbMs
                         )
                     )
 
@@ -3758,9 +4104,12 @@ object AcapelaVoiceDiagnostics {
                         if (synthOk) "لم يبدأ" else "تخطي (لا صوت)"
                     var playbackErr: String? = null
 
-                    if (synthOk && chunks.isNotEmpty()) {
+                    if (synthOk && winningChunks.isNotEmpty()) {
                         anySuccess = true
-                        val playResult = playAudioChunks(chunks, sampleRate)
+                        val playResult = playAudioChunks(
+                            winningChunks,
+                            winningSampleRate
+                        )
                         deliveredBytes = playResult.deliveredBytes
                         playbackState = playResult.state
                         playbackErr = playResult.error
@@ -3782,7 +4131,7 @@ object AcapelaVoiceDiagnostics {
                     reportSb.appendLine("")
                 }
             } finally {
-                runCatching { matrixFlag.delete() }
+                clearProbeVariantSpec(context)
             }
 
             if (anySuccess) {

@@ -1168,4 +1168,31 @@ class AcapelaPackageResolverTest {
         assertTrue(res.canResolveViaHexTrial)
         assertEquals(3, res.candidateHexFiles.size)
     }
+
+    @Test
+    fun saveLoadChoice_persistsTrailingSlashAndVoiceMode() {
+        val voiceDir = tempDir("load_choice_voice")
+        AcapelaPackageResolver.saveLoadChoice(
+            voiceDir = voiceDir,
+            variant = "d",
+            pathTrailingSlash = false,
+            voiceMode = null
+        )
+        val loaded = AcapelaPackageResolver.readLoadChoice(voiceDir)
+        assertNotNull(loaded)
+        assertEquals("d", loaded?.variant)
+        assertFalse(loaded?.pathTrailingSlash ?: true)
+        assertNull(loaded?.voiceMode)
+
+        AcapelaPackageResolver.saveLoadChoice(
+            voiceDir = voiceDir,
+            variant = "b",
+            pathTrailingSlash = false,
+            voiceMode = "MODE=prep_hd"
+        )
+        val loadedB = AcapelaPackageResolver.readLoadChoice(voiceDir)
+        assertEquals("b", loadedB?.variant)
+        assertFalse(loadedB?.pathTrailingSlash ?: true)
+        assertEquals("MODE=prep_hd", loadedB?.voiceMode)
+    }
 }

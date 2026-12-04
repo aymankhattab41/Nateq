@@ -404,6 +404,49 @@ object EngineHostClient {
         requestRelease(id)
     }
 
+    /**
+     * بند 2: إنهاء عملية `:engine_host` الحالية كلياً وإعادة ربط المضيف
+     * لبدء عملية جديدة بمعرف PID مختلف قبل كل محاولة تحميل تشخيصية.
+     */
+    suspend fun restartHostProcess(
+        context: Context,
+        engineId: String
+    ): Boolean {
+        val app = context.applicationContext
+        setContext(app)
+        val id = HostProtocol.normalizeEngineId(engineId)
+        initializedEngines.clear()
+        lastDataDirs.clear()
+        pendingRelease.clear()
+        synchronized(recoveryJob) {
+            recoveryJob.getAndSet(null)?.cancel()
+        }
+        val oldConn = connections.remove(id)
+        val svc = oldConn?.current()
+        if (svc != null) {
+            runCatching {
+                svc.shutdown(HostProtocol.SHUTDOWN_KILL_PROCESS)
+            }
+            val deadline = SystemClock.uptimeMillis() + 900L
+            while (SystemClock.uptimeMillis() < deadline) {
+                val alive = runCatching { svc.asBinder().isBinderAlive }
+                    .getOrDefault(false)
+                if (!alive) break
+                delay(40L)
+            }
+        }
+        oldConn?.close()
+        connections.values.forEach { it.close() }
+        connections.clear()
+        activeCalls.clear()
+        runCatching {
+            app.stopService(Intent(app, EmbeddedEngineHostService::class.java))
+        }
+        delay(80L)
+        hostGeneration.incrementAndGet()
+        return true
+    }
+
     /** يطلب تحرير محرك مضيف مع احترام النداءات النشطة الجارية. */
     private fun requestRelease(engineId: String) {
         val id = HostProtocol.normalizeEngineId(engineId)
@@ -923,7 +966,7 @@ internal class HostConnection(
         /** مهلة بناء الربط للتدفئة/الخلفية (الخدمة في نفس الجهاز). */
         internal const val BIND_TIMEOUT_MS = 10_000L
 
-        /** مهلة ربط سريعة للنطق الحقيقي: فشل سريع ثم تراجع للمحرك الاحتياطي. */
+        /** مهلة ربط سريعة للنطق الحقيقي: فشل ثم تراجع للمحرك الاحتياطي. */
         internal const val SPEECH_BIND_TIMEOUT_MS = 1_500L
     }
 

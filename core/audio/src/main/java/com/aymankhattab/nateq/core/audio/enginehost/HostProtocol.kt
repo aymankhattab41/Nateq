@@ -38,6 +38,9 @@ object HostProtocol {
     /** رمز «انهار المحرّك في آخر تشغيل» — يمنع التهيئة حتى إعادة المحاولة. */
     const val CODE_CRASHED_LAST_RUN = "CRASHED_LAST_RUN"
 
+    /** أمر إنهاء عملية المضيف `:engine_host` لبدء عملية جديدة بـ PID جديد. */
+    const val SHUTDOWN_KILL_PROCESS = "__KILL_HOST__"
+
     /**
      * توحيد معرّف المحرك إلى الاسم القانوني المعتمد في المضيف:
      * vocalizer_embedded -> vocalizer

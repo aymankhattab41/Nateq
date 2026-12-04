@@ -268,6 +268,39 @@ class AcapelaNativeElfProbeTest {
         assertTrue(block.contains("UnsatisfiedLinkError"))
     }
 
+    @Test
+    fun buildLibraryVocabularySection_extractsUpTo40FilteredUniqueTerms() {
+        val blob = buildString {
+            append("\u0000foo\u0000")
+            append("E_BABILE_LICENSE\u0000")
+            append("E_BABILE_LICENSE\u0000")
+            append("check license done\u0000")
+            append("BABILE_initEx\u0000")
+            append("tts_function_load_voice\u0000")
+            append("initError\u0000")
+            for (i in 1..50) {
+                append("voice_term_extra_$i\u0000")
+            }
+        }.toByteArray(Charsets.US_ASCII)
+
+        val terms = AcapelaNativeElfProbe.extractLibraryVocabulary(
+            bytes = blob,
+            limit = 40
+        )
+        assertEquals(40, terms.size)
+        assertEquals(40, terms.distinct().size)
+        assertTrue(terms.contains("E_BABILE_LICENSE"))
+        assertTrue(terms.contains("BABILE_initEx"))
+        assertFalse(terms.contains("foo"))
+
+        val sec = AcapelaNativeElfProbe.buildLibraryVocabularySection(
+            AcapelaNativeElfProbe.FoundLibrary("lib/apk.so", blob)
+        )
+        assertTrue(sec.contains("=== مفردات المكتبة ==="))
+        assertTrue(sec.contains("هل تحمل أسماء أكواد E_BABILE_*: نعم"))
+        assertTrue(sec.contains("عدد المفردات الفريدة (حد 40): 40"))
+    }
+
     companion object {
         private const val PREFIX = "Java_com_acapelagroup_android_tts_"
         private const val SUFFIX = "__Ljava_lang_String_2"

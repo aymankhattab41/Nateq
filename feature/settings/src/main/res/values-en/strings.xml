@@ -752,6 +752,11 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.205 — استبعاد الترخيص كسبب، ومتغيرات المسار وvoice_mode في عملية مضيف جديدة، وتوجيهات الصوت ومفردات المكتبة
+  • Excluded licensing as root cause since all license matrix variants returned identical -25/-34 codes, and bypassed the license matrix on real speech paths.
+  • Ran a four-variant loading matrix per voice (trailing slash on/off with prep_hd or omitted nSetVoiceMode) each in a restarted :engine_host process, persisting any winning choice in load.choice.
+  • Added the Voice Directives section inspecting ini and inf entries with missing counts, and extracted up to 40 library vocabulary terms directly from libttsacattsandroidextended.so.
+  • Fixed failed voice counts (5 of 5), cleared MULTIPLE_CANDIDATES from WillSad final status, unified nInit/lic /data/user/0 paths, and formatted license.choice=none clearly.
 1.6.204 — مصفوفة تجربة الترخيص لكل صوت، وكتابة lic مضمونة، وWillSad بلا حجب
   • Wrote &lt;voice&gt;.bvcu.lic before every nInit with post-write verification, [EngineLicense] readback log, and explicit failure reason on write error.
   • Executed a four-variant loading matrix per voice (three 0x candidates then no license, safely backed up and restored) with [LicenseTrial] telemetry and saved license.choice.

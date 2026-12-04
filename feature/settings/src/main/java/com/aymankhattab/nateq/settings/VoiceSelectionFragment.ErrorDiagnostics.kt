@@ -1725,10 +1725,27 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
                         "مسجّل بقيمة غير قياسية ($masked)"
                     else -> "غير مسجّل"
                 }
-                val vStatus = EngineStatusRegistry.getVoiceStatus(
-                    diag.id,
-                    vName
-                )
+                val cleanSpeaker = AcapelaVoiceManifest
+                    .cleanAcapelaSpeaker(vName)
+                val vStatus = listOfNotNull(
+                    vName,
+                    cleanSpeaker.takeIf { it.isNotBlank() }
+                ).distinct().firstNotNullOfOrNull { key ->
+                    EngineStatusRegistry.getVoiceStatus(diag.id, key)
+                }
+                val snapRow = context.cacheDir.listFiles { f ->
+                    f.isFile &&
+                        f.name.startsWith("acapela_diag_snapshot_") &&
+                        f.name.contains(vName, ignoreCase = true)
+                }?.firstOrNull()?.let { f ->
+                    runCatching {
+                        AcapelaVoiceDiagnostics.parseVoiceLoadSnapshotRow(
+                            f.readText()
+                        )
+                    }.getOrNull()
+                }
+                val licChoice = AcapelaPackageResolver.readLicenseChoice(vDir)
+                val loadChoice = AcapelaPackageResolver.readLoadChoice(vDir)
                 var isVoiceFailed = false
                 var voiceFailCode = ""
                 var voiceFailReason = ""
@@ -1739,12 +1756,22 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
                         voiceFailReason = vStatus.errorMessage
                             ?: vStatus.code ?: "فشل التحميل"
                     }
+                    snapRow != null && !snapRow.ok -> {
+                        isVoiceFailed = true
+                        voiceFailCode = "VOICE_LOAD_FAILED"
+                        val ie = snapRow.initError?.toString() ?: "-"
+                        val eb = snapRow.eb?.toString() ?: "-"
+                        voiceFailReason = "فشل محاولة ${snapRow.variant} " +
+                            "(eb=$eb, initError=$ie)"
+                    }
                     vStatus?.isReady != true -> {
                         val pkgRes = AcapelaPackageResolver.resolvePackage(
                             voiceDir = vDir,
                             expectedSpeakerHint = vName
                         )
-                        if (!pkgRes.isSuccess) {
+                        if (!pkgRes.isSuccess &&
+                            !pkgRes.canResolveViaHexTrial
+                        ) {
                             isVoiceFailed = true
                             voiceFailCode = pkgRes.status.name
                             voiceFailReason = pkgRes.diagnosticReason
@@ -1762,6 +1789,19 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
                                     ?.let {
                                         "${it.dependency}: ${it.reason}"
                                     } ?: ver.state.name
+                            } else if (licChoice == "none" ||
+                                (pkgRes.canResolveViaHexTrial &&
+                                    loadChoice == null)
+                            ) {
+                                isVoiceFailed = true
+                                voiceFailCode = "VOICE_LOAD_FAILED"
+                                val viaTrial = pkgRes.canResolveViaHexTrial
+                                voiceFailReason = if (viaTrial) {
+                                    "تعدد مرشحي 0x — فشل أو لم يثبت " +
+                                        "متغير تحميل مقبول بعد التجربة"
+                                } else {
+                                    "فشل التحميل (license.choice=none)"
+                                }
                             }
                         }
                     }
@@ -1776,6 +1816,10 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
                     vStatus?.isReady == true -> "جاهز للتحميل"
                     vStatus?.isReady == false ->
                         "فشل التحميل (${vStatus.code ?: "خطأ"})"
+                    isVoiceFailed -> {
+                        val fCode = voiceFailCode.ifBlank { "خطأ" }
+                        "فشل التحميل ($fCode)"
+                    }
                     exists && isRegValid -> "قابل للتحميل"
                     else -> "غير قابل للتحميل"
                 }

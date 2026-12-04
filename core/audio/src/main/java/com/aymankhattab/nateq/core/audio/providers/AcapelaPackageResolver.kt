@@ -474,6 +474,60 @@ object AcapelaPackageResolver {
 
     const val HEX_FINGERPRINT_FILE = ".hex_fingerprint"
     const val LICENSE_CHOICE_FILE = "license.choice"
+    const val LOAD_CHOICE_FILE = "load.choice"
+
+    data class LoadChoiceSpec(
+        val variant: String,
+        val pathTrailingSlash: Boolean,
+        val voiceMode: String?
+    )
+
+    /** حفظ متغير التحميل الفائز (a|b|c|d) في `<voice>/load.choice`. */
+    fun saveLoadChoice(
+        voiceDir: File,
+        variant: String,
+        pathTrailingSlash: Boolean,
+        voiceMode: String?
+    ) {
+        if (!voiceDir.isDirectory) return
+        val modeTxt = voiceMode ?: "none"
+        runCatching {
+            File(voiceDir, LOAD_CHOICE_FILE).writeText(
+                "variant=$variant\n" +
+                    "pathTrailingSlash=$pathTrailingSlash\n" +
+                    "voiceMode=$modeTxt\n",
+                StandardCharsets.UTF_8
+            )
+            invalidateCache()
+        }
+    }
+
+    /** قراءة متغير التحميل المحفوظ من `<voice>/load.choice` إن وُجد. */
+    fun readLoadChoice(voiceDir: File?): LoadChoiceSpec? {
+        val f = voiceDir?.let { File(it, LOAD_CHOICE_FILE) } ?: return null
+        if (!f.isFile || f.length() !in 1..4096) return null
+        val txt = runCatching {
+            f.readText(StandardCharsets.UTF_8)
+        }.getOrDefault("")
+        val variant = Regex("""(?im)^variant\s*=\s*([a-z0-9_]+)\s*$""")
+            .find(txt)?.groupValues?.get(1)?.trim() ?: return null
+        val slash = Regex("""(?im)^pathTrailingSlash\s*=\s*(true|false)\s*$""")
+            .find(txt)?.groupValues?.get(1)?.equals("true", true) ?: true
+        val modeRaw = Regex("""(?im)^voiceMode\s*=\s*([^\r\n]+)\s*$""")
+            .find(txt)?.groupValues?.get(1)?.trim() ?: "prep_hd"
+        val voiceMode = if (modeRaw.equals("none", ignoreCase = true)) {
+            null
+        } else if (modeRaw.equals("prep_hd", ignoreCase = true)) {
+            "MODE=prep_hd"
+        } else {
+            modeRaw
+        }
+        return LoadChoiceSpec(
+            variant = variant,
+            pathTrailingSlash = slash,
+            voiceMode = voiceMode
+        )
+    }
 
     /** ترتيب مرشحي الترخيص السداسي: الأحدث تعديلاً أولاً ثم الاسم تصاعدياً. */
     fun sortHexCandidatesForTrial(candidates: List<File>): List<File> =

@@ -419,6 +419,23 @@ class EmbeddedEngineHostService : Service() {
         }
 
         override fun shutdown(engineId: String?): String {
+            if (engineId == HostProtocol.SHUTDOWN_KILL_PROCESS) {
+                for (session in sessions.values) {
+                    runCatching { session.shutdown() }
+                }
+                sessions.clear()
+                HostWarmStatusRegistry.clearAll(
+                    this@EmbeddedEngineHostService
+                )
+                stopSelf()
+                Thread {
+                    runCatching { Thread.sleep(60L) }
+                    android.os.Process.killProcess(
+                        android.os.Process.myPid()
+                    )
+                }.start()
+                return HostProtocol.ok()
+            }
             val rawId = engineId ?: return HostProtocol.error(
                 "BAD_ENGINE",
                 "معرف محرك فارغ"

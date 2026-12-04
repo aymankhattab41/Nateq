@@ -3374,7 +3374,7 @@ internal class AcapelaHostSession(
         resolvedPackage: ResolvedVerifiedPackage,
         iso3: Iso3,
         registration: String,
-        voiceMode: String = VOICE_MODE_HD,
+        voiceMode: String? = VOICE_MODE_HD,
         extraProperties: Map<String, String> = emptyMap(),
         probeText: String = AcapelaProbeSelector.resolveProbeText(
             null, iso3.language
@@ -3384,7 +3384,8 @@ internal class AcapelaHostSession(
         allowRetry: Boolean = false,
         probeFiles: Boolean = false,
         explicitHexForLic: File? = null,
-        allowLicCreation: Boolean = true
+        allowLicCreation: Boolean = true,
+        pathTrailingSlash: Boolean = true
     ): VoiceLoadTrialResult {
         // الفحص الأول قبل إنشاء أي خدمة أصلية أو استدعاء nInit.
         val load = ensureExtendedLibraryLoaded(context)
@@ -3393,7 +3394,10 @@ internal class AcapelaHostSession(
                 label = label,
                 runId = runId,
                 startedAtMs = startedAtMs,
-                path = directoryArgument(resolvedPackage.voiceDir),
+                path = directoryArgument(
+                    resolvedPackage.voiceDir,
+                    trailingSlash = pathTrailingSlash
+                ),
                 report = load.detail,
                 failureCode = load.code,
                 failureMessage = load.detail
@@ -3401,7 +3405,10 @@ internal class AcapelaHostSession(
         }
         val trialDir = resolvedPackage.voiceDir
         val speaker = resolvedPackage.speaker
-        val stagePath = directoryArgument(trialDir)
+        val stagePath = directoryArgument(
+            trialDir,
+            trailingSlash = pathTrailingSlash
+        )
         activeStageDir = trialDir
         lastTrialStagePath = stagePath
         lastTrialInitCode = null
@@ -3466,16 +3473,21 @@ internal class AcapelaHostSession(
                     "وبقية الحقول تخص نداءات منفصلة)"
             )
         )
+        val voiceModeSafe = voiceMode.orEmpty()
         audits.add(
             JniContractAudit(
                 callName = "nSetVoiceMode",
                 argName = "mode",
                 expectedType = "String",
-                actualType = "String",
-                presence = if (voiceMode.isNotBlank()) "موجود" else "فارغ",
-                isNullOrBlank = voiceMode.isBlank(),
-                safeLength = voiceMode.length,
-                passed = voiceMode.isNotBlank(),
+                actualType = if (voiceMode == null) {
+                    "null (تخطي)"
+                } else "String",
+                presence = if (voiceModeSafe.isNotBlank()) {
+                    "موجود"
+                } else "متخطى",
+                isNullOrBlank = voiceModeSafe.isBlank(),
+                safeLength = voiceModeSafe.length,
+                passed = true,
                 notes = "نمط الصوت (HD)"
             )
         )
@@ -3702,7 +3714,9 @@ internal class AcapelaHostSession(
 
         var modeInvoked = false
         var modeRes: Int? = null
-        if (managed.state == ExtendedServiceState.INITIALIZED) {
+        if (managed.state == ExtendedServiceState.INITIALIZED &&
+            voiceMode != null
+        ) {
             recordAcapelaBreadcrumb("[$label] nSetVoiceMode($voiceMode)")
             modeInvoked = true
             modeRes = runCatching { srv.nSetVoiceMode(voiceMode) }
@@ -4602,61 +4616,6 @@ internal class AcapelaHostSession(
         )
     }
 
-    private suspend fun withTemporaryNoLicenseFiles(
-        dirs: List<File>,
-        backupBaseDir: File,
-        block: suspend () -> VoiceLoadTrialResult
-    ): VoiceLoadTrialResult {
-        val stamp = System.currentTimeMillis()
-        val backupDir = File(
-            backupBaseDir,
-            "licenses-backup/tmp_none_$stamp"
-        ).apply { mkdirs() }
-        val moved = mutableListOf<Pair<File, File>>()
-        val seenOrig = mutableSetOf<String>()
-        var idx = 0
-        for (d in dirs) {
-            if (!d.isDirectory) continue
-            val targets = d.listFiles { f ->
-                f.isFile && (
-                    f.extension.equals("lic", ignoreCase = true) ||
-                        AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
-                            .matches(f.name)
-                    )
-            }.orEmpty()
-            for (orig in targets) {
-                val canon = runCatching { orig.canonicalPath }
-                    .getOrDefault(orig.absolutePath)
-                if (!seenOrig.add(canon)) continue
-                val bkp = File(backupDir, "${idx++}_${orig.name}")
-                runCatching {
-                    orig.copyTo(bkp, overwrite = true)
-                    if (bkp.isFile && bkp.length() == orig.length()) {
-                        if (orig.delete()) {
-                            moved += orig to bkp
-                        }
-                    }
-                }
-            }
-        }
-        try {
-            return block()
-        } finally {
-            var allRestored = true
-            for ((orig, bkp) in moved) {
-                val ok = runCatching {
-                    orig.parentFile?.mkdirs()
-                    bkp.copyTo(orig, overwrite = true)
-                    orig.isFile && orig.length() == bkp.length()
-                }.getOrDefault(false)
-                if (!ok) allRestored = false
-            }
-            if (allRestored) {
-                runCatching { backupDir.deleteRecursively() }
-            }
-        }
-    }
-
     private fun registrationForHexCandidate(
         hexFile: File,
         fallbackReg: String
@@ -5075,261 +5034,130 @@ internal class AcapelaHostSession(
             val dynamicProbe = AcapelaProbeSelector.resolveProbeText(
                 voice.locale, iso3.language
             )
-            val savedChoiceFp = AcapelaPackageResolver.readLicenseChoice(
-                verifiedDir
+            // بند 1: في المسار الحقيقي اقرأ license.choice مرة واحدة ولا تنفّذ
+            // مصفوفة الترخيص؛ وفي التشخيص نفّذ المتغير المعرَّف للمضيف.
+            val probeSpec =
+                AcapelaVoiceDiagnostics.readProbeVariantSpec(context)
+            val savedLoadChoice =
+                AcapelaPackageResolver.readLoadChoice(verifiedDir)
+            val savedLicFp =
+                AcapelaPackageResolver.readLicenseChoice(verifiedDir)
+            val chosenHexSource = if (savedLicFp != null &&
+                savedLicFp != "none"
+            ) {
+                sortedTrialHexes.firstOrNull {
+                    AcapelaPackageResolver.shortHexFingerprintOfHex(it)
+                        .equals(savedLicFp, ignoreCase = true)
+                } ?: matchedHexFile
+            } else {
+                matchedHexFile
+            } ?: sortedTrialHexes.firstOrNull()
+
+            val activeVariant =
+                probeSpec?.variant ?: savedLoadChoice?.variant ?: "a"
+            val activeTrailingSlash = probeSpec?.pathTrailingSlash
+                ?: savedLoadChoice?.pathTrailingSlash
+                ?: true
+            val activeVoiceMode = if (probeSpec != null) {
+                probeSpec.voiceMode
+            } else if (savedLoadChoice != null) {
+                savedLoadChoice.voiceMode
+            } else {
+                VOICE_MODE_HD
+            }
+            val modeTag = if (activeVoiceMode == null) "none" else "prep_hd"
+
+            val activeReg = if (chosenHexSource != null) {
+                registrationForHexCandidate(
+                    chosenHexSource,
+                    regToUse ?: ""
+                )
+            } else {
+                regToUse ?: ""
+            }
+            val activePkg = resolvedVerifiedPackage.copy(
+                metadataFile = chosenHexSource
+                    ?: resolvedVerifiedPackage.metadataFile,
+                registration = activeReg,
+                regLength = activeReg.length
             )
-            val forceMatrix = File(
-                context.cacheDir,
-                AcapelaVoiceDiagnostics.ACAPELA_FORCE_MATRIX_FLAG_FILE
-            ).isFile
-            val matrixVariants = buildLicenseMatrixVariants(
-                voiceDir = verifiedDir,
-                baseContainer = pkgResolution.packageContainerRoot,
-                sortedCandidates = sortedTrialHexes
-            )
-            val canFastUseChoice = !forceMatrix &&
-                savedChoiceFp != null &&
-                savedChoiceFp != "none" &&
-                matchedHexFile != null
 
             val initStartRealtimeMs = SystemClock.elapsedRealtime()
-            var selectedTrial: VoiceLoadTrialResult? = null
-            var isEffectiveSuccessful = false
-            var winnerHexFile: File? = null
-            var lastWriteOutcome: AcapelaVoiceImporter.LicenseWriteOutcome? =
-                null
-
-            if (canFastUseChoice) {
-                val fastTrial = executeVoiceLoadTrial(
-                    label = "AuthenticVoice (المرشح المحفوظ license.choice)",
-                    runId = runId,
-                    startedAtMs = startedAtMs,
-                    resolvedPackage = resolvedVerifiedPackage,
-                    iso3 = iso3,
-                    registration = regToUse ?: "",
-                    voiceMode = VOICE_MODE_HD,
-                    probeText = dynamicProbe,
-                    order = AcapelaSequenceOrder.UTF8_LANG_VOICE,
-                    useRealCallback = true,
-                    allowRetry = false,
-                    probeFiles = true,
-                    explicitHexForLic = matchedHexFile,
-                    allowLicCreation = true
-                )
-                lastWriteOutcome = fastTrial.licWriteOutcome
-                val fastSynthOk = fastTrial.speakInvoked &&
-                    fastTrial.speakCode == 0 &&
-                    (fastTrial.samples ?: 0L) > 0L
-                val fastAccepted = evaluateHexTrialCandidateAcceptance(
-                    initCode = fastTrial.initCode,
-                    voiceCode = fastTrial.voiceCode,
-                    speakInvoked = fastTrial.speakInvoked,
-                    speakCode = fastTrial.speakCode,
-                    initErrorCode = fastTrial.initErrorCode,
-                    hasLoadVoiceErrorEb = fastTrial.hasLoadVoiceErrorEb
-                ) || isLicenseMatrixVariantAccepted(
-                    initCode = fastTrial.initCode,
-                    voiceCode = fastTrial.voiceCode,
-                    ebErrorCode = fastTrial.ebErrorCode,
-                    initErrorCode = fastTrial.initErrorCode,
-                    hasLoadVoiceErrorEb = fastTrial.hasLoadVoiceErrorEb
-                )
-                if ((fastTrial.isSuccess && fastSynthOk) || fastAccepted) {
-                    selectedTrial = fastTrial
-                    isEffectiveSuccessful = true
-                    winnerHexFile = matchedHexFile
-                } else {
-                    releaseFailedTrialService(fastTrial.managedService)
-                }
-            }
-
-            data class MatrixAttemptRow(
-                val variant: String,
-                val licExists: Boolean,
-                val eb: Int?,
-                val initError: Int?,
-                val pcm: Long,
-                val ok: Boolean,
-                val fp8: String
-            )
-            val matrixRows = mutableListOf<MatrixAttemptRow>()
-
-            if (!isEffectiveSuccessful) {
-                var winnerTrial: VoiceLoadTrialResult? = null
-                for (variant in matrixVariants) {
-                    val runVariantTrial: suspend () -> VoiceLoadTrialResult = {
-                        if (variant.isNone) {
-                            withTemporaryNoLicenseFiles(
-                                dirs = listOf(verifiedDir, unifiedDir),
-                                backupBaseDir = verifiedDir
-                            ) {
-                                val nonePkg = resolvedVerifiedPackage.copy(
-                                    metadataFile = null,
-                                    registration = "",
-                                    regLength = 0
-                                )
-                                executeVoiceLoadTrial(
-                                    label = "LicenseMatrix (variant=none)",
-                                    runId = runId,
-                                    startedAtMs = startedAtMs,
-                                    resolvedPackage = nonePkg,
-                                    iso3 = iso3,
-                                    registration = "",
-                                    voiceMode = VOICE_MODE_HD,
-                                    probeText = dynamicProbe,
-                                    order =
-                                        AcapelaSequenceOrder.UTF8_LANG_VOICE,
-                                    useRealCallback = true,
-                                    allowRetry = false,
-                                    probeFiles = true,
-                                    explicitHexForLic = null,
-                                    allowLicCreation = false
-                                )
-                            }
-                        } else {
-                            val candHex = variant.hexFile!!
-                            val candReg = registrationForHexCandidate(
-                                candHex,
-                                regToUse ?: ""
-                            )
-                            val candPkg = resolvedVerifiedPackage.copy(
-                                metadataFile = candHex,
-                                registration = candReg,
-                                regLength = candReg.length
-                            )
-                            executeVoiceLoadTrial(
-                                label = "LicenseMatrix (${candHex.name})",
-                                runId = runId,
-                                startedAtMs = startedAtMs,
-                                resolvedPackage = candPkg,
-                                iso3 = iso3,
-                                registration = candReg,
-                                voiceMode = VOICE_MODE_HD,
-                                probeText = dynamicProbe,
-                                order = AcapelaSequenceOrder.UTF8_LANG_VOICE,
-                                useRealCallback = true,
-                                allowRetry = false,
-                                probeFiles = true,
-                                explicitHexForLic = candHex,
-                                allowLicCreation = true
-                            )
-                        }
-                    }
-
-                    val vTrial = runVariantTrial()
-                    if (vTrial.licWriteOutcome != null) {
-                        lastWriteOutcome = vTrial.licWriteOutcome
-                    }
-                    val vPcm = vTrial.samples ?: 0L
-                    val vSynthOk = vTrial.speakInvoked &&
-                        vTrial.speakCode == 0 && vPcm > 0L
-                    val vMatrixOk = isLicenseMatrixVariantAccepted(
-                        initCode = vTrial.initCode,
-                        voiceCode = vTrial.voiceCode,
-                        ebErrorCode = vTrial.ebErrorCode,
-                        initErrorCode = vTrial.initErrorCode,
-                        hasLoadVoiceErrorEb = vTrial.hasLoadVoiceErrorEb
-                    )
-                    val vAccepted = (vTrial.isSuccess && vSynthOk) ||
-                        vMatrixOk
-                    val licPresent = if (variant.isNone) {
-                        false
-                    } else {
-                        vTrial.licWriteOutcome?.existsAfter == true
-                    }
-                    val fp8 = if (variant.isNone) {
-                        "none"
-                    } else {
-                        AcapelaPackageResolver.shortHexFingerprintOfHex(
-                            variant.hexFile!!
-                        )
-                    }
-                    val ebTxt = vTrial.ebErrorCode?.toString() ?: "-"
-                    val initErrTxt = vTrial.initErrorCode?.toString() ?: "-"
-                    val resWord = if (vAccepted) "ok" else "fail"
-                    val vName = variant.variantName
-                    Log.w(
-                        "LicenseTrial",
-                        "voice=$expectedSpeaker variant=$vName " +
-                            "lic=$licPresent eb=$ebTxt " +
-                            "initError=$initErrTxt " +
-                            "pcm=$vPcm result=$resWord"
-                    )
-                    matrixRows += MatrixAttemptRow(
-                        variant = variant.variantName,
-                        licExists = licPresent,
-                        eb = vTrial.ebErrorCode,
-                        initError = vTrial.initErrorCode,
-                        pcm = vPcm,
-                        ok = vAccepted,
-                        fp8 = fp8
-                    )
-                    if (vAccepted && winnerTrial == null) {
-                        winnerTrial = vTrial
-                        winnerHexFile = variant.hexFile
-                        isEffectiveSuccessful = true
-                        if (!forceMatrix) {
-                            break
-                        }
-                    } else {
-                        releaseFailedTrialService(vTrial.managedService)
-                    }
-                    if (!forceMatrix && isEffectiveSuccessful) {
-                        break
-                    }
-                    selectedTrial = vTrial
-                }
-                if (winnerTrial != null) {
-                    selectedTrial = winnerTrial
-                }
-            }
-
-            coldInitDurationMs =
-                SystemClock.elapsedRealtime() - initStartRealtimeMs
-            val resolvedTrial = selectedTrial ?: failedTrialBeforeInit(
-                label = "LicenseMatrix (لا متغيرات)",
+            val resolvedTrial = executeVoiceLoadTrial(
+                label = "VoiceLoad ($activeVariant, " +
+                    "slash=$activeTrailingSlash, mode=$modeTag)",
                 runId = runId,
                 startedAtMs = startedAtMs,
-                path = directoryArgument(unifiedDir),
-                report = "لم تُنفذ أي محاولة مصفوفة"
+                resolvedPackage = activePkg,
+                iso3 = iso3,
+                registration = activeReg,
+                voiceMode = activeVoiceMode,
+                probeText = dynamicProbe,
+                order = AcapelaSequenceOrder.UTF8_LANG_VOICE,
+                useRealCallback = true,
+                allowRetry = false,
+                probeFiles = true,
+                explicitHexForLic = chosenHexSource,
+                allowLicCreation = true,
+                pathTrailingSlash = activeTrailingSlash
             )
-            // بعد المصفوفة بلا فائز: أعد كتابة .lic الافتراضي لئلا يظل مفقوداً
-            if (!isEffectiveSuccessful && matchedHexFile != null) {
-                lastWriteOutcome = AcapelaVoiceImporter
-                    .ensureEngineLicenseFileWithReport(
-                        voiceDir = unifiedDir,
-                        iniFile = resolvedVerifiedPackage.iniFile,
-                        licenseFile = matchedHexFile,
-                        voiceLabel = expectedSpeaker
-                    )
-            } else if (isEffectiveSuccessful && winnerHexFile != null) {
-                lastWriteOutcome = AcapelaVoiceImporter
-                    .ensureEngineLicenseFileWithReport(
-                        voiceDir = unifiedDir,
-                        iniFile = resolvedVerifiedPackage.iniFile,
-                        licenseFile = winnerHexFile,
-                        voiceLabel = expectedSpeaker
-                    )
-            }
-            if (isEffectiveSuccessful) {
-                if (winnerHexFile != null && winnerHexFile!!.isFile) {
-                    AcapelaPackageResolver.saveLicenseChoice(
-                        verifiedDir,
-                        winnerHexFile!!
-                    )
-                } else {
-                    AcapelaPackageResolver.saveLicenseChoiceNone(verifiedDir)
-                }
-            } else if (matrixRows.isNotEmpty()) {
-                AcapelaPackageResolver.saveLicenseChoiceNone(verifiedDir)
-            }
+            coldInitDurationMs =
+                SystemClock.elapsedRealtime() - initStartRealtimeMs
 
-            // حفظ لقطة مدخلات الصوت + المصفوفة + تفكيك -34 للتقرير النهائي
+            val lastWriteOutcome = resolvedTrial.licWriteOutcome
+            val trialPcm = resolvedTrial.samples ?: 0L
+            val synthOk = resolvedTrial.speakInvoked &&
+                resolvedTrial.speakCode == 0 && trialPcm > 0L
+            val isAccepted = (resolvedTrial.isSuccess && synthOk) ||
+                evaluateHexTrialCandidateAcceptance(
+                    initCode = resolvedTrial.initCode,
+                    voiceCode = resolvedTrial.voiceCode,
+                    speakInvoked = resolvedTrial.speakInvoked,
+                    speakCode = resolvedTrial.speakCode,
+                    initErrorCode = resolvedTrial.initErrorCode,
+                    hasLoadVoiceErrorEb = resolvedTrial.hasLoadVoiceErrorEb
+                ) ||
+                isLicenseMatrixVariantAccepted(
+                    initCode = resolvedTrial.initCode,
+                    voiceCode = resolvedTrial.voiceCode,
+                    ebErrorCode = resolvedTrial.ebErrorCode,
+                    initErrorCode = resolvedTrial.initErrorCode,
+                    hasLoadVoiceErrorEb = resolvedTrial.hasLoadVoiceErrorEb
+                )
+            val isEffectiveSuccessful = isAccepted
+            val winnerHexFile =
+                if (isEffectiveSuccessful) chosenHexSource else null
+            val hostPid = android.os.Process.myPid()
+            val ebTxt = resolvedTrial.ebErrorCode?.toString() ?: "-"
+            val initErrTxt = resolvedTrial.initErrorCode?.toString() ?: "-"
+            val resWord = if (isEffectiveSuccessful) "ok" else "fail"
+            Log.w(
+                "VoiceLoadTrial",
+                "voice=$expectedSpeaker variant=$activeVariant " +
+                    "pathTrailingSlash=$activeTrailingSlash " +
+                    "voiceMode=$modeTag pid=$hostPid eb=$ebTxt " +
+                    "initError=$initErrTxt pcm=$trialPcm result=$resWord"
+            )
+
+            // حفظ لقطة مدخلات الصوت وصفّ المحاولة للتقرير النهائي
             runCatching {
                 val snapFile = AcapelaVoiceDiagnostics.diagSnapshotFile(
                     context,
                     voice.id
                 )
+                val rowLine = AcapelaVoiceDiagnostics
+                    .formatVoiceLoadSnapshotRow(
+                        AcapelaVoiceDiagnostics.VoiceLoadTrialSnapshotRow(
+                            variant = activeVariant,
+                            pathTrailingSlash = activeTrailingSlash,
+                            voiceMode = modeTag,
+                            pid = hostPid,
+                            eb = resolvedTrial.ebErrorCode,
+                            initError = resolvedTrial.initErrorCode,
+                            pcm = trialPcm,
+                            ok = isEffectiveSuccessful
+                        )
+                    )
                 val inputsText = AcapelaVoiceDiagnostics
                     .buildVoiceLoadingInputsSection(
                         voiceDir = unifiedDir,
@@ -5340,62 +5168,29 @@ internal class AcapelaHostSession(
                             "غير مطبق (AcattsandroidService عبر ctor + .lic)",
                         writeOutcome = lastWriteOutcome
                     )
-                val chosenFpDisplay = when {
-                    isEffectiveSuccessful && winnerHexFile != null ->
-                        AcapelaPackageResolver.shortHexFingerprintOfHex(
-                            winnerHexFile!!
-                        )
-                    isEffectiveSuccessful -> "none"
-                    else -> "none (فشلت المحاولات الأربع)"
-                }
-                val matrixText = buildString {
-                    appendLine("=== مصفوفة الترخيص ===")
-                    if (matrixRows.isEmpty()) {
-                        appendLine(
-                            "- استُخدم المرشح المحفوظ مباشرة: " +
-                                "$chosenFpDisplay"
-                        )
-                    } else {
-                        for (row in matrixRows) {
-                            val ebS = row.eb?.toString() ?: "-"
-                            val ieS = if (row.initError != null) {
-                                val nm = AcapelaVoiceDiagnostics
-                                    .babileErrorName(row.initError)
-                                "${row.initError} ($nm)"
-                            } else "-"
-                            val resS = if (row.ok) "ok" else "fail"
-                            appendLine(
-                                "- variant=${row.variant} | fp=${row.fp8} | " +
-                                    "lic=${row.licExists} | eb=$ebS | " +
-                                    "initError=$ieS | pcm=${row.pcm} | " +
-                                    "result=$resS"
-                            )
-                        }
-                    }
-                    appendLine(
-                        "- البصمة المقبولة (license.choice): " +
-                            chosenFpDisplay
-                    )
-                }.trimEnd()
                 val errDiagText = AcapelaVoiceDiagnostics
                     .formatInitErrorDiagnostic(
-                        initErrorCode = resolvedTrial.initErrorCode
-                            ?: matrixRows.firstOrNull {
-                                it.initError != null
-                            }?.initError,
-                        variantCodes = matrixRows.map {
-                            it.variant to it.initError
-                        }
+                        initErrorCode = resolvedTrial.initErrorCode,
+                        variantCodes = listOf(
+                            activeVariant to resolvedTrial.initErrorCode
+                        )
                     )
-                val fullSnap = "$inputsText\n$matrixText\n$errDiagText\n"
+                val fullSnap = "$rowLine\n$inputsText\n$errDiagText\n"
                 snapFile.writeText(
                     AcapelaVoiceDiagnostics.redactSensitiveText(fullSnap),
                     StandardCharsets.UTF_8
                 )
-                appendAcapelaFullDiagnostic(matrixText)
                 appendAcapelaFullDiagnostic(errDiagText)
             }
 
+            if (isEffectiveSuccessful && probeSpec == null) {
+                AcapelaPackageResolver.saveLoadChoice(
+                    voiceDir = verifiedDir,
+                    variant = activeVariant,
+                    pathTrailingSlash = activeTrailingSlash,
+                    voiceMode = activeVoiceMode
+                )
+            }
             val effectiveTrial = resolvedTrial
 
             lastTrialSucceeded.set(isEffectiveSuccessful)
@@ -5571,20 +5366,21 @@ internal class AcapelaHostSession(
                     runId = runId,
                     trial = effectiveTrial
                 )
-                val matrixSummary = if (matrixRows.isEmpty()) {
-                    ""
-                } else {
-                    " | مصفوفة=[" + matrixRows.joinToString("; ") { r ->
-                        "${r.variant}:eb=${r.eb ?: "-"}," +
-                            "ie=${r.initError ?: "-"}"
-                    } + "]"
-                }
-                return HostResult.failure(
-                    "VOICE_LOAD_FAILED",
-                    "فشل تحميل صوت Acapela (runId=$runId): " +
-                        "$initDesc, $speakDesc, $loadLangDesc, $voiceDesc, " +
-                        "$pcmDesc, مسار=${effectiveTrial.path}$matrixSummary"
-                )
+                val errDetail = "فشل تحميل صوت Acapela (runId=$runId): " +
+                    "$initDesc, $speakDesc, $loadLangDesc, $voiceDesc, " +
+                    "$pcmDesc, مسار=${effectiveTrial.path} " +
+                    "(variant=$activeVariant, pid=$hostPid)"
+                listOf(voice.id, verifiedDir.name, expectedSpeaker)
+                    .distinct().forEach { vKey ->
+                        EngineStatusRegistry.recordVoiceStatus(
+                            AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                            vKey,
+                            isReady = false,
+                            code = "VOICE_LOAD_FAILED",
+                            errorMessage = errDetail
+                        )
+                    }
+                return HostResult.failure("VOICE_LOAD_FAILED", errDetail)
             }
 
             effectiveTrial.audioHandler.probeOnly = false
@@ -5625,6 +5421,16 @@ internal class AcapelaHostSession(
                     "$expectedSpeaker " +
                     "(${iso3.language}-${iso3.country})"
             )
+            listOf(voice.id, verifiedDir.name, expectedSpeaker)
+                .distinct().forEach { vKey ->
+                    EngineStatusRegistry.recordVoiceStatus(
+                        AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                        vKey,
+                        isReady = true,
+                        code = null,
+                        errorMessage = null
+                    )
+                }
             return null
         } catch (t: Throwable) {
             lastTrialSucceeded.set(false)
@@ -5693,12 +5499,14 @@ internal class AcapelaHostSession(
         return res
     }
 
-    /** وسيط `nInit`: مسار المجلد منتهياً بفاصل، كما يفعل MultiTTS. */
-    private fun directoryArgument(dir: File): String {
+    /** وسيط `nInit`: مسار المجلد بشرطة مائلة أخيرة أو بدونها حسب المتغير. */
+    private fun directoryArgument(
+        dir: File,
+        trailingSlash: Boolean = true
+    ): String {
         val norm = AcapelaVoiceDiagnostics.normalizeToUser0(dir)
-        val path = norm.absolutePath
-        return if (path.endsWith(File.separator)) path
-        else path + File.separator
+        val clean = norm.absolutePath.trimEnd(File.separatorChar)
+        return if (trailingSlash) clean + File.separator else clean
     }
 
     internal fun findNonEmptyLogFile(vararg dirs: File?): File? {
