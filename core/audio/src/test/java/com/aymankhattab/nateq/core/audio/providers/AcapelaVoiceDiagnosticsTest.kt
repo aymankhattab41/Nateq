@@ -1989,11 +1989,9 @@ class AcapelaVoiceDiagnosticsTest {
         File(voiceDir, "0x00425df5").apply {
             writeBytes("OTHER_SECRET_999".toByteArray())
         }
-        AcapelaVoiceImporter.ensureEngineLicenseFile(
-            voiceDir = voiceDir,
-            iniFile = iniFile,
-            licenseFile = hex1
-        )
+        File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.lic").apply {
+            writeBytes(hex1.readBytes())
+        }
         AcapelaPackageResolver.saveLicenseChoice(voiceDir, hex1)
         File(voiceDir, "userdicos").mkdirs()
         File(voiceDir, "userdicos/ara-sau.userdico").writeText("dico")

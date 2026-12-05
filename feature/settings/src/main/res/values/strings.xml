@@ -762,6 +762,9 @@
     <string name="read_later_back">رجوع</string>
     <string name="read_later_item_actions_title">إجراءات النص</string>
     <string name="changelog_text">
+1.6.208 — رجوع مسار تحميل Acapela إلى سلوك 10765 وإيقاف كتابة ملفات .lic نهائياً
+   • إيقاف كتابة أو تعديل أو قراءة أي ملف .lic نهائياً في مسار الاستيراد والتحميل دون حذف أو نقل أي ملف موجود.
+   • العودة في تحميل Acapela إلى تمرير مجلد الصوت المحتوي على ملف ini الأصلي مع ملف 0x المطابق بجانبه كما في سلوك 10765.
 1.6.207 — توجيه أصوات Acapela لكل لغة على حدة، ومنع السقوط الصامت، وقراءة الأرقام بسياق الجملة
    • إزالة التبديل الصامت إلى Mehdi/Ryan في مسار النطق وفي AcapelaHostSession.resolveVoice: توجيه كل مقطع لصوت لغته فقط أو لمحرك النظام عند غياب صوت للغة (LANG_NO_VOICE) مع فحص تطابق اللغة ورفض مجهول اللغة (VOICE_LANGUAGE_UNKNOWN / VOICE_LANGUAGE_MISMATCH / VOICE_NOT_FOUND).
    • قراءة مفاتيح اللغة الموسعة في AcapelaVoiceManifest وتصنيف أصوات مثل Leila بـ ar-SA واستبعاد أي صوت مجهول اللغة مع إظهار تحذير في الواجهة.

@@ -3719,33 +3719,8 @@ internal class AcapelaHostSession(
             null
         }
 
-        var licOutcome: AcapelaVoiceImporter.LicenseWriteOutcome? = null
+        val licOutcome: AcapelaVoiceImporter.LicenseWriteOutcome? = null
         try {
-            val licSourceHex = if (allowLicCreation) {
-                explicitHexForLic
-                    ?: resolvedPackage.metadataFile?.takeIf {
-                        AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
-                            .matches(it.name)
-                    }
-                    ?: AcapelaVoiceManifest.findHexRegistrationFile(
-                        trialDir, speaker
-                    )
-                    ?: resolvedPackage.supportFiles.firstOrNull {
-                        AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
-                            .matches(it.name)
-                    }
-            } else {
-                null
-            }
-            if (allowLicCreation) {
-                licOutcome = AcapelaVoiceImporter
-                    .ensureEngineLicenseFileWithReport(
-                        voiceDir = trialDir,
-                        iniFile = resolvedPackage.iniFile,
-                        licenseFile = licSourceHex,
-                        voiceLabel = speaker
-                    )
-            }
             val hexInDir = trialDir.listFiles { f ->
                 f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
                     .matches(f.name) && f.length() > 0L
@@ -3757,14 +3732,6 @@ internal class AcapelaHostSession(
                     "${f.name}=${AcapelaVoiceImporter.shortHexFingerprint(f)}"
                 }
             }
-            val licExpectFile = AcapelaVoiceDiagnostics.expectedLicensePath(
-                resolvedPackage.iniFile
-            )
-            val licExistsNow = licExpectFile?.isFile == true
-            val licSizeNow = if (licExistsNow) licExpectFile!!.length() else 0L
-            val licFpNow = if (licExistsNow) {
-                AcapelaVoiceImporter.shortHexFingerprint(licExpectFile!!)
-            } else "-"
             val paramLenNow = resolvedPackage.rawParam?.length ?: 0
             val paramFpNow = AcapelaVoiceImporter.shortTextFingerprint(
                 resolvedPackage.rawParam
@@ -3772,8 +3739,7 @@ internal class AcapelaHostSession(
             val setLicInfo = "called=no(AcattsandroidService)"
             val inputsLog = "[nInitInputs] voice=$speaker path=$stagePath " +
                 "ini=${resolvedPackage.iniFile?.name ?: "none"} " +
-                "lic=${licExpectFile?.name ?: "none"} exists=$licExistsNow " +
-                "size=$licSizeNow fp=$licFpNow hexCount=${hexInDir.size} " +
+                "hexCount=${hexInDir.size} " +
                 "hex=[$hexFpList] $setLicInfo " +
                 "paramLen=$paramLenNow paramFp=$paramFpNow"
             Log.i(TAG, inputsLog)

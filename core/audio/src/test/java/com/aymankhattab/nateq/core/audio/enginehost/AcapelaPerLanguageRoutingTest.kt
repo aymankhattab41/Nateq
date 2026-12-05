@@ -283,8 +283,10 @@ class AcapelaPerLanguageRoutingTest {
             licenseFile = hexFile,
             voiceLabel = "WillSad"
         )
-        assertTrue(outcome.writeOk)
-        assertEquals("preserved_existing_lic", outcome.reason)
+        assertFalse(outcome.writeOk)
+        assertFalse(outcome.existsAfter)
+        assertNull(outcome.destFile)
+        assertEquals("license_file_write_disabled", outcome.reason)
         assertEquals(origBytes.toList(), licFile.readBytes().toList())
 
         AcapelaVoiceManifest.reconcileVoiceTreeWithIniDirectives(voiceDir)

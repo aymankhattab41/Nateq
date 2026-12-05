@@ -752,6 +752,9 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.208 — رجوع مسار تحميل Acapela إلى سلوك 10765 وإيقاف كتابة ملفات .lic نهائياً
+  • Disabled writing, reading, or modifying any .lic files during voice import and Acapela loading without deleting or moving any existing files.
+  • Restored build-10765 Acapela loading by passing the voice directory containing the original ini alongside its matching 0x file.
 1.6.207 — توجيه أصوات Acapela لكل لغة على حدة، ومنع السقوط الصامت، وقراءة الأرقام بسياق الجملة
   • Removed silent Mehdi/Ryan and cross-language fallbacks in speech routing and AcapelaHostSession.resolveVoice; segments now use a matching-language Acapela voice or fall back explicitly to Android System TTS (LANG_NO_VOICE), with language validation (VOICE_LANGUAGE_UNKNOWN, VOICE_LANGUAGE_MISMATCH, VOICE_NOT_FOUND).
   • Expanded AcapelaVoiceManifest language key parsing and filename/speaker detection (e.g. Leila -> ar-SA) while blocking unknown-locale voices from routing and warning in the UI.
