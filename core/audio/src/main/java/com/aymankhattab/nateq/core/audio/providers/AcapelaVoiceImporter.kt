@@ -157,7 +157,8 @@ object AcapelaVoiceImporter {
         voiceDir: File,
         iniFile: File?,
         licenseFile: File?,
-        voiceLabel: String = voiceDir.name
+        voiceLabel: String = voiceDir.name,
+        overwriteExisting: Boolean = false
     ): LicenseWriteOutcome {
         val vName = voiceLabel.ifBlank { voiceDir.name }
         if (iniFile == null) {
@@ -200,6 +201,26 @@ object AcapelaVoiceImporter {
             return out
         }
         val dest = File(iniPath.dropLast(3) + "lic")
+        if (!overwriteExisting && dest.isFile && dest.length() > 0L) {
+            val out = LicenseWriteOutcome(
+                voiceLabel = vName,
+                destFile = dest,
+                licName = dest.name,
+                existsAfter = true,
+                sizeAfter = dest.length(),
+                fp8 = shortHexFingerprint(dest),
+                writeOk = true,
+                reason = "preserved_existing_lic"
+            )
+            recordLicenseOutcome(voiceDir, out)
+            Log.i(
+                "EngineLicense",
+                "voice=$vName path=${dest.name} exists=true " +
+                    "size=${out.sizeAfter} write=preserved " +
+                    "reason=preserved_existing_lic"
+            )
+            return out
+        }
         if (licenseFile == null || !licenseFile.isFile) {
             val existingOk = dest.isFile && dest.length() > 0L
             val existingSize = if (existingOk) dest.length() else 0L
@@ -321,12 +342,14 @@ object AcapelaVoiceImporter {
     fun ensureEngineLicenseFile(
         voiceDir: File,
         iniFile: File?,
-        licenseFile: File?
+        licenseFile: File?,
+        overwriteExisting: Boolean = true
     ): File? {
         val out = ensureEngineLicenseFileWithReport(
             voiceDir = voiceDir,
             iniFile = iniFile,
-            licenseFile = licenseFile
+            licenseFile = licenseFile,
+            overwriteExisting = overwriteExisting
         )
         return if (out.existsAfter && out.writeOk) out.destFile else null
     }

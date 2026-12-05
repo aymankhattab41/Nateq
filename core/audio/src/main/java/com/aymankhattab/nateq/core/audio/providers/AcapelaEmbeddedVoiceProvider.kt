@@ -133,75 +133,50 @@ class AcapelaEmbeddedVoiceProvider(
             val result = mutableListOf<VoiceDescriptor>()
 
             for (v in voices) {
-                    val resolvedLocale =
-                        if (v.locale.language.isNotBlank()) {
-                            v.locale
-                        } else {
-                            inferVoiceLocale(v, locale)
-                        }
-                    val requested = locale.language.takeIf {
-                        it.isNotBlank()
-                    }?.let {
-                        com.aymankhattab.nateq.util.LocaleUtils
-                            .normalizeLanguageCode(it)
-                    }
-                    val voiceLang =
-                        com.aymankhattab.nateq.util.LocaleUtils
-                            .normalizeLanguageCode(
-                                resolvedLocale.toLanguageTag()
-                            )
-                    val matches = locale == Locale.ROOT ||
-                        requested == null ||
-                        voiceLang.equals(requested, ignoreCase = true) ||
-                        (requested == com.aymankhattab.nateq.util
-                            .LanguageCode.AR.tag &&
-                            (v.voiceName.contains(
-                                "mariam", ignoreCase = true
-                            ) || v.id.contains(
-                                "mariam", ignoreCase = true
-                            )))
-                    if (matches) {
+                if (!v.languageKnown || v.locale.language.isBlank()) {
+                    if (locale == Locale.ROOT) {
                         result.add(
                             VoiceDescriptor(
                                 id = v.id,
                                 providerId = PROVIDER_ID,
-                                displayName = v.displayName,
-                                locale = resolvedLocale
+                                displayName =
+                                    "${v.displayName} (تحذير: لغة مجهولة)",
+                                locale = Locale.ROOT
                             )
                         )
                     }
+                    continue
                 }
+                val resolvedLocale = v.locale
+                val requested = locale.language.takeIf {
+                    it.isNotBlank()
+                }?.let {
+                    com.aymankhattab.nateq.util.LocaleUtils
+                        .normalizeLanguageCode(it)
+                }
+                val voiceLang =
+                    com.aymankhattab.nateq.util.LocaleUtils
+                        .normalizeLanguageCode(
+                            resolvedLocale.toLanguageTag()
+                        )
+                val matches = locale == Locale.ROOT ||
+                    requested == null ||
+                    voiceLang.equals(requested, ignoreCase = true)
+                if (matches) {
+                    result.add(
+                        VoiceDescriptor(
+                            id = v.id,
+                            providerId = PROVIDER_ID,
+                            displayName = v.displayName,
+                            locale = resolvedLocale
+                        )
+                    )
+                }
+            }
             result.distinctBy {
                 "${it.id}|${it.locale.toLanguageTag()}"
             }
         }
-
-    private fun inferVoiceLocale(
-        voice: AcapelaVoiceManifest.VoiceInfo,
-        fallback: Locale
-    ): Locale {
-        val combined =
-            "${voice.voiceName} ${voice.id} ${voice.rawSpeaker.orEmpty()}"
-        val tag = when {
-            combined.contains("mariam", ignoreCase = true) ||
-                combined.contains("salma", ignoreCase = true) ||
-                combined.contains("leila", ignoreCase = true) ||
-                combined.contains("layla", ignoreCase = true) ||
-                combined.contains("tarik", ignoreCase = true) ||
-                combined.contains("mehdi", ignoreCase = true) ||
-                combined.contains("nizar", ignoreCase = true) ->
-                com.aymankhattab.nateq.util.LanguageCode.AR.tag
-            else -> fallback.toLanguageTag().takeIf {
-                fallback.language.isNotBlank()
-            } ?: com.aymankhattab.nateq.util.LanguageCode.AR.tag
-        }
-        return runCatching { Locale.forLanguageTag(tag) }
-            .getOrDefault(
-                Locale.forLanguageTag(
-                    com.aymankhattab.nateq.util.LanguageCode.AR.tag
-                )
-            )
-    }
 
     @Volatile
     private var crashRetryDone = false
@@ -354,6 +329,9 @@ class AcapelaEmbeddedVoiceProvider(
                     }
                 }
 
+                val langTag = voiceLocale?.toLanguageTag()?.takeIf {
+                    it.isNotBlank() && !it.equals("und", ignoreCase = true)
+                }
                 tracker.markSpeakCallStart()
                 val result = EngineHostClient.synthesize(
                     context = context,
@@ -364,7 +342,8 @@ class AcapelaEmbeddedVoiceProvider(
                     pitch = pitch,
                     volume = volume,
                     onFormatInfo = trackingFormatInfo,
-                    onAudioChunk = chunkConsumer
+                    onAudioChunk = chunkConsumer,
+                    languageTag = langTag
                 )
                 tracker.markSpeakCallEnd()
 

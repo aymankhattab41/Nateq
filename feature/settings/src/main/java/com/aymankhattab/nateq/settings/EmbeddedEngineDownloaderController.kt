@@ -370,13 +370,21 @@ internal class EmbeddedEngineDownloaderController(
         )
 
         tvTitle.text = voice.displayName
-        val langName = voice.locale.displayLanguage
+        val langKnown = voice.languageKnown &&
+            voice.locale.language.isNotBlank()
+        val langName = if (langKnown) {
+            voice.locale.displayLanguage
+        } else {
+            "تحذير: لغة مجهولة"
+        }
         tvSubtitle.text = "$langName • ${voice.sampleRate} Hz"
 
         badge.visibility = View.VISIBLE
         val isFallback = com.aymankhattab.nateq.core.audio.engine
             .SpeechFallbackTracker.isAcapelaFallbackActive()
-        if (isFallback) {
+        if (!langKnown) {
+            badge.text = "لغة مجهولة — لن يُوجَّه"
+        } else if (isFallback) {
             badge.text = "تعثّر (صوت بديل)"
         }
         btnDownload.visibility = View.GONE

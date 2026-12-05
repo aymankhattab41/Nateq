@@ -116,14 +116,21 @@ object LatinLanguageDetector {
      * وإلا يرجع null ليسقط على الإنجليزية أو اللغة الثانية.
      */
     fun detect(text: String): String? {
+        detectWithoutAsciiDefault(text)?.let { return it }
+        if (wordsIn(text).isNotEmpty() && isPureAsciiLatin(text)) {
+            logDetection(text, "en", "ASCII لاتيني صرف")
+            return "en"
+        }
+        return null
+    }
+
+    /**
+     * كشف اللغة اللاتينية بالأحرف القاطعة ونموذج N-gram فقط
+     * دون افتراض الإنجليزية لكل نص ASCII.
+     */
+    fun detectWithoutAsciiDefault(text: String): String? {
         decisiveLanguage(text)?.let {
-            if (diagnosticsEnabled) {
-                android.util.Log.d(
-                    "NateqLang",
-                    "نص: ${TextLogFingerprint.describe(text)} " +
-                        "-> لغة: $it، السبب: حروف حاسمة"
-                )
-            }
+            logDetection(text, it, "حروف حاسمة")
             return it
         }
 
@@ -136,11 +143,14 @@ object LatinLanguageDetector {
         val enScore = score("en", bigrams, words)
         val ignoredWords = words.filter { it in COMMON_WORDS }
         if (diagnosticsEnabled && ignoredWords.isNotEmpty()) {
-            android.util.Log.d(
-                "NateqLang",
-                "تجاهل الكشف بسبب كلمة مشتركة (${ignoredWords.size}) في: " +
-                    "${TextLogFingerprint.describe(text)}"
-            )
+            runCatching {
+                android.util.Log.d(
+                    "NateqLang",
+                    "تجاهل الكشف بسبب كلمة مشتركة " +
+                        "(${ignoredWords.size}) في: " +
+                        TextLogFingerprint.describe(text)
+                )
+            }
         }
         val hasCommonWords = ignoredWords.isNotEmpty()
 
@@ -155,29 +165,52 @@ object LatinLanguageDetector {
                 val othersSorted = nonEnglish.map {
                     score(it, bigrams, words)
                 }.sortedDescending()
-                val secondOtherScore = othersSorted.getOrNull(1) ?: 0f
+                val secondOther = othersSorted.getOrNull(1) ?: 0f
 
                 if (otherScore >= MIN_CONFIDENCE &&
-                    otherScore - secondOtherScore >= MARGIN &&
+                    otherScore - secondOther >= MARGIN &&
                     otherScore - enScore >= MARGIN
                 ) {
-                    if (diagnosticsEnabled) {
-                        android.util.Log.d(
-                            "NateqLang",
-                            "نص: ${TextLogFingerprint.describe(text)} " +
-                                "-> لغة: $bestOther، السبب: كاشف لاتيني " +
-                                "(فارق: ${otherScore - enScore})"
-                        )
-                    }
+                    logDetection(
+                        text,
+                        bestOther,
+                        "كاشف لاتيني (فارق=${otherScore - enScore})"
+                    )
                     return bestOther
                 }
             }
         }
 
         if (enScore >= MIN_CONFIDENCE && VisibleLanguages.isVisible("en")) {
+            logDetection(text, "en", "تغطية إنجليزية")
             return "en"
         }
         return null
+    }
+
+    private fun isPureAsciiLatin(text: String): Boolean {
+        var hasAsciiLetter = false
+        for (ch in text) {
+            if (ch.isLetter()) {
+                if (ch in 'a'..'z' || ch in 'A'..'Z') {
+                    hasAsciiLetter = true
+                } else {
+                    return false
+                }
+            }
+        }
+        return hasAsciiLetter
+    }
+
+    private fun logDetection(text: String, lang: String, reason: String) {
+        if (!diagnosticsEnabled) return
+        runCatching {
+            android.util.Log.d(
+                "NateqLang",
+                "نص=${TextLogFingerprint.describe(text)} " +
+                    "لغة=$lang السبب=$reason"
+            )
+        }
     }
 
     private fun decisiveLanguage(text: String): String? {

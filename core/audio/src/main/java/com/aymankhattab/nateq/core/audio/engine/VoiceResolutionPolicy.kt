@@ -334,7 +334,9 @@ object VoiceResolutionPolicy {
         ).flatMap { dir ->
             AcapelaVoiceManifest.listVoices(dir)
         }.filter {
-            VisibleLanguages.normalize(it.locale.language) == canonLang
+            it.languageKnown &&
+                it.locale.language.isNotBlank() &&
+                VisibleLanguages.normalize(it.locale.language) == canonLang
         }
     }.getOrDefault(emptyList())
 
@@ -362,13 +364,37 @@ object VoiceResolutionPolicy {
         }
     }.getOrDefault(emptyList())
 
+    private val systemProviderLock = Any()
+
+    @Volatile
+    private var cachedSystemProvider: SystemVoiceProvider? = null
+
+    private fun getOrCreateSystemProvider(
+        context: Context
+    ): SystemVoiceProvider {
+        cachedSystemProvider?.let { return it }
+        return synchronized(systemProviderLock) {
+            cachedSystemProvider ?: SystemVoiceProvider(
+                context.applicationContext ?: context
+            ).also { cachedSystemProvider = it }
+        }
+    }
+
+    /** إغلاق وإزالة تسجيل مزوّد النظام لمنع تسرب NetworkCallback. */
+    fun shutdownSystemProvider() {
+        val provider = synchronized(systemProviderLock) {
+            cachedSystemProvider.also { cachedSystemProvider = null }
+        }
+        runCatching { provider?.shutdown() }
+    }
+
     private fun systemVoicesForLang(
         context: Context,
         canonLang: String
     ): List<String> = runCatching {
         val locale = Locale.forLanguageTag(canonLang)
         runBlocking {
-            SystemVoiceProvider(context).listVoices(locale)
+            getOrCreateSystemProvider(context).listVoices(locale)
         }.map { it.id }.distinct()
     }.getOrDefault(emptyList())
 

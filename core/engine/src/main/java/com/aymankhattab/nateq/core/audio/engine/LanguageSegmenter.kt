@@ -126,7 +126,7 @@ class LanguageSegmenter(
         fallbackLanguage: String = LanguageCode.AR.tag,
         secondaryLanguage: String = EN_FALLBACK,
         numberLanguage: String = numberLanguageProvider?.invoke()
-            ?: LanguageCode.AR.tag
+            ?: NUMBER_LANG_AUTO
     ): List<Segment> = segmentWithOffsets(
         text, fallbackLanguage, secondaryLanguage, numberLanguage
     ).map { Segment(it.text, it.languageTag, it.role) }
@@ -139,7 +139,7 @@ class LanguageSegmenter(
         fallbackLanguage: String = LanguageCode.AR.tag,
         secondaryLanguage: String = EN_FALLBACK,
         numberLanguage: String = numberLanguageProvider?.invoke()
-            ?: LanguageCode.AR.tag
+            ?: NUMBER_LANG_AUTO
     ): List<SegmentWithOffset> {
         if (text.isEmpty()) {
             return listOf(
@@ -332,6 +332,11 @@ class LanguageSegmenter(
             else -> {
                 if (numberLanguage.equals(NUMBER_LANG_AUTO, true)) {
                     neutralFallback
+                } else if (numberLanguage.equals(LanguageCode.AR.tag, true) &&
+                    !LanguageCode.isArabic(requestLanguage) &&
+                    !LanguageCode.isArabic(neutralFallback)
+                ) {
+                    neutralFallback
                 } else {
                     numberLanguage
                 }
@@ -378,32 +383,39 @@ class LanguageSegmenter(
                 }
                 Kind.SCRIPT, Kind.NUMBER -> {
                     val language = if (run.kind == Kind.NUMBER) {
-                        if (isAutoNum) {
-                            val prevLang = runs.take(runIdx).lastOrNull {
-                                it.kind == Kind.SCRIPT
-                            }?.let {
-                                runLanguage(
-                                    it.script, scriptFallback, requestLanguage
-                                )
-                            }
-                            val nextLang = runs.drop(runIdx + 1).firstOrNull {
-                                it.kind == Kind.SCRIPT
-                            }?.let {
-                                runLanguage(
-                                    it.script, scriptFallback, requestLanguage
-                                )
-                            }
-                            when {
-                                prevLang != null && nextLang != null &&
-                                    LanguageCode.isSameFamily(
-                                        prevLang, nextLang
-                                    ) -> prevLang
-                                prevLang != null -> prevLang
-                                nextLang != null -> nextLang
-                                else -> neutralFallback
-                            }
-                        } else {
-                            numberLanguage
+                        val prevLang = runs.take(runIdx).lastOrNull {
+                            it.kind == Kind.SCRIPT
+                        }?.let {
+                            runLanguage(
+                                it.script, scriptFallback, requestLanguage
+                            )
+                        }
+                        val nextLang = runs.drop(runIdx + 1).firstOrNull {
+                            it.kind == Kind.SCRIPT
+                        }?.let {
+                            runLanguage(
+                                it.script, scriptFallback, requestLanguage
+                            )
+                        }
+                        val surrounding = when {
+                            prevLang != null && nextLang != null &&
+                                LanguageCode.isSameFamily(
+                                    prevLang, nextLang
+                                ) -> prevLang
+                            prevLang != null -> prevLang
+                            nextLang != null -> nextLang
+                            else -> null
+                        }
+                        val surroundNonAr = surrounding != null &&
+                            (surrounding == LATIN_PLACEHOLDER ||
+                                !LanguageCode.isArabic(surrounding))
+                        when {
+                            isAutoNum -> surrounding ?: neutralFallback
+                            numberLanguage.equals(
+                                LanguageCode.AR.tag,
+                                ignoreCase = true
+                            ) && surroundNonAr -> surrounding!!
+                            else -> numberLanguage
                         }
                     } else {
                         runLanguage(run.script, scriptFallback, requestLanguage)
@@ -509,34 +521,30 @@ class LanguageSegmenter(
             if (isHashtagOrHandle) {
                 scriptFallback to "وسم أو معرّف"
             } else {
-                val candidate = LatinLanguageDetector.detect(segText)
+                val candidate = if (scriptFallback == LanguageCode.EN.tag) {
+                    LatinLanguageDetector.detect(segText)
+                } else {
+                    LatinLanguageDetector.detectWithoutAsciiDefault(segText)
+                }
                 if (candidate != null) candidate to "كاشف لاتيني"
                 else scriptFallback to "سقوط لاتيني محافظ"
             }
         } else {
             language to "حسب سياق النص"
         }
-        if (diagnosticsEnabled) {
+        if (!VisibleLanguages.isVisible(tag)) {
+            runCatching {
+                android.util.Log.w("NateqLang", "LANG_HIDDEN tag=$tag")
+            }
+        }
+        runCatching {
             android.util.Log.d(
                 "NateqLang",
-                "نص: ${TextLogFingerprint.describe(segText)} " +
-                    "-> لغة: $tag، السبب: $reason"
+                "نص=${TextLogFingerprint.describe(segText)} " +
+                    "لغة=$tag السبب=$reason"
             )
         }
-        val effectiveTag = if (!VisibleLanguages.isVisible(tag)) {
-            when {
-                VisibleLanguages.isVisible(scriptFallback) -> scriptFallback
-                VisibleLanguages.isVisible(LanguageCode.EN.tag) ->
-                    LanguageCode.EN.tag
-                VisibleLanguages.isVisible(LanguageCode.AR.tag) ->
-                    LanguageCode.AR.tag
-                VisibleLanguages.visibleSet().isNotEmpty() ->
-                    VisibleLanguages.visibleSet().first()
-                else -> tag
-            }
-        } else {
-            tag
-        }
+        val effectiveTag = tag
         val role = if (openKind == Kind.NUMBER || isNumericOnlyText(segText)) {
             SpeechRole.NUMBER
         } else {

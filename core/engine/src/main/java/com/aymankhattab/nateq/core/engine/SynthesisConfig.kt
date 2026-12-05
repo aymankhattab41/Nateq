@@ -61,8 +61,8 @@ interface SynthesisConfig : TextProcessingPreferences {
      */
     fun isTashkeelPreserved(): Boolean
 
-    /** لغة نطق الأرقام: "ar" أو "en". */
-    fun getNumberReadingLanguage(): String = "ar"
+    /** لغة نطق الأرقام: "auto" أو "ar" أو "en". */
+    fun getNumberReadingLanguage(): String = "auto"
 
     /** طريقة نطق الأرقام (1..8): 1 مفردة، 2 زوجي، 3..8 ثلاثي..ثماني. */
     fun getNumberReadingMode(): Int = 1

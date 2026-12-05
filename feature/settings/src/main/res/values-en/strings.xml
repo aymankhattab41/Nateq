@@ -752,6 +752,11 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.207 — توجيه أصوات Acapela لكل لغة على حدة، ومنع السقوط الصامت، وقراءة الأرقام بسياق الجملة
+  • Removed silent Mehdi/Ryan and cross-language fallbacks in speech routing and AcapelaHostSession.resolveVoice; segments now use a matching-language Acapela voice or fall back explicitly to Android System TTS (LANG_NO_VOICE), with language validation (VOICE_LANGUAGE_UNKNOWN, VOICE_LANGUAGE_MISMATCH, VOICE_NOT_FOUND).
+  • Expanded AcapelaVoiceManifest language key parsing and filename/speaker detection (e.g. Leila -> ar-SA) while blocking unknown-locale voices from routing and warning in the UI.
+  • Changed default number-reading language to "auto" to follow surrounding sentence or request language (even inside English sentences), detected pure-ASCII Latin segments as "en" at any word count, and preserved hidden language tags (LANG_HIDDEN).
+  • Aligned default Acapela diagnostics with the preview synthesize path, cached a single SystemVoiceProvider to prevent NetworkCallback leaks, enforced host crash backoff (1s/2s/5s) without mid-speech restarts, preserved existing .lic files, ensured empty userdico creation, and logged [SpeechRouting] to diagnostics.
 1.6.206 — نقل التحديثات التلقائية والإصدارات إلى مستودع Nateq-Releases العام
   • Switched the in-app automatic update checker to the public Nateq-Releases distribution repository.
   • Updated the release script to publish releases, upload APKs, and verify SHA-256 hashes against Nateq-Releases while keeping source code and tags in Nateq.

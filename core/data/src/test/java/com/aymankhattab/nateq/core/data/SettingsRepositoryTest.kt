@@ -172,15 +172,15 @@ class SettingsRepositoryTest {
 
     @Test
     fun numberReadingLanguage_defaultAndRoundTrip() {
-        // لغة نطق الأرقام الافتراضية "ar"
-        assertEquals("ar", repo.getNumberReadingLanguage())
+        // لغة نطق الأرقام الافتراضية "auto" (تلقائي حسب سياق الجملة)
+        assertEquals("auto", repo.getNumberReadingLanguage())
         repo.setNumberReadingLanguage("en")
         assertEquals("en", repo.getNumberReadingLanguage())
-        // فقط "ar" أو "en" أو "auto" — أي قيمة أخرى تُثبّت كـ "ar"
+        // فقط "ar" أو "en" أو "auto" — أي قيمة أخرى تُثبّت كـ "auto"
         repo.setNumberReadingLanguage("fr")
-        assertEquals("ar", repo.getNumberReadingLanguage())
-        repo.setNumberReadingLanguage("auto")
         assertEquals("auto", repo.getNumberReadingLanguage())
+        repo.setNumberReadingLanguage("ar")
+        assertEquals("ar", repo.getNumberReadingLanguage())
     }
 
     @Test

@@ -136,10 +136,15 @@ class LanguageSegmenterTest {
     }
 
     @Test
-    fun digitsOnly_attributedExclusivelyToNumberReadingLanguage() {
-        // الأرقام تُنسب فوراً وحصرياً إلى لغة نطق الأرقام
-        // (لا إلى لغة الطلب).
-        val (textsAr, tagsAr) = textsAndTags("123 456 !", "fr")
+    fun digitsOnly_attributedToRequestOrExplicitNumberLanguage() {
+        // الوضع الافتراضي auto يتبع لغة الطلب، والتحديد الصريح يُحترم.
+        val (textsAuto, tagsAuto) = textsAndTags("123 456 !", "fr")
+        assertEquals(listOf("123 456 !"), textsAuto)
+        assertEquals(listOf("fr"), tagsAuto)
+
+        val (textsAr, tagsAr) = textsAndTagsWithNumber(
+            "123 456 !", "fr", "ar"
+        )
         assertEquals(listOf("123 456 !"), textsAr)
         assertEquals(listOf("ar"), tagsAr)
 
@@ -151,12 +156,10 @@ class LanguageSegmenterTest {
     }
 
     @Test
-    fun numbersDoNotAttachToStrongestNeighbor() {
-        // الرقم لا يلتحق بالجار الأقوى اللاتيني:
-        // يُنسب للغة نطق الأرقام حصراً وينفصل في مقطعه.
-        val (textsAr, tagsAr) = textsAndTags("Status 123", "ar")
-        assertEquals(listOf("Status ", "123"), textsAr)
-        assertEquals(listOf("en", "ar"), tagsAr)
+    fun numbersFollowSurroundingEnglishSentenceUnderAuto() {
+        val (textsAuto, tagsAuto) = textsAndTags("Status 123", "ar")
+        assertEquals(listOf("Status 123"), textsAuto)
+        assertEquals(listOf("en"), tagsAuto)
 
         val (textsEn, tagsEn) = textsAndTagsWithNumber(
             "Status 123", "ar", "en"
@@ -166,15 +169,13 @@ class LanguageSegmenterTest {
     }
 
     @Test
-    fun numberReadingLanguage_arabicInEnglish_splitsNumber() {
-        // "I have 5 books" مع لغة الأرقام ar:
-        // يُفصل الرقم إلى مقطع عربي.
+    fun numberReadingLanguage_arabicInEnglishSentence_followsEnglish() {
+        // حتى لو كان الإعداد ar صراحة والنص إنجليزياً، يتبع الإنجليزية.
         val (texts, tags) = textsAndTagsWithNumber(
             "I have 5 books", "en", "ar"
         )
-        assertEquals(listOf("I have ", "5 ", "books"), texts)
-        assertEquals(listOf("en", "ar", "en"), tags)
-        assertEquals("I have 5 books", texts.joinToString(""))
+        assertEquals(listOf("I have 5 books"), texts)
+        assertEquals(listOf("en"), tags)
     }
 
     @Test
@@ -421,12 +422,11 @@ class LanguageSegmenterTest {
     }
 
     @Test
-    fun alphanumericIdentifier_splitsLettersAndDigits() {
+    fun alphanumericIdentifier_keepsTrailingDigitsWithEnglishWord() {
         val input = "abdo290"
         val (texts, tags) = textsAndTags(input, "ar")
-        assertEquals(listOf("abdo", "290"), texts)
-        assertEquals(listOf("en", "ar"), tags)
-        assertEquals(input, texts.joinToString(""))
+        assertEquals(listOf("abdo290"), texts)
+        assertEquals(listOf("en"), tags)
     }
 
     @Test

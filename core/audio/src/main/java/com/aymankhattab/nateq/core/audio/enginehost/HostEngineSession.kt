@@ -17,7 +17,8 @@ internal data class SpeakRequest(
     val text: String,
     val rate: Float,
     val pitch: Float,
-    val volume: Float
+    val volume: Float,
+    val languageTag: String? = null
 )
 
 /**

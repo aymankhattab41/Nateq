@@ -1,6 +1,8 @@
 package com.aymankhattab.nateq.core.audio.engine
 
+import android.content.Context
 import android.util.Log
+import com.aymankhattab.nateq.core.audio.enginehost.HostLog
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.core.data.VoicePrefsProvider
 import com.aymankhattab.nateq.core.engine.EngineMarkers
@@ -8,6 +10,66 @@ import com.aymankhattab.nateq.engine.EmojiSpeech
 import com.aymankhattab.nateq.engine.SpeechPart
 import com.aymankhattab.nateq.util.LanguageCode
 import com.aymankhattab.nateq.util.TextLogFingerprint
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** مسجّل توجيه النطق في السجل وفي ملف التشخيص معاً. */
+object SpeechRoutingLog {
+    private const val FILE_NAME = "speech_routing_diagnostics.txt"
+    private const val MAX_FILE_BYTES = 48_000L
+    private val lock = Any()
+    private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    fun record(
+        context: Context?,
+        text: String,
+        language: String,
+        role: String,
+        requestedVoice: String?,
+        usedVoice: String?,
+        engine: String?,
+        substitutionReason: String? = null
+    ) {
+        val textDesc = TextLogFingerprint.describe(text)
+        val reqV = requestedVoice?.ifBlank { null } ?: "default"
+        val actV = usedVoice?.ifBlank { null } ?: "default"
+        val eng = engine?.ifBlank { null } ?: "default"
+        val sub = substitutionReason?.ifBlank { null } ?: "none"
+        val line = "[SpeechRouting] النص=$textDesc اللغة='$language' " +
+            "الدور='$role' المطلوب='$reqV' المستخدم='$actV' " +
+            "المحرك='$eng' الاستبدال='$sub'"
+        runCatching { Log.i("SpeechRouting", line) }
+        runCatching { HostLog.i("speech_routing", line) }
+        val cacheDir = context?.cacheDir ?: return
+        runCatching {
+            synchronized(lock) {
+                val file = File(cacheDir, FILE_NAME)
+                if (file.exists() && file.length() > MAX_FILE_BYTES) {
+                    val kept = file.readLines().takeLast(120)
+                        .joinToString("\n")
+                    file.writeText(
+                        if (kept.isEmpty()) "" else "$kept\n"
+                    )
+                }
+                val ts = timeFmt.format(Date())
+                file.appendText("[$ts] $line\n")
+            }
+        }
+    }
+
+    fun readRecentLines(
+        context: Context,
+        maxLines: Int = 150
+    ): List<String> = runCatching {
+        val file = File(context.cacheDir, FILE_NAME)
+        if (!file.isFile) return emptyList()
+        synchronized(lock) {
+            file.readLines().takeLast(maxLines)
+        }
+    }.getOrDefault(emptyList())
+}
 
 
 /**
@@ -274,7 +336,7 @@ object SpeechPlanner {
         rawText: String,
         fallbackLanguage: String = LanguageCode.AR.tag,
         secondaryLanguage: String = LanguageCode.EN.tag,
-        numberLanguage: String = LanguageCode.AR.tag,
+        numberLanguage: String = LanguageSegmenter.NUMBER_LANG_AUTO,
         emojiPronunciationEnabled: Boolean = false,
         settings: VoicePrefsProvider? = null,
         defaultEngine: String? = null,
@@ -359,6 +421,11 @@ object SpeechPlanner {
                     secondaryLanguage = secondaryLanguage,
                     numberLanguage = numberLanguage
                 )
+                val routingCtx = settings?.resolveAppContext()
+                    ?: VoiceResolutionPolicy.currentContext()
+                val textNeighborLang = segs.firstOrNull {
+                    it.role == SpeechRole.TEXT && it.languageTag.isNotBlank()
+                }?.languageTag
                 for (seg in segs) {
                     val isNumCandidate = seg.role == SpeechRole.NUMBER ||
                         seg.isNumericOnly()
@@ -366,6 +433,15 @@ object SpeechPlanner {
                         .replace(EngineMarkers.NUMBER_MARK_START, "")
                         .replace(EngineMarkers.NUMBER_MARK_END, "")
                     if (isNumCandidate) {
+                        val sentenceLang = textNeighborLang ?: fallbackLanguage
+                        runCatching {
+                            Log.i(
+                                TAG,
+                                "NUMBER_LANG value=$numberLanguage " +
+                                    "sentenceLang=$sentenceLang " +
+                                    "tag=${seg.languageTag}"
+                            )
+                        }
                         val numRes = resolveVoiceForSegment(
                             languageTag = seg.languageTag,
                             role = SpeechRole.NUMBER,
@@ -396,15 +472,14 @@ object SpeechPlanner {
                         } else {
                             textRes
                         }
-                        Log.i(
-                            TAG,
-                            "[SpeechRouting] تخطيط المقطع: " +
-                                "النص=" +
-                                TextLogFingerprint.describe(cleanSegText) +
-                                ", " +
-                                "اللغة='${seg.languageTag}', " +
-                                "المحرك='${resolved.engine ?: "default"}', " +
-                                "الصوت='${resolved.voiceId ?: "default"}'"
+                        SpeechRoutingLog.record(
+                            context = routingCtx,
+                            text = cleanSegText,
+                            language = seg.languageTag,
+                            role = role.name,
+                            requestedVoice = defaultVoiceId,
+                            usedVoice = resolved.voiceId,
+                            engine = resolved.engine
                         )
                         items.add(
                             SpeechPlanItem(
@@ -433,17 +508,14 @@ object SpeechPlanner {
                                 defaultPitch = defaultPitch,
                                 defaultVolume = defaultVolume
                             )
-                            Log.i(
-                                TAG,
-                                "[SpeechRouting] تخطيط المقطع: " +
-                                    "النص=" +
-                                    TextLogFingerprint.describe(chunkText) +
-                                    ", " +
-                                    "اللغة='${seg.languageTag}', " +
-                                    "الدور='$chunkRole', " +
-                                    "المحرك=" +
-                                    "'${resolved.engine ?: "default"}', " +
-                                    "الصوت='${resolved.voiceId ?: "default"}'"
+                            SpeechRoutingLog.record(
+                                context = routingCtx,
+                                text = chunkText,
+                                language = seg.languageTag,
+                                role = chunkRole.name,
+                                requestedVoice = defaultVoiceId,
+                                usedVoice = resolved.voiceId,
+                                engine = resolved.engine
                             )
                             items.add(
                                 SpeechPlanItem(
@@ -470,15 +542,14 @@ object SpeechPlanner {
                             defaultPitch = defaultPitch,
                             defaultVolume = defaultVolume
                         )
-                        Log.i(
-                            TAG,
-                            "[SpeechRouting] تخطيط المقطع: " +
-                                "النص=" +
-                                TextLogFingerprint.describe(cleanSegText) +
-                                ", " +
-                                "اللغة='${seg.languageTag}', " +
-                                "المحرك='${resolved.engine ?: "default"}', " +
-                                "الصوت='${resolved.voiceId ?: "default"}'"
+                        SpeechRoutingLog.record(
+                            context = routingCtx,
+                            text = cleanSegText,
+                            language = seg.languageTag,
+                            role = SpeechRole.TEXT.name,
+                            requestedVoice = defaultVoiceId,
+                            usedVoice = resolved.voiceId,
+                            engine = resolved.engine
                         )
                         items.add(
                             SpeechPlanItem(

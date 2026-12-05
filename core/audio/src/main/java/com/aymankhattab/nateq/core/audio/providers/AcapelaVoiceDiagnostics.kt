@@ -1790,7 +1790,21 @@ object AcapelaVoiceDiagnostics {
         return ProbeVariantSpec(v, slash, voiceMode)
     }
 
+    private const val ADVANCED_PROBE_FLAG_FILE = "acapela_advanced_diag.flag"
+
+    fun setAdvancedDiagnosticActive(context: Context, active: Boolean) {
+        runCatching {
+            val flag = File(context.cacheDir, ADVANCED_PROBE_FLAG_FILE)
+            if (active) flag.writeText("1") else flag.delete()
+        }
+    }
+
+    fun isAdvancedDiagnosticActive(context: Context): Boolean = runCatching {
+        File(context.cacheDir, ADVANCED_PROBE_FLAG_FILE).isFile
+    }.getOrDefault(false)
+
     fun clearProbeVariantSpec(context: Context) {
+        setAdvancedDiagnosticActive(context, false)
         runCatching { File(context.cacheDir, PROBE_VARIANT_FILE).delete() }
     }
 
@@ -3601,7 +3615,10 @@ object AcapelaVoiceDiagnostics {
      * يختبر كل صوت على حدة بهويته وlocale ومسارات دعمه عبر المراحل الأربع:
      * 1. التحقق، 2. التخليق، 3. تسليم PCM للمشغل، 4. إكمال التشغيل.
      */
-    suspend fun runDiagnosticProbe(context: Context) {
+    suspend fun runDiagnosticProbe(
+        context: Context,
+        advanced: Boolean = false
+    ) {
         clearOldLogs(context)
         val nativeEvidence = runCatching {
             AcapelaNativeElfProbe.inspectAndSave(context)
@@ -3834,7 +3851,15 @@ object AcapelaVoiceDiagnostics {
                         "--- صوت (${idx + 1}/${voicesToProbe.size}): " +
                             "$speaker [${voice.id}] ---"
                     )
-                    reportSb.appendLine("اللغة: ${voice.locale}")
+                    val langDisplay = if (
+                        voice.languageKnown &&
+                        voice.locale.language.isNotBlank()
+                    ) {
+                        voice.locale.toString()
+                    } else {
+                        "مجهولة (VOICE_LANGUAGE_UNKNOWN)"
+                    }
+                    reportSb.appendLine("اللغة: $langDisplay")
                     reportSb.appendLine("المجلد: ${voice.dir.absolutePath}")
                     runCatching {
                         diagSnapshotFile(context, voice.id).delete()
@@ -3869,6 +3894,26 @@ object AcapelaVoiceDiagnostics {
                         )
                     )
 
+                    if (!voice.languageKnown ||
+                        voice.locale.language.isBlank()
+                    ) {
+                        val msg = "لغة الصوت غير معروفة: ${voice.voiceName}"
+                        EngineStatusRegistry.recordVoiceStatus(
+                            AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                            voice.id,
+                            isReady = false,
+                            code = "VOICE_LANGUAGE_UNKNOWN",
+                            errorMessage = msg
+                        )
+                        reportSb.appendLine(
+                            "2. التخليق: فشل (VOICE_LANGUAGE_UNKNOWN) - $msg"
+                        )
+                        reportSb.appendLine("3. تسليم PCM للمشغل: 0 بايت")
+                        reportSb.appendLine("4. إكمال التشغيل: تخطي")
+                        reportSb.appendLine("")
+                        continue
+                    }
+
                     if (!verOk) {
                         reportSb.appendLine(
                             buildVoiceLoadingInputsSection(
@@ -3893,7 +3938,6 @@ object AcapelaVoiceDiagnostics {
                         continue
                     }
 
-                    // 2. أربع محاولات تحميل بمتغيرات المسار وvoiceMode (بند 2)
                     val isArabicLang =
                         voice.locale.language.startsWith("ar")
                     val probeText = if (isArabicLang) {
@@ -3901,6 +3945,117 @@ object AcapelaVoiceDiagnostics {
                     } else {
                         "Hello, this is a voice test"
                     }
+
+                    if (!advanced) {
+                        val chunks = mutableListOf<ByteArray>()
+                        var totalBytes = 0L
+                        var sampleRate = 22050
+                        val ttfbStartMs = SystemClock.elapsedRealtime()
+                        var ttfbMeasuredMs: Long? = null
+                        val descriptor = VoiceDescriptor(
+                            id = voice.id,
+                            providerId =
+                                AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                            displayName = voice.displayName,
+                            locale = voice.locale
+                        )
+                        provider.synthesize(
+                            text = probeText,
+                            voice = descriptor,
+                            speechRate = 1.0f,
+                            pitch = 1.0f,
+                            volume = 1.0f,
+                            onFormatInfo = { rate, _ ->
+                                if (rate > 0) sampleRate = rate
+                            },
+                            onAudioChunk = { bArr, len ->
+                                if (len > 0) {
+                                    if (ttfbMeasuredMs == null) {
+                                        ttfbMeasuredMs =
+                                            SystemClock.elapsedRealtime() -
+                                            ttfbStartMs
+                                    }
+                                    chunks.add(bArr.copyOf(len))
+                                    totalBytes += len
+                                }
+                            },
+                            enginePackage =
+                                AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                            voiceLocale = voice.locale,
+                            desiredVoiceName = voice.voiceName,
+                            category = "diagnostic"
+                        )
+                        val vStatus = EngineStatusRegistry.getVoiceStatus(
+                            AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
+                            voice.id
+                        )
+                        val eStatus = EngineStatusRegistry.statusOf(
+                            AcapelaEmbeddedVoiceProvider.PROVIDER_ID
+                        )
+                        val synthOk = totalBytes > 0L
+                        val estSamples = totalBytes / 2L
+                        val finalCode = if (synthOk) {
+                            "OK"
+                        } else {
+                            vStatus?.code
+                                ?: eStatus?.lastSpeakFailure?.code
+                                ?: eStatus?.code
+                                ?: "VOICE_LOAD_FAILED"
+                        }
+                        val finalMsg = if (synthOk) {
+                            null
+                        } else {
+                            vStatus?.errorMessage
+                                ?: eStatus?.lastSpeakFailure?.message
+                                ?: eStatus?.lastError
+                        }
+                        reportSb.appendLine(
+                            buildVoiceLoadingInputsSection(
+                                voiceDir = voice.dir,
+                                iniFile = voice.configFile,
+                                expectedSpeakerHint = speaker
+                            )
+                        )
+                        reportSb.appendLine(
+                            formatSynthesisReportLine(
+                                synthOk = synthOk,
+                                code = finalCode,
+                                message = finalMsg,
+                                estSamples = estSamples,
+                                totalBytes = totalBytes,
+                                ttfbMeasuredMs = ttfbMeasuredMs
+                            )
+                        )
+                        var deliveredBytes = 0L
+                        var playbackState =
+                            if (synthOk) "لم يبدأ" else "تخطي (لا صوت)"
+                        var playbackErr: String? = null
+                        if (synthOk && chunks.isNotEmpty()) {
+                            anySuccess = true
+                            val playResult = playAudioChunks(
+                                chunks,
+                                sampleRate
+                            )
+                            deliveredBytes = playResult.deliveredBytes
+                            playbackState = playResult.state
+                            playbackErr = playResult.error
+                        }
+                        reportSb.appendLine(
+                            "3. تسليم PCM للمشغل: " +
+                                "$deliveredBytes بايت سُلِّمت إلى AudioTrack"
+                        )
+                        val errSuffix =
+                            playbackErr?.let { " [خطأ: $it]" } ?: ""
+                        reportSb.appendLine(
+                            "4. إكمال التشغيل: $playbackState$errSuffix"
+                        )
+                        reportSb.appendLine("")
+                        continue
+                    }
+
+                    setAdvancedDiagnosticActive(context, true)
+                    // 2. أربع محاولات تحميل بمتغيرات المسار وvoiceMode (متقدم)
+                    // تهيئة بيانات الفحص المتقدم للمحاولات الأربع.
                     val trialRows = mutableListOf<VoiceLoadTrialSnapshotRow>()
                     val seenPids = mutableSetOf<Int>()
                     var dirtyPidWarning = false

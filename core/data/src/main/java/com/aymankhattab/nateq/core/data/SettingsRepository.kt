@@ -1579,13 +1579,15 @@ class SettingsRepository(context: Context) :
     override fun setNumberReadingMode(mode: Int) =
         prefs.edit().putInt("number_reading_mode", mode.coerceIn(1, 8)).apply()
 
-    /** لغة نطق الأرقام: "ar" أو "en" أو "auto" (تلقائي مع سياق الجملة). */
+    /** لغة نطق الأرقام: "auto" (تلقائي مع سياق الجملة) أو "ar" أو "en". */
     override fun getNumberReadingLanguage(): String {
-        val lang = prefs.getString("number_reading_language", "ar") ?: "ar"
-        return if (lang == "en" || lang == "auto") lang else "ar"
+        val lang = prefs.getString("number_reading_language", "auto") ?: "auto"
+        return if (lang == "ar" || lang == "en" || lang == "auto") lang
+        else "auto"
     }
     override fun setNumberReadingLanguage(lang: String) {
-        val safe = if (lang == "en" || lang == "auto") lang else "ar"
+        val safe = if (lang == "ar" || lang == "en" || lang == "auto") lang
+        else "auto"
         prefs.edit().putString("number_reading_language", safe).apply()
     }
 

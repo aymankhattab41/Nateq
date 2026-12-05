@@ -27,6 +27,7 @@ import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceRepository
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import com.aymankhattab.nateq.core.data.SettingsRepository
+import com.aymankhattab.nateq.util.LocaleUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -975,6 +976,57 @@ internal class AcapelaHostSession(
     @Volatile
     private var lastTrialStagePath: String? = null
 
+    @Volatile
+    internal var lastEmCode: Int? = null
+
+    @Volatile
+    internal var lastEnCode: Int? = null
+
+    @Volatile
+    internal var lastEbCode: Int? = null
+
+    internal fun resetNativeErrorFields() {
+        lastEmCode = null
+        lastEnCode = null
+        lastEbCode = null
+        lastTrialInitCode = null
+        lastTrialVoiceCode = null
+        lastTrialLoadLangCode = null
+    }
+
+    internal fun captureAndLogNativeErrorFields(
+        lines: List<String>,
+        phase: String
+    ) {
+        val emRegex = Regex("""(?i)\bem\s*[:=]?\s*(-?\d+)""")
+        val enRegex = Regex("""(?i)\ben\s*[:=]?\s*(-?\d+)""")
+        val ebRegex = Regex("""(?i)\beb\s*[:=]?\s*(-?\d+)""")
+        for (line in lines.asReversed()) {
+            if (lastEmCode == null) {
+                lastEmCode = emRegex.find(line)?.groupValues?.get(1)
+                    ?.toIntOrNull()
+            }
+            if (lastEnCode == null) {
+                lastEnCode = enRegex.find(line)?.groupValues?.get(1)
+                    ?.toIntOrNull()
+            }
+            if (lastEbCode == null) {
+                lastEbCode = ebRegex.find(line)?.groupValues?.get(1)
+                    ?.toIntOrNull()
+            }
+            if (lastEmCode != null && lastEnCode != null &&
+                lastEbCode != null
+            ) {
+                break
+            }
+        }
+        val msg = "[$phase] حقول خطأ Acapela: " +
+            "em=${lastEmCode ?: 0} en=${lastEnCode ?: 0} " +
+            "eb=${lastEbCode ?: 0}"
+        Log.i(TAG, msg)
+        HostLog.i(HostProtocol.ENGINE_ACAPELA, msg)
+    }
+
     internal fun setTrialCodesForTest(
         initCode: Int?,
         voiceCode: Int?,
@@ -1568,6 +1620,7 @@ internal class AcapelaHostSession(
         hostGapsOver150Count.set(0)
         currentTextLength = req.text.length
         currentTextHash = SalmaSpeechTracker.computeTextHash(req.text)
+        resetNativeErrorFields()
 
         try {
             val dir = dataDirectory ?: run {
@@ -1580,11 +1633,17 @@ internal class AcapelaHostSession(
                     "مجلد بيانات Acapela لم يُضبط في الوقت المحدد"
                 )
             }
-            val voice = resolveVoice(req.voiceId, dir)
-                ?: return HostResult.failure(
+            val (voice, voiceErr) = resolveAndValidateVoice(
+                req.voiceId,
+                req.languageTag,
+                dir
+            )
+            if (voiceErr != null || voice == null) {
+                return voiceErr ?: HostResult.failure(
                     "VOICE_NOT_FOUND",
-                    "لا يوجد صوت Acapela مطابق: ${req.voiceId}"
+                    "المطلوب=${req.voiceId} والمتاح=لا يوجد"
                 )
+            }
 
             val chosenPath = if (voice.registration.isNotEmpty()) {
                 "extended"
@@ -1718,7 +1777,65 @@ internal class AcapelaHostSession(
                 "فجوات>150ms=$gaps150"
             Log.i(TAG, completionLog)
             HostLog.i(HostProtocol.ENGINE_ACAPELA, completionLog)
+            captureAndLogNativeErrorFields(emptyList(), "doSpeak")
         }
+    }
+
+    /**
+     * التحقق من وجود الصوت المطلوب ومعرفة لغته ومطابقتها للغة النص.
+     */
+    internal fun resolveAndValidateVoice(
+        voiceId: String,
+        languageTag: String?,
+        dir: File
+    ): Pair<AcapelaVoiceManifest.VoiceInfo?, HostResult?> {
+        val voices = getCachedVoices(dir)
+        val resolved = resolveVoice(voiceId, dir) ?: run {
+            val avail = voices.joinToString(", ") { it.voiceName }
+                .ifBlank { "لا يوجد" }
+            return null to HostResult.failure(
+                "VOICE_NOT_FOUND",
+                "المطلوب=$voiceId والمتاح=$avail"
+            )
+        }
+        if (!resolved.languageKnown || resolved.locale.language.isBlank()) {
+            return null to HostResult.failure(
+                "VOICE_LANGUAGE_UNKNOWN",
+                "لغة الصوت غير معروفة: ${resolved.voiceName} — " +
+                    resolved.dir.absolutePath
+            )
+        }
+        val reqLang = languageTag?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("und", ignoreCase = true)
+        }?.let { LocaleUtils.normalizeLanguageCode(it) }
+        if (reqLang != null) {
+            val voiceLang = LocaleUtils.normalizeLanguageCode(
+                resolved.locale.language
+            )
+            if (!voiceLang.equals(reqLang, ignoreCase = true)) {
+                val matched = voices.firstOrNull { cand ->
+                    cand.languageKnown &&
+                        cand.locale.language.isNotBlank() &&
+                        LocaleUtils.normalizeLanguageCode(
+                            cand.locale.language
+                        ).equals(reqLang, ignoreCase = true)
+                }
+                if (matched != null) {
+                    val subLog = "VOICE_SUBSTITUTED lang=$reqLang " +
+                        "requested=${resolved.voiceName} " +
+                        "used=${matched.voiceName} reason=language_mismatch"
+                    Log.w(TAG, subLog)
+                    HostLog.w(HostProtocol.ENGINE_ACAPELA, subLog)
+                    return matched to null
+                }
+                return null to HostResult.failure(
+                    "VOICE_LANGUAGE_MISMATCH",
+                    "الصوت ${resolved.voiceName} لغته $voiceLang " +
+                        "والنص $reqLang"
+                )
+            }
+        }
+        return resolved to null
     }
 
     /** الصوت المطابق للطلب من كل مجلدات البحث. */
@@ -1767,9 +1884,7 @@ internal class AcapelaHostSession(
             if (langMatch != null) return langMatch
         }
 
-        return voices.firstOrNull {
-            it.locale.language.equals("ar", ignoreCase = true)
-        } ?: voices.firstOrNull()
+        return null
     }
 
     /**
@@ -2834,11 +2949,14 @@ internal class AcapelaHostSession(
         val previousTrialOk = lastTrialSucceeded.get()
         val previousKey = extendedKey
 
-        val iso3 = iso3Of(voice.locale) ?: return HostResult.failure(
-            "VOICE_LOCALE_UNKNOWN",
-            "لغة/دولة الصوت غير معروفة: ${voice.locale.toLanguageTag()}" +
-                " (${voice.configFile?.name ?: voice.dir.name})"
-        )
+        val iso3 = if (voice.languageKnown) iso3Of(voice.locale) else null
+        if (iso3 == null) {
+            return HostResult.failure(
+                "VOICE_LANGUAGE_UNKNOWN",
+                "لغة الصوت غير معروفة: ${voice.voiceName} — " +
+                    voice.dir.absolutePath
+            )
+        }
 
         AcapelaVoiceManifest.normalizeExtensionsCase(voice.dir)
         File(voice.dir, "userdicos").mkdirs()
@@ -3672,6 +3790,7 @@ internal class AcapelaHostSession(
         val fdsBefore = AcapelaVoiceDiagnostics.getOpenFileDescriptors()
         var probeReport = ""
         var initRes: Int? = null
+        resetNativeErrorFields()
         try {
             AcapelaPerformanceCounters.recordEngineInit()
             initRes = srv.nInit(stagePath)
@@ -3820,6 +3939,12 @@ internal class AcapelaHostSession(
             utf8Invoked = true
             utf8Res = srv.nUtf8Mode(iso3.language, iso3.country)
             langInvoked = true
+            val iniName = resolvedPackage.iniFile?.name ?: "غير محدد"
+            Log.i(
+                TAG,
+                "nSetLanguage(${iso3.language}-${iso3.country}) " +
+                    "للصوت $speaker من ملف $iniName"
+            )
             langRes = srv.nSetLanguage(iso3.language, iso3.country, "")
             loadLangInvoked = true
             loadLangRes = runCatching {
@@ -4059,6 +4184,7 @@ internal class AcapelaHostSession(
             evidenceLines + nativeTail,
             ebCode
         )
+        captureAndLogNativeErrorFields(evidenceLines + nativeTail, label)
 
         val loadVoiceLine = evidenceResult.loadVoiceLine ?: nativeTail
             .firstOrNull {
@@ -5034,10 +5160,15 @@ internal class AcapelaHostSession(
             val dynamicProbe = AcapelaProbeSelector.resolveProbeText(
                 voice.locale, iso3.language
             )
-            // بند 1: في المسار الحقيقي اقرأ license.choice مرة واحدة ولا تنفّذ
-            // مصفوفة الترخيص؛ وفي التشخيص نفّذ المتغير المعرَّف للمضيف.
-            val probeSpec =
+            // قراءة مواصفات التشخيص المتقدم محصورة بوضع التشخيص الصريح فقط،
+            // وتُزال تماماً من مسار النطق الحقيقي.
+            val probeSpec = if (
+                AcapelaVoiceDiagnostics.isAdvancedDiagnosticActive(context)
+            ) {
                 AcapelaVoiceDiagnostics.readProbeVariantSpec(context)
+            } else {
+                null
+            }
             val savedLoadChoice =
                 AcapelaPackageResolver.readLoadChoice(verifiedDir)
             val savedLicFp =
@@ -5624,21 +5755,25 @@ internal class AcapelaHostSession(
         return null
     }
 
-    private data class Iso3(val language: String, val country: String)
+    internal data class Iso3(val language: String, val country: String)
 
     /**
      * رمز ISO3 للغة وللدولة معاً. الدولة ليست ترفاً: المكتبة ترفض
      * `nSetLanguage` إن غابت، وMultiTTS يشترط `ll-CC` في `.inf`.
      */
-    private fun iso3Of(locale: Locale): Iso3? {
+    internal fun iso3Of(locale: Locale): Iso3? {
+        if (locale == Locale.ROOT || locale.language.isBlank()) {
+            return null
+        }
         val lang = runCatching { locale.isO3Language }
             .getOrDefault("")
+        if (lang.length != 3) return null
         var country = runCatching { locale.isO3Country }
             .getOrDefault("")
         if (country.length != 3) {
             val defCountry = AcapelaVoiceManifest.defaultCountryForLanguage(
                 locale.language
-            ) ?: "SA"
+            ) ?: return null
             val fallbackLocale = Locale.Builder()
                 .setLanguage(locale.language)
                 .setRegion(defCountry)
@@ -5646,15 +5781,8 @@ internal class AcapelaHostSession(
             country = runCatching { fallbackLocale.isO3Country }
                 .getOrDefault("")
         }
-        val effLang = if (lang.length == 3) lang else {
-            val fallbackLocale = Locale.Builder()
-                .setLanguage(locale.language.ifBlank { "ar" })
-                .setRegion("SA")
-                .build()
-            runCatching { fallbackLocale.isO3Language }.getOrDefault("ara")
-        }
-        if (effLang.length != 3 || country.length != 3) return null
-        return Iso3(effLang, country)
+        if (country.length != 3) return null
+        return Iso3(lang, country)
     }
 
     override fun onAudioAvailable(samples: ShortArray, length: Int) {

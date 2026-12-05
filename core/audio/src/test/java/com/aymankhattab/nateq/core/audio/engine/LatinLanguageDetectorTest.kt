@@ -49,12 +49,9 @@ class LatinLanguageDetectorTest {
     }
 
     @Test
-    fun twoWordSnippet_withoutDecisiveCue_staysUnresolved() {
-        // «Merci beaucoup» كلمتان فرنسيتان (بلغتا حدّ الكلمتين الجديد)
-        // لكن بلا كلمة وظيفية ولا حرف قاطع حصري: لا يتجاوز الفائز عتبة
-        // الثقة المرفوعة (1.10) — يبقى الحكمُ محافظاً وتُسلَّم الكلمتان
-        // لسقوطهما العلوي (اللغة الثانية التي يختارها المستخدم).
-        assertNull(LatinLanguageDetector.detect("Merci beaucoup"))
+    fun twoWordSnippet_withoutDecisiveCue_defaultsToEn() {
+        // «Merci beaucoup» كلمتان ASCII بلا حروف تشكيل لغير الإنجليزية -> "en".
+        assertEquals("en", LatinLanguageDetector.detect("Merci beaucoup"))
     }
 
     @Test
@@ -92,9 +89,8 @@ class LatinLanguageDetectorTest {
     }
 
     @Test
-    fun `short snippet without decisive diacritic stays unresolved`() {
-        // لا حرفَ قاطعٌ حصري هنا — تبقى الثقة الساخنة لمنطق العتبة القديم.
-        assertNull(LatinLanguageDetector.detect("hello"))
-        assertNull(LatinLanguageDetector.detect("bonne"))
+    fun `short ascii snippet without diacritic returns en`() {
+        assertEquals("en", LatinLanguageDetector.detect("hello"))
+        assertEquals("en", LatinLanguageDetector.detect("bonne"))
     }
 }

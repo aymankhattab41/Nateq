@@ -728,7 +728,9 @@ object AcapelaVoiceManifest {
          * `0x...` إطلاقاً. الفراغ يعني حزمة كلاسيكية تُشغَّل
          * بمحرك `libacattsandroid` ورخصة `runtime.dat`.
          */
-        val registration: String = ""
+        val registration: String = "",
+        val languageKnown: Boolean =
+            locale != Locale.ROOT && locale.language.isNotBlank()
     )
 
     /**
@@ -849,8 +851,12 @@ object AcapelaVoiceManifest {
     )
 
     internal val ARABIC_VOICE_NAMES = setOf(
-        "mehdi", "salma", "leila", "nizar", "youssef", "tarik", "mariam"
+        "mehdi", "salma", "leila", "laila", "layla", "nizar",
+        "youssef", "tarik", "mariam", "amany", "hala", "zeina",
+        "bassel", "rana", "omar"
     )
+
+    private val KNOWN_ISO_LANGUAGES = Locale.getISOLanguages().toSet()
 
     val HEX_REGISTRATION_REGEX = Regex(
         "^0x[0-9A-Fa-f]{8,16}$",
@@ -1365,6 +1371,9 @@ object AcapelaVoiceManifest {
                 }
 
                 if (cleanRel.startsWith("..")) {
+                    ensureDeclaredUserdicoIfNeeded(
+                        dep, cleanRel, voiceDir, sharedRoot, null
+                    )
                     val tag = "${ini.name}:${dep.key}=${dep.relativePath}"
                     if (isStrictIniDependency(dep)) {
                         unresolvedStrict += tag
@@ -1436,6 +1445,14 @@ object AcapelaVoiceManifest {
                         movedOrCopied += cleanRel
                         continue
                     }
+                }
+
+                val createdEmptyDico = ensureDeclaredUserdicoIfNeeded(
+                    dep, cleanRel, voiceDir, sharedRoot, targetFile
+                )
+                if (createdEmptyDico) {
+                    movedOrCopied += cleanRel
+                    continue
                 }
 
                 val tag = "${ini.name}:${dep.key}=${dep.relativePath}"
@@ -1583,19 +1600,32 @@ object AcapelaVoiceManifest {
             ?: cf.nameWithoutExtension
         val finalName = cleanAcapelaSpeaker(rawName)
 
-        val isoCode = firstValue(pairs, "isocode", "lang", "language")
+        val isoCode = firstValue(
+            pairs,
+            "isocode",
+            "lang",
+            "language",
+            "voicelanguage",
+            "locale",
+            "language_tag"
+        )
         val rateText = firstValue(
             pairs, "samplerate", "frequency", "freq"
         )
         val sampleRate = parseSampleRate(rateText)
             ?: DEFAULT_SAMPLE_RATE
-        val locale = resolveLocale(
-            isoCode, finalName, cf.nameWithoutExtension
+        val parentDir = cf.parentFile ?: cf
+        val resolvedLocale = resolveLocale(
+            isoCode,
+            finalName,
+            cf.nameWithoutExtension,
+            parentDir.name
         )
+        val languageKnown = resolvedLocale != null
+        val locale = resolvedLocale ?: Locale.ROOT
         val display = displayNameOf(finalName, locale)
         val rawReg = firstValue(pairs, "registration")
         val rawParam = firstValue(pairs, "param")
-        val parentDir = cf.parentFile ?: cf
         val hexFile = findHexRegistrationFile(parentDir)
         val hasAnyHex = parentDir.listFiles()?.any { f ->
             f.isFile && f.name.matches(HEX_REGISTRATION_REGEX)
@@ -1627,7 +1657,8 @@ object AcapelaVoiceManifest {
             dir = parentDir,
             rawSpeaker = rawSpeaker,
             configFile = cf,
-            registration = reg
+            registration = reg,
+            languageKnown = languageKnown
         )
     }
 
@@ -1693,7 +1724,11 @@ object AcapelaVoiceManifest {
         val rawName = dataFiles.firstOrNull()?.nameWithoutExtension
             ?: dir.name
         val voiceName = cleanAcapelaSpeaker(rawName)
-        val locale = resolveLocale(null, voiceName, rawName)
+        val resolvedLocale = resolveLocale(
+            null, voiceName, rawName, dir.name
+        )
+        val languageKnown = resolvedLocale != null
+        val locale = resolvedLocale ?: Locale.ROOT
         val hexFile = findHexRegistrationFile(dir)
         val hasAnyHex = dir.listFiles()?.any { f ->
             f.isFile && f.name.matches(HEX_REGISTRATION_REGEX)
@@ -1720,7 +1755,8 @@ object AcapelaVoiceManifest {
             displayName = displayNameOf(voiceName, locale),
             locale = locale,
             dir = dir,
-            registration = reg
+            registration = reg,
+            languageKnown = languageKnown
         )
     }
 
@@ -3047,18 +3083,18 @@ object AcapelaVoiceManifest {
      * تحويل رمز اللغة أو اسم الصوت إلى Locale مناسب مع **حفظ الدولة**.
      *
      * الدولة ليست ترفاً: المحرك الممتد يطلب ISO3 للغة **والدولة** معاً
-     * (`nSetLanguage("ara", "SAU", "")`)، فإسقاط الدولة يُفشل التحميل.
-     * المجهول يُعاد بـ[Locale.ROOT] (لا بالعربية) حتى لا يُصنَّف كل
-     * صوتٍ عربياً فيُفشل فلترة اللغة.
+     * المجهول يُعاد بـ`null` (لا بالعربية ولا بـ[Locale.ROOT]) مع تسجيل
+     * تحذير `VOICE_LOCALE_UNKNOWN` حتى لا يُصنَّف أي صوت عربياً بالخطأ.
      */
     private fun resolveLocale(
         isoCode: String?,
         voiceName: String,
-        fileName: String? = null
-    ): Locale {
+        fileName: String? = null,
+        dirName: String? = null
+    ): Locale? {
         localeFromIso(isoCode)?.let { return it }
 
-        for (candidate in listOfNotNull(fileName, voiceName)) {
+        for (candidate in listOfNotNull(fileName, dirName, voiceName)) {
             val lower = candidate.lowercase(Locale.ROOT)
             val full = NAME_LOCALE_REGEX.find(lower)
             if (full != null) {
@@ -3067,16 +3103,32 @@ object AcapelaVoiceManifest {
                     full.groupValues[2]
                 )?.let { return it }
             }
-            val match = NAME_PREFIX_REGEX.find(lower) ?: continue
-            val lang = isoLanguageOf(match.groupValues[1]) ?: continue
-            return localeWithDefaultCountry(lang)
+            val match = NAME_PREFIX_REGEX.find(lower)
+            if (match != null) {
+                val lang = isoLanguageOf(match.groupValues[1])
+                if (lang != null) return localeWithDefaultCountry(lang)
+            }
+            val cleaned = cleanAcapelaSpeaker(candidate)
+                .lowercase(Locale.ROOT)
+            if (ARABIC_VOICE_NAMES.any {
+                cleaned == it || lower.contains(it)
+            }) {
+                return localeWithDefaultCountry("ar")
+            }
         }
 
         val lowerName = voiceName.lowercase(Locale.ROOT)
         if (ARABIC_VOICE_NAMES.any { lowerName.contains(it) }) {
             return localeWithDefaultCountry("ar")
         }
-        return Locale.ROOT
+        val dirTag = dirName.orEmpty()
+        runCatching {
+            Log.w(
+                "AcapelaManifest",
+                "VOICE_LOCALE_UNKNOWN name=$voiceName dir=$dirTag"
+            )
+        }
+        return null
     }
 
     /** تحويل رمز ISO (`ar-sa` أو `ara-SAU` أو `Arabic`) إلى Locale. */
@@ -3111,13 +3163,62 @@ object AcapelaVoiceManifest {
         }
     }
 
+    /** إنشاء ملف .userdico فارغ في userdicos/ إن نص عليه ملف ini. */
+    private fun ensureDeclaredUserdicoIfNeeded(
+        dep: IniDependency,
+        cleanRel: String,
+        voiceDir: File,
+        sharedRoot: File?,
+        targetFile: File?
+    ): Boolean {
+        val isUserDico =
+            cleanRel.endsWith(".userdico", ignoreCase = true) ||
+                dep.key.contains("userdico", ignoreCase = true)
+        if (!isUserDico) return false
+        val dicoName = File(cleanRel).name
+        if (dicoName.isBlank() ||
+            !dicoName.endsWith(".userdico", ignoreCase = true)
+        ) {
+            return false
+        }
+        var createdAny = false
+        val localDir = File(voiceDir, "userdicos")
+        runCatching {
+            localDir.mkdirs()
+            val localFile = File(localDir, dicoName)
+            if (!localFile.exists() && localFile.createNewFile()) {
+                createdAny = true
+            }
+        }
+        if (targetFile != null) {
+            runCatching {
+                targetFile.parentFile?.mkdirs()
+                if (!targetFile.exists() && targetFile.createNewFile()) {
+                    createdAny = true
+                }
+            }
+        }
+        if (cleanRel.startsWith("..") && sharedRoot != null) {
+            runCatching {
+                val sharedDir = File(sharedRoot, "userdicos")
+                sharedDir.mkdirs()
+                val sharedFile = File(sharedDir, dicoName)
+                if (!sharedFile.exists() && sharedFile.createNewFile()) {
+                    createdAny = true
+                }
+            }
+        }
+        return createdAny
+    }
+
     /** رمز لغةٍ ثنائي الحرف من رمز ISO-639 أو من اسم اللغة. */
     private fun isoLanguageOf(token: String): String? {
         val t = token.trim().lowercase(Locale.ROOT)
         if (t.isEmpty()) return null
         LANGUAGE_NAMES[t]?.let { return it }
-        if (t.length == 2 && t.all { it in 'a'..'z' }) return t
-        return ISO3_TO_ISO1[t]
+        ISO3_TO_ISO1[t]?.let { return it }
+        if (t.length == 2 && t in KNOWN_ISO_LANGUAGES) return t
+        return null
     }
 
     /** رمز دولةٍ ثنائي الحرف من `SA` أو `SAU`. */

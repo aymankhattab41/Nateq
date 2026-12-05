@@ -176,6 +176,26 @@ class EmbeddedEngineHostService : Service() {
             pitch: Float,
             volume: Float,
             out: ParcelFileDescriptor?
+        ): String = synthesizeWithLanguage(
+            engineId = engineId,
+            voiceId = voiceId,
+            text = text,
+            rate = rate,
+            pitch = pitch,
+            volume = volume,
+            languageTag = null,
+            out = out
+        )
+
+        override fun synthesizeWithLanguage(
+            engineId: String?,
+            voiceId: String?,
+            text: String?,
+            rate: Float,
+            pitch: Float,
+            volume: Float,
+            languageTag: String?,
+            out: ParcelFileDescriptor?
         ): String {
             val rawId = engineId ?: return HostProtocol.error(
                 "BAD_ENGINE",
@@ -204,7 +224,8 @@ class EmbeddedEngineHostService : Service() {
                 text = content,
                 rate = rate,
                 pitch = pitch,
-                volume = volume
+                volume = volume,
+                languageTag = languageTag
             )
             val requestId = nextRequestId.getAndIncrement()
             val cancelled = AtomicBoolean(false)

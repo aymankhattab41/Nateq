@@ -983,6 +983,15 @@ internal suspend fun VoiceSelectionFragment.buildDiagnosticsInfo(
                 sb.appendLine(AcapelaVoiceDiagnostics.redactSensitiveLine(it))
             }
         }
+        val routingLines = com.aymankhattab.nateq.core.audio.engine
+            .SpeechRoutingLog.readRecentLines(context)
+        if (routingLines.isNotEmpty()) {
+            sb.appendLine("")
+            sb.appendLine("--- سجل توجيه المقاطع ([SpeechRouting]) ---")
+            routingLines.forEach {
+                sb.appendLine(AcapelaVoiceDiagnostics.redactSensitiveLine(it))
+            }
+        }
         sb.appendLine("")
 
         // ── تشخيص محرك SpeechFlow (in.visionHacks.eloquencePlus) ──────

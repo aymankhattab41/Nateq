@@ -98,18 +98,15 @@ class AcapelaHostSessionVoiceResolutionTest {
         assertNotNull(byLang)
         assertEquals("ar", byLang?.locale?.language)
 
-        // 4. السقوط الآمن عند طلب فارغ أو عام بلا خطأ VOICE_NOT_FOUND
+        // 4. منع السقوط الصامت على أول صوت عند طلب فارغ أو عام أو غير موجود
         val byEmpty = session.resolveVoice("", baseDir)
-        assertNotNull(byEmpty)
-        assertEquals("ar", byEmpty?.locale?.language)
+        assertNull(byEmpty)
 
         val byDefault = session.resolveVoice("default", baseDir)
-        assertNotNull(byDefault)
-        assertEquals("ar", byDefault?.locale?.language)
+        assertNull(byDefault)
 
         val byUnknown = session.resolveVoice("non_existent_voice", baseDir)
-        assertNotNull(byUnknown)
-        assertEquals("ar", byUnknown?.locale?.language)
+        assertNull(byUnknown)
     }
 
     @Test
@@ -143,7 +140,7 @@ class AcapelaHostSessionVoiceResolutionTest {
         File(laylaDir, "layla.dat").writeBytes(ByteArray(10_000))
 
         val beforeBump = session.resolveVoice("Layla", baseDir)
-        assertEquals("Mehdi", beforeBump?.voiceName)
+        assertNull(beforeBump)
 
         com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
             .bumpVersion()

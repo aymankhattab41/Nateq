@@ -315,7 +315,9 @@ class NateqTtsService : TextToSpeechService() {
                 applicationContext,
                 EmbeddedStorage.Engine.ACAPELA
             )
-        ).any { LanguageCode.isEnglish(it.locale.language) }
+        ).any {
+            it.languageKnown && LanguageCode.isEnglish(it.locale.language)
+        }
         else -> true
     }
 
@@ -725,6 +727,7 @@ class NateqTtsService : TextToSpeechService() {
         // مراجعها في السجل — فلا تبقى نسخة أصلية حيّة بعد تدمير
         // الخدمة، وتعاد الإنشاء لاحقاً من إنشاءٍ حيٍّ عند الحاجة.
         EmbeddedProviders.shutdownAll()
+        VoiceResolutionPolicy.shutdownSystemProvider()
         runCatching { sharedCallbackDispatcher.close() }
         super.onDestroy()
     }
@@ -1913,8 +1916,12 @@ class NateqTtsService : TextToSpeechService() {
             // قرار اسم صوت Vocalizer موحّد: الأسماء تُقرأ من `voiceList`
             // الحقيقي في المضيف (وهو ما تعرضه المعاينة)، ولا يُستشار
             // كتالوج التنزيل ولا رأس الصوت في مسار القرار.
+            val hasSys = catalog.findProvider(
+                SystemVoiceProvider.SYSTEM_PROVIDER_ID
+            ) != null
             if (LanguageCode.isEnglish(languageTag) &&
-                !hasEnglishVoiceInEngine(isVoc, isMs, isAcapela)
+                !hasEnglishVoiceInEngine(isVoc, isMs, isAcapela) &&
+                !(isAcapela && hasSys)
             ) {
                 val (repEng, repVoice) = VoiceResolutionPolicy
                     .repairLanguageVoice(
@@ -1940,6 +1947,7 @@ class NateqTtsService : TextToSpeechService() {
                 }
             }
 
+            var acapelaSubReason: String? = null
             val resolvedVoiceName = if (repairedEnVoiceOverride != null) {
                 repairedEnVoiceOverride
             } else if (isVoc) {
@@ -2030,61 +2038,20 @@ class NateqTtsService : TextToSpeechService() {
                     }
                 }
             } else if (isAcapela) {
-                val acDirs = EmbeddedStorage.allSearchDirs(
-                    applicationContext,
-                    EmbeddedStorage.Engine.ACAPELA
+                val route = resolveInstalledAcapelaRoute(
+                    languageTag = languageTag,
+                    requestedName = finalVoiceName,
+                    isGeneric = isGeneric
                 )
-                val acVoices = collectAcapelaVoices(acDirs)
-                val installedAr = acVoices.firstOrNull {
-                    LanguageCode.isArabic(it.locale.language)
-                }?.voiceName
-                val installedEn = acVoices.firstOrNull {
-                    LanguageCode.isEnglish(it.locale.language)
-                }?.voiceName
-                val hasAcapelaVoice = if (LanguageCode.isArabic(languageTag)) {
-                    installedAr != null
-                } else if (LanguageCode.isEnglish(languageTag)) {
-                    installedEn != null
-                } else {
-                    acVoices.any {
-                        it.locale.language.equals(languageTag, true)
-                    }
-                }
-                if (!hasAcapelaVoice) {
+                acapelaSubReason = route.substitutionReason
+                if (route.routeToSystem) {
                     activeEngine = null
-                    activeTargetProvider = provider
+                    activeTargetProvider = catalog.findProvider(
+                        SystemVoiceProvider.SYSTEM_PROVIDER_ID
+                    ) ?: provider
                     finalVoiceName
                 } else {
-                    val fallbackVoice = if (LanguageCode.isArabic(
-                            languageTag
-                        )
-                    ) {
-                        installedAr ?: "Mehdi"
-                    } else {
-                        installedEn ?: acVoices.firstOrNull {
-                            LanguageCode.isEnglish(it.locale.language)
-                        }?.voiceName ?: "Ryan"
-                    }
-                    if (isGeneric) {
-                        fallbackVoice
-                    } else {
-                        val cleanTarget = finalVoiceName
-                            ?.removePrefix("acapela_embedded:")
-                            ?.removePrefix("acapela:")
-                            ?.removePrefix("acapela_")
-                            ?.substringBefore('(')
-                            ?.trim()
-                        val matched = acVoices.firstOrNull {
-                            it.voiceName.equals(cleanTarget, true) ||
-                                it.id.equals(cleanTarget, true) ||
-                                it.rawSpeaker.equals(cleanTarget, true) ||
-                                it.displayName.contains(
-                                    cleanTarget.orEmpty(),
-                                    true
-                                )
-                        }
-                        matched?.voiceName ?: fallbackVoice
-                    }
+                    route.voiceName
                 }
             } else {
                 finalVoiceName
@@ -2126,6 +2093,16 @@ class NateqTtsService : TextToSpeechService() {
                 activeTargetProvider
             }
             attemptedProvider = effProvider
+            SpeechRoutingLog.record(
+                context = applicationContext,
+                text = speechText,
+                language = languageTag,
+                role = role.name,
+                requestedVoice = reqVoiceName ?: finalVoiceName,
+                usedVoice = effVoice ?: voice.id,
+                engine = effEngine ?: effProvider.providerId,
+                substitutionReason = acapelaSubReason
+            )
             SpeechPlanner.recordResolvedSegmentRates(
                 role = role,
                 textLength = rawText.length,
@@ -2526,6 +2503,110 @@ class NateqTtsService : TextToSpeechService() {
      * تعداد أصوات Acapela من كل مجلدات البحث على الخيط الخلفي مع التخزين
      * المؤقت — لا يُلمس القرص على الخيط الرئيسي، والتكرار بلا إعادة قراءة.
      */
+    private data class AcapelaVoiceRoute(
+        val voiceName: String?,
+        val routeToSystem: Boolean,
+        val substitutionReason: String? = null
+    )
+
+    /**
+     * حل صوت Acapela للغة المقطع: يطابق داخل أصوات نفس اللغة فقط، ويوجه
+     * لمحرك النظام عند غياب صوت للغة بدلاً من استعارة صوت من لغة أخرى.
+     */
+    private suspend fun resolveInstalledAcapelaRoute(
+        languageTag: String,
+        requestedName: String?,
+        isGeneric: Boolean
+    ): AcapelaVoiceRoute {
+        val acDirs = EmbeddedStorage.allSearchDirs(
+            applicationContext,
+            EmbeddedStorage.Engine.ACAPELA
+        )
+        val normTag = normalizeLanguageCode(languageTag)
+        val langVoices = collectAcapelaVoices(acDirs).filter {
+            it.languageKnown &&
+                it.locale.language.isNotBlank() &&
+                normalizeLanguageCode(it.locale.language)
+                    .equals(normTag, ignoreCase = true)
+        }
+        val cleanTarget = requestedName
+            ?.removePrefix("acapela_embedded:")
+            ?.removePrefix("acapela:")
+            ?.removePrefix("acapela_")
+            ?.substringBefore('(')
+            ?.trim()
+            .orEmpty()
+        if (langVoices.isEmpty()) {
+            Log.w(TAG, "LANG_NO_VOICE lang=$normTag")
+            return AcapelaVoiceRoute(
+                voiceName = requestedName,
+                routeToSystem = true,
+                substitutionReason = "LANG_NO_VOICE:$normTag"
+            )
+        }
+        if (!isGeneric && cleanTarget.isNotEmpty()) {
+            val matched = langVoices.firstOrNull {
+                it.voiceName.equals(cleanTarget, true) ||
+                    it.id.equals(cleanTarget, true) ||
+                    it.rawSpeaker.equals(cleanTarget, true) ||
+                    it.displayName.contains(cleanTarget, true)
+            }
+            if (matched != null) {
+                return AcapelaVoiceRoute(
+                    voiceName = matched.voiceName,
+                    routeToSystem = false,
+                    substitutionReason = null
+                )
+            }
+        }
+        val savedForLang = runCatching {
+            settings.getVoiceForLanguage(languageTag)
+                ?: settings.getVoiceForLanguage(normTag)
+        }.getOrNull()
+            ?.removePrefix("acapela_embedded:")
+            ?.removePrefix("acapela:")
+            ?.removePrefix("acapela_")
+            ?.substringBefore('(')
+            ?.trim()
+            .orEmpty()
+        val savedMatch = if (savedForLang.isNotEmpty()) {
+            langVoices.firstOrNull {
+                it.voiceName.equals(savedForLang, true) ||
+                    it.id.equals(savedForLang, true) ||
+                    it.rawSpeaker.equals(savedForLang, true)
+            }
+        } else null
+        val chosen = savedMatch?.voiceName ?: langVoices.first().voiceName
+        val reqLabel = cleanTarget.ifEmpty { "default" }
+        val reason = if (!isGeneric && cleanTarget.isNotEmpty()) {
+            "requested_unavailable_for_lang"
+        } else if (savedMatch != null) {
+            "saved_voice_for_lang"
+        } else {
+            "first_installed_for_lang"
+        }
+        if (!isGeneric && cleanTarget.isNotEmpty() ||
+            savedMatch == null && langVoices.size > 1
+        ) {
+            Log.w(
+                TAG,
+                "VOICE_SUBSTITUTED lang=$normTag requested=$reqLabel " +
+                    "used=$chosen reason=$reason"
+            )
+        }
+        return AcapelaVoiceRoute(
+            voiceName = chosen,
+            routeToSystem = false,
+            substitutionReason = if (
+                !isGeneric && cleanTarget.isNotEmpty()
+            ) {
+                "VOICE_SUBSTITUTED:$reason"
+            } else {
+                null
+            }
+        )
+    }
+
     private suspend fun collectAcapelaVoices(
         dirs: List<File>
     ): List<AcapelaVoiceManifest.VoiceInfo> {
@@ -2754,8 +2835,12 @@ class NateqTtsService : TextToSpeechService() {
         var finalProvider: VoiceProvider = provider
         var vocVoiceMatched = false
         var repairedEnSegOverride: String? = null
+        val hasSysProvider = catalog.findProvider(
+            SystemVoiceProvider.SYSTEM_PROVIDER_ID
+        ) != null
         val providerMissingForEnglish = LanguageCode.isEnglish(segTag) &&
-            !hasEnglishVoiceInEngine(isVoc, isMs, isAcapela)
+            !hasEnglishVoiceInEngine(isVoc, isMs, isAcapela) &&
+            !(isAcapela && hasSysProvider)
         if (providerMissingForEnglish) {
             val (repEng, repVoice) = VoiceResolutionPolicy
                 .repairLanguageVoice(
@@ -2780,6 +2865,7 @@ class NateqTtsService : TextToSpeechService() {
             }
         }
 
+        var acapelaSegReason: String? = null
         val resolvedVoiceName = if (repairedEnSegOverride != null) {
             repairedEnSegOverride
         } else if (isVoc) {
@@ -2864,62 +2950,26 @@ class NateqTtsService : TextToSpeechService() {
                 }
             }
         } else if (isAcapela) {
-            val acDirs = EmbeddedStorage.allSearchDirs(
-                applicationContext,
-                EmbeddedStorage.Engine.ACAPELA
+            val route = resolveInstalledAcapelaRoute(
+                languageTag = segTag,
+                requestedName = targetVoiceName,
+                isGeneric = isGeneric
             )
-            val acVoices = collectAcapelaVoices(acDirs)
-            val installedAr = acVoices.firstOrNull {
-                LanguageCode.isArabic(it.locale.language)
-            }?.voiceName
-            val installedEn = acVoices.firstOrNull {
-                LanguageCode.isEnglish(it.locale.language)
-            }?.voiceName
-            val hasAcapelaVoice = if (LanguageCode.isArabic(segTag)) {
-                installedAr != null
-            } else if (LanguageCode.isEnglish(segTag)) {
-                installedEn != null
-            } else {
-                acVoices.any { it.locale.language.equals(segTag, true) }
-            }
-            if (!hasAcapelaVoice) {
+            acapelaSegReason = route.substitutionReason
+            if (route.routeToSystem) {
                 finalUsedEngine = null
-                finalProvider = foundProvider ?: provider
+                finalProvider = catalog.findProvider(
+                    SystemVoiceProvider.SYSTEM_PROVIDER_ID
+                ) ?: foundProvider ?: provider
                 targetVoiceName
             } else {
-                val fallbackVoice = if (LanguageCode.isArabic(segTag)) {
-                    installedAr ?: "Mehdi"
-                } else {
-                    installedEn ?: acVoices.firstOrNull {
-                        LanguageCode.isEnglish(it.locale.language)
-                    }?.voiceName ?: "Ryan"
-                }
-                if (isGeneric) {
-                    fallbackVoice
-                } else {
-                    val cleanTarget = targetVoiceName
-                        ?.removePrefix("acapela_embedded:")
-                        ?.removePrefix("acapela:")
-                        ?.removePrefix("acapela_")
-                        ?.substringBefore('(')
-                        ?.trim()
-                    val matched = acVoices.firstOrNull {
-                        it.voiceName.equals(cleanTarget, true) ||
-                            it.id.equals(cleanTarget, true) ||
-                            it.rawSpeaker.equals(cleanTarget, true) ||
-                            it.displayName.contains(
-                                cleanTarget.orEmpty(),
-                                true
-                            )
-                    }
-                    matched?.voiceName ?: fallbackVoice
-                }
+                route.voiceName
             }
         } else {
             targetVoiceName
         }
 
-        var fallbackReason: String? = null
+        var fallbackReason: String? = acapelaSegReason
         var waitDurationMs = 0L
         var hostReady = true
 
@@ -3364,13 +3414,15 @@ class NateqTtsService : TextToSpeechService() {
             }
             prevSegVoice = resolvedVoice
             prevSegLang = segment.languageTag
-            Log.i(
-                TAG,
-                "[SpeechRouting] تبديل المحرك/اللغة: " +
-                    "النص=${TextLogFingerprint.describe(segment.text)}, " +
-                    "اللغة='${segment.languageTag}', " +
-                    "المحرك='${params.engine ?: "default"}', " +
-                    "الصوت='$resolvedVoice'"
+            SpeechRoutingLog.record(
+                context = applicationContext,
+                text = segment.text,
+                language = segment.languageTag,
+                role = segment.role.name,
+                requestedVoice = reqVoiceName ?: params.voice.id,
+                usedVoice = resolvedVoice,
+                engine = params.engine ?: params.provider.providerId,
+                substitutionReason = params.voiceChangeReason
             )
             recordLastUsedEngine(params.engine)
             VoiceReadinessCoordinator.recordActuallyUsedVoice(

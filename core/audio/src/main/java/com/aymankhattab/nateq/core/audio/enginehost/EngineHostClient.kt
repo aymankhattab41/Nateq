@@ -71,6 +71,7 @@ object EngineHostClient {
      * أثناء استخدامه، ويُنفَّذ التحرير فور خلوّ العداد (بند 1-8/أ).
      */
     private val activeCalls = ConcurrentHashMap<String, AtomicInteger>()
+    private val activeSpeaks = AtomicInteger(0)
     private val pendingRelease = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
@@ -283,14 +284,17 @@ object EngineHostClient {
         pitch: Float,
         volume: Float,
         onFormatInfo: (sampleRateInHz: Int, channelCount: Int) -> Unit,
-        onAudioChunk: (ByteArray, Int) -> Unit
+        onAudioChunk: (ByteArray, Int) -> Unit,
+        languageTag: String? = null
     ): HostResult {
         val id = HostProtocol.normalizeEngineId(engineId)
         // البند ١٥: نصّ قارئ الشاشة لا يُكتب في السجلات ولا في تقارير
         // الانهيار (كان يُحفظ في lastCallSent ثم يُعرض للمستخدم)؛ نكتفي
         // بطول النص وبصمته المختصرة.
+        val langNote = languageTag?.takeIf { it.isNotBlank() } ?: "-"
         recordCallSent(
             "synthesize(engineId=$id, voiceId=$voiceId, " +
+                "lang=$langNote, " +
                 "text=<${SpeechTextRedactor.describe(text)}>, " +
                 "rate=$rate, pitch=$pitch, volume=$volume)"
         )
@@ -301,13 +305,14 @@ object EngineHostClient {
         val speak: suspend (IEmbeddedEngineHost) -> Unit = { svc ->
             val (readFd, writeFd) = ParcelFileDescriptor.createPipe()
             val raw = try {
-                svc.synthesize(
+                svc.synthesizeWithLanguage(
                     id,
                     voiceId,
                     text,
                     rate,
                     pitch,
                     volume,
+                    languageTag,
                     writeFd
                 )
             } finally {
@@ -344,38 +349,43 @@ object EngineHostClient {
             }
         }
 
-        var result = callHost(
-            context,
-            id,
-            bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS,
-            body = speak
-        ).toHostResult()
-
-        // بند ٩: انتهاء الأنبوب بلا إطار نهاية يعني غالباً أن المضيف
-        // انهار أثناء التخليق. سجّل رمز الخروج وآخر ٢٠ سطر stderr
-        // (منقّاة) ثم أعد المحاولة **مرة واحدة** بجلسة مضيف جديدة؛
-        // إعادة البناء وحدها كافية عند انهيارٍ عابر، وإلا يعود الرمز
-        // كما هو بعد المحاولة الثانية بلا حلقات لا نهائية.
-        if (!result.ok && result.code == "HOST_EOF") {
-            val exitInfo = HostCrashDiagnostics.collectExitInfo(context)
-            val stderr = HostCrashDiagnostics.collectStderr(
-                context,
-                exitInfo.trace
-            )
-            HostLog.e(
-                id,
-                HostCrashDiagnostics.hostEofBrief(exitInfo, stderr)
-            )
-            initializedEngines.remove(id)
-            connection(context, id).invalidate()
-            result = callHost(
+        activeSpeaks.incrementAndGet()
+        return try {
+            var result = callHost(
                 context,
                 id,
                 bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS,
                 body = speak
             ).toHostResult()
+
+            // بند ٩: انتهاء الأنبوب بلا إطار نهاية يعني غالباً أن المضيف
+            // انهار أثناء التخليق. سجّل رمز الخروج وآخر ٢٠ سطر stderr
+            // (منقّاة) ثم أعد المحاولة **مرة واحدة** بجلسة مضيف جديدة؛
+            // إعادة البناء وحدها كافية عند انهيارٍ عابر، وإلا يعود الرمز
+            // كما هو بعد المحاولة الثانية بلا حلقات لا نهائية.
+            if (!result.ok && result.code == "HOST_EOF") {
+                val exitInfo = HostCrashDiagnostics.collectExitInfo(context)
+                val stderr = HostCrashDiagnostics.collectStderr(
+                    context,
+                    exitInfo.trace
+                )
+                HostLog.e(
+                    id,
+                    HostCrashDiagnostics.hostEofBrief(exitInfo, stderr)
+                )
+                initializedEngines.remove(id)
+                connection(context, id).invalidate()
+                result = callHost(
+                    context,
+                    id,
+                    bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS,
+                    body = speak
+                ).toHostResult()
+            }
+            result
+        } finally {
+            activeSpeaks.decrementAndGet()
         }
-        return result
     }
 
     /**
@@ -412,6 +422,14 @@ object EngineHostClient {
         context: Context,
         engineId: String
     ): Boolean {
+        if (activeSpeaks.get() > 0) {
+            Log.w(
+                TAG,
+                "منع إعادة تشغيل المضيف أثناء نطق جارٍ " +
+                    "(activeSpeaks=${activeSpeaks.get()})"
+            )
+            return false
+        }
         val app = context.applicationContext
         setContext(app)
         val id = HostProtocol.normalizeEngineId(engineId)
@@ -576,7 +594,19 @@ object EngineHostClient {
         recoveryGen: Long
     ) {
         lastRecoveryFailed = false
-        val backoffs = longArrayOf(500L, 1000L, 2000L)
+        val exitInfo = runCatching {
+            HostCrashDiagnostics.collectExitInfo(context)
+        }.getOrNull()
+        if (exitInfo != null && exitInfo.found) {
+            val reasonMsg =
+                "سبب خروج :engine_host: pid=${exitInfo.pid} " +
+                    "${exitInfo.reasonString} " +
+                    "status=${exitInfo.statusString} " +
+                    exitInfo.description
+            Log.w(TAG, reasonMsg)
+            HostLog.e(triggerEngineId, reasonMsg)
+        }
+        val backoffs = longArrayOf(1000L, 2000L, 5000L)
         for ((attempt, delayMs) in backoffs.withIndex()) {
             delay(delayMs)
             if (recoveryGen != hostGeneration.get()) {
