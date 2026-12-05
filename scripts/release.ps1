@@ -24,10 +24,13 @@
 [CmdletBinding()]
 param(
     [switch]$DryRun,
-    [string]$TargetVersionOverride
+    [string]$TargetVersionOverride,
+    [string[]]$AdditionalReleaseRepos = @()
 )
 
 $ErrorActionPreference = 'Stop'
+
+$ReleaseRepo = 'aymankhattab41/Nateq-Releases'
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -169,11 +172,18 @@ if ($null -eq $latestVersion -and
 # فحص ما إذا كان أحدث وسم يمثل مسودة معلقة لم تُنشر بعد على GitHub (استئناف نشر آمن)
 $isResumingDraft = $false
 if ($null -ne $latestTag -and (Get-Command gh -ErrorAction SilentlyContinue)) {
-    $chkRel = & gh release view $latestTag --repo aymankhattab41/Nateq --json isDraft 2>$null
-    if ($LASTEXITCODE -eq 0 -and $chkRel) {
+    $prevEfDraft = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $chkRel = & gh release view $latestTag --repo $ReleaseRepo --json isDraft 2>$null
+        $chkExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEfDraft
+    }
+    if ($chkExit -eq 0 -and $chkRel) {
         $isResumingDraft = (($chkRel | ConvertFrom-Json).isDraft -eq $true)
         if ($isResumingDraft) {
-            Write-Host "=> رُصدت مسودة معلقة لم تُنشر بعد للإصدار $latestTag على GitHub — استئناف التحقق والنشر."
+            Write-Host "=> رُصدت مسودة معلقة لم تُنشر بعد للإصدار $latestTag على GitHub ($ReleaseRepo) — استئناف التحقق والنشر."
         }
     }
 }
@@ -332,7 +342,7 @@ if ($DryRun) {
         ' :app:assembleRelease'
     Write-Host '   - commit: app/build.gradle.kts فقط (رسالة عربية)'
     Write-Host "   - tag $targetTag ثم push origin master --tags"
-    Write-Host "   - gh release create $targetTag (يرفع أرفاق APK لكل" +
+    Write-Host "   - gh release create $targetTag --repo $ReleaseRepo (يرفع أرفاق APK لكل" +
         ' معمارية بملاحظات المستجدات من changelog_text)'
     exit 0
 }
@@ -529,149 +539,182 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
     throw "أداة GitHub CLI (gh) غير مثبتة أو غير موجودة في المسار. تم الالتزام والوسم ولكن يلزم gh للنشر الآمن."
 }
 
-Write-Host "=> التحقق من حالة الإصدار $targetTag على GitHub..."
-$prevEfGh = $ErrorActionPreference
-$ErrorActionPreference = 'Continue'
-try {
-    $relViewJson = & gh release view $targetTag --repo aymankhattab41/Nateq --json id,isDraft,assets,tagName 2>$null
-    $relData = if ($LASTEXITCODE -eq 0 -and $relViewJson) { $relViewJson | ConvertFrom-Json } else { $null }
-} finally {
-    $ErrorActionPreference = $prevEfGh
-}
-
-if ($null -eq $relData) {
-    Write-Host "=> إنشاء الإصدار كمسودة أولية (Draft Release) لمنع وصول المستخدمين لملفات غير مكتملة..."
-    $ghCreateArgs = @(
-        'release', 'create', $targetTag,
-        '--repo', 'aymankhattab41/Nateq',
-        '--title', "Lord TTS $targetVersion",
-        '--notes', $releaseNotes,
-        '--draft'
+function Publish-ReleaseToRepo {
+    param(
+        [Parameter(Mandatory = $true)][string]$Repo,
+        [Parameter(Mandatory = $true)][string]$Tag,
+        [Parameter(Mandatory = $true)][string]$Version,
+        [Parameter(Mandatory = $true)][string]$Notes,
+        [Parameter(Mandatory = $true)][string[]]$ApkFiles,
+        [Parameter(Mandatory = $true)][hashtable]$HashDict
     )
-    $createOut = & gh @ghCreateArgs 2>&1 | ForEach-Object { "$_" }
-    if ($LASTEXITCODE -ne 0) {
-        throw "فشل إنشاء مسودة الإصدار $targetTag على GitHub: $(($createOut | Out-String).Trim())"
-    }
-    $relViewJson = & gh release view $targetTag --repo aymankhattab41/Nateq --json id,isDraft,assets,tagName
-    $relData = $relViewJson | ConvertFrom-Json
-} else {
-    Write-Host "=> الإصدار $targetTag موجود مسبقاً (Draft=$($relData.isDraft))."
-}
 
-function Get-RemoteReleaseAssets {
-    param([string]$Tag)
-    $viewOut = & gh release view $Tag --repo aymankhattab41/Nateq --json assets 2>$null
-    if ($LASTEXITCODE -eq 0 -and $viewOut) {
-        return @(($viewOut | ConvertFrom-Json).assets)
-    }
-    return @()
-}
-
-# تنظيف أي مرفقات معلقة أو تالفة في حالة starter أو بحجم صفري
-Write-Host "=> فحص وتنظيف المرفقات المعلقة (starter/0 bytes)..."
-$prevEfGh = $ErrorActionPreference
-$ErrorActionPreference = 'Continue'
-try {
-    $existingAssets = Get-RemoteReleaseAssets $targetTag
-    foreach ($a in $existingAssets) {
-        if ($a.state -eq 'starter' -or $a.size -eq 0) {
-            $numId = Split-Path -Leaf $a.apiUrl
-            Write-Warning "حذف مرفق معلق أو غير مكتمل: $($a.name) (id=$numId, state=$($a.state))"
-            & gh api -X DELETE "repos/aymankhattab41/Nateq/releases/assets/$numId" | Out-Null
-        }
-    }
-} finally {
-    $ErrorActionPreference = $prevEfGh
-}
-
-# رفع كافة ملفات APK المطلوبة مع إعادة المحاولة
-foreach ($apkPath in $targetApkFiles) {
-    $apkLeaf = Split-Path -Leaf $apkPath
-    $apkLocalSize = (Get-Item -LiteralPath $apkPath).Length
-    
-    # فحص ما إذا كان المرفق مرفوعاً بالفعل بحجم مطابق
-    $needsUpload = $true
+    Write-Host "=> التحقق من حالة الإصدار $Tag على GitHub ($Repo)..."
     $prevEfGh = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $curAssets = Get-RemoteReleaseAssets $targetTag
-        $matching = $curAssets | Where-Object { $_.name -eq $apkLeaf -and $_.state -eq 'uploaded' -and $_.size -eq $apkLocalSize }
-        if ($null -ne $matching) {
-            Write-Host "=> المرفق $apkLeaf موجود مسبقاً بحجم سليم ($apkLocalSize بايت)."
-            $needsUpload = $false
+        $relViewJson = & gh release view $Tag --repo $Repo --json id,isDraft,assets,tagName 2>$null
+        $relData = if ($LASTEXITCODE -eq 0 -and $relViewJson) { $relViewJson | ConvertFrom-Json } else { $null }
+    } finally {
+        $ErrorActionPreference = $prevEfGh
+    }
+
+    if ($null -eq $relData) {
+        Write-Host "=> إنشاء الإصدار كمسودة أولية (Draft Release) في $Repo لمنع وصول ملفات غير مكتملة..."
+        $ghCreateArgs = @(
+            'release', 'create', $Tag,
+            '--repo', $Repo,
+            '--title', "Lord TTS $Version",
+            '--notes', $Notes,
+            '--draft'
+        )
+        $createOut = & gh @ghCreateArgs 2>&1 | ForEach-Object { "$_" }
+        if ($LASTEXITCODE -ne 0) {
+            throw "فشل إنشاء مسودة الإصدار $Tag على $Repo : $(($createOut | Out-String).Trim())"
+        }
+        $relViewJson = & gh release view $Tag --repo $Repo --json id,isDraft,assets,tagName
+        $relData = $relViewJson | ConvertFrom-Json
+    } else {
+        Write-Host "=> الإصدار $Tag موجود مسبقاً في $Repo (Draft=$($relData.isDraft))."
+    }
+
+    function Get-RemoteReleaseAssets {
+        param([string]$AssetTag, [string]$AssetRepo)
+        $prevEfAssets = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $viewOut = & gh release view $AssetTag --repo $AssetRepo --json assets 2>$null
+            $viewExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEfAssets
+        }
+        if ($viewExit -eq 0 -and $viewOut) {
+            return @(($viewOut | ConvertFrom-Json).assets)
+        }
+        return @()
+    }
+
+    # تنظيف أي مرفقات معلقة أو تالفة في حالة starter أو بحجم صفري
+    Write-Host "=> فحص وتنظيف المرفقات المعلقة (starter/0 bytes) في $Repo..."
+    $prevEfGh = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $existingAssets = Get-RemoteReleaseAssets -AssetTag $Tag -AssetRepo $Repo
+        foreach ($a in $existingAssets) {
+            if ($a.state -eq 'starter' -or $a.size -eq 0) {
+                $numId = Split-Path -Leaf $a.apiUrl
+                Write-Warning "حذف مرفق معلق أو غير مكتمل: $($a.name) (id=$numId, state=$($a.state))"
+                & gh api -X DELETE "repos/$Repo/releases/assets/$numId" | Out-Null
+            }
         }
     } finally {
         $ErrorActionPreference = $prevEfGh
     }
 
-    if ($needsUpload) {
-        Write-Host "=> رفع المرفق $apkLeaf..."
-        $upOut = & gh release upload $targetTag $apkPath --repo aymankhattab41/Nateq --clobber 2>&1 | ForEach-Object { "$_" }
-        if ($LASTEXITCODE -ne 0) {
-            throw "فشل رفع المرفق $apkLeaf إلى GitHub: $(($upOut | Out-String).Trim())"
-        }
-    }
-}
-
-# التحقق الصارم من كافة المرفقات المرفوعة (تنزيل موثق + فحص الحجم و SHA-256) قبل النشر
-Write-Host "=> التحقق الصارم من سلامة كافة المرفقات المرفوعة وتطابق SHA-256..."
-$verifyTempDir = Join-Path ([System.IO.Path]::GetTempPath()) "nateq_verify_$targetTag"
-if (-not (Test-Path -LiteralPath $verifyTempDir)) {
-    New-Item -ItemType Directory -Path $verifyTempDir -Force | Out-Null
-}
-
-try {
-    $finalAssets = Get-RemoteReleaseAssets $targetTag
-
-    foreach ($apkPath in $targetApkFiles) {
+    # رفع كافة ملفات APK المطلوبة مع إعادة المحاولة
+    foreach ($apkPath in $ApkFiles) {
         $apkLeaf = Split-Path -Leaf $apkPath
         $apkLocalSize = (Get-Item -LiteralPath $apkPath).Length
-        $apkLocalHash = $apkHashDict[$apkLeaf]
 
-        $remoteAsset = $finalAssets | Where-Object { $_.name -eq $apkLeaf }
-        if ($null -eq $remoteAsset) {
-            throw "فشل التحقق: المرفق $apkLeaf غير مدرج في مرفقات الإصدار على GitHub"
-        }
-        if ($remoteAsset.state -ne 'uploaded') {
-            throw "فشل التحقق: المرفق $apkLeaf ليس في حالة uploaded (حالته الحالية: $($remoteAsset.state))"
-        }
-        if ($remoteAsset.size -ne $apkLocalSize) {
-            throw "فشل التحقق: حجم $apkLeaf على GitHub ($($remoteAsset.size)) لا يطابق المحلي ($apkLocalSize)"
-        }
-
-        # تنزيل الملف المرفوع والتحقق من بصمة SHA-256 الفعلية عبر API الموثق
-        Write-Host "=> تنزيل $apkLeaf للتحقق من البصمة الرقمية..."
-        $downloadedFile = Join-Path $verifyTempDir $apkLeaf
-        $ghToken = (& gh auth token 2>$null).Trim()
-        $downloadUrl = if ($remoteAsset.apiUrl) { $remoteAsset.apiUrl } else { "https://api.github.com/repos/aymankhattab41/Nateq/releases/assets/$($remoteAsset.id)" }
-        & curl.exe -s -L -H "Authorization: Bearer $ghToken" -H "Accept: application/octet-stream" $downloadUrl -o $downloadedFile
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $downloadedFile)) {
-            throw "فشل تنزيل $apkLeaf للتحقق عبر API الموثق"
+        $needsUpload = $true
+        $prevEfGh = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $curAssets = Get-RemoteReleaseAssets -AssetTag $Tag -AssetRepo $Repo
+            $matching = $curAssets | Where-Object { $_.name -eq $apkLeaf -and $_.state -eq 'uploaded' -and $_.size -eq $apkLocalSize }
+            if ($null -ne $matching) {
+                Write-Host "=> المرفق $apkLeaf موجود مسبقاً في $Repo بحجم سليم ($apkLocalSize بايت)."
+                $needsUpload = $false
+            }
+        } finally {
+            $ErrorActionPreference = $prevEfGh
         }
 
-        $downloadedHash = (Get-FileHash -LiteralPath $downloadedFile -Algorithm SHA256).Hash.ToLowerInvariant()
-        Remove-Item -LiteralPath $downloadedFile -Force -ErrorAction SilentlyContinue
-
-        if ($downloadedHash -ne $apkLocalHash) {
-            throw "عدم تطابق SHA-256 في المرفق $apkLeaf! (المحلي: $apkLocalHash، المرفوع: $downloadedHash)"
+        if ($needsUpload) {
+            Write-Host "=> رفع المرفق $apkLeaf إلى $Repo..."
+            $upOut = & gh release upload $Tag $apkPath --repo $Repo --clobber 2>&1 | ForEach-Object { "$_" }
+            if ($LASTEXITCODE -ne 0) {
+                throw "فشل رفع المرفق $apkLeaf إلى $Repo : $(($upOut | Out-String).Trim())"
+            }
         }
-        Write-Host "=> المرفق $apkLeaf سليم ومطابق تماماً (SHA-256: $downloadedHash)."
     }
-} catch {
-    Write-Error "فشل التحقق من مرفقات الإصدار. سيبقى الإصدار كمسودة (Draft) ولن يُنشر للمستخدمين."
-    throw
-} finally {
-    Remove-Item -LiteralPath $verifyTempDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    # التحقق الصارم من كافة المرفقات المرفوعة (تنزيل موثق + فحص الحجم و SHA-256) قبل النشر
+    Write-Host "=> التحقق الصارم من سلامة كافة المرفقات المرفوعة وتطابق SHA-256 في $Repo..."
+    $safeRepo = $Repo.Replace('/', '_')
+    $verifyTempDir = Join-Path ([System.IO.Path]::GetTempPath()) "nateq_verify_${safeRepo}_$Tag"
+    if (-not (Test-Path -LiteralPath $verifyTempDir)) {
+        New-Item -ItemType Directory -Path $verifyTempDir -Force | Out-Null
+    }
+
+    try {
+        $finalAssets = Get-RemoteReleaseAssets -AssetTag $Tag -AssetRepo $Repo
+
+        foreach ($apkPath in $ApkFiles) {
+            $apkLeaf = Split-Path -Leaf $apkPath
+            $apkLocalSize = (Get-Item -LiteralPath $apkPath).Length
+            $apkLocalHash = $HashDict[$apkLeaf]
+
+            $remoteAsset = $finalAssets | Where-Object { $_.name -eq $apkLeaf }
+            if ($null -eq $remoteAsset) {
+                throw "فشل التحقق: المرفق $apkLeaf غير مدرج في مرفقات الإصدار على $Repo"
+            }
+            if ($remoteAsset.state -ne 'uploaded') {
+                throw "فشل التحقق: المرفق $apkLeaf ليس في حالة uploaded في $Repo (حالته الحالية: $($remoteAsset.state))"
+            }
+            if ($remoteAsset.size -ne $apkLocalSize) {
+                throw "فشل التحقق: حجم $apkLeaf على $Repo ($($remoteAsset.size)) لا يطابق المحلي ($apkLocalSize)"
+            }
+
+            Write-Host "=> تنزيل $apkLeaf من $Repo للتحقق من البصمة الرقمية..."
+            $downloadedFile = Join-Path $verifyTempDir $apkLeaf
+            $prevEfDl = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & gh release download $Tag --repo $Repo --pattern $apkLeaf --output $downloadedFile --clobber 2>$null
+                $dlExit = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevEfDl
+            }
+            if ($dlExit -ne 0 -or -not (Test-Path -LiteralPath $downloadedFile)) {
+                $ghToken = (& gh auth token 2>$null).Trim()
+                $downloadUrl = if ($remoteAsset.apiUrl) { $remoteAsset.apiUrl } else { "https://api.github.com/repos/$Repo/releases/assets/$($remoteAsset.id)" }
+                & curl.exe -s -L -H "Authorization: Bearer $ghToken" -H "Accept: application/octet-stream" $downloadUrl -o $downloadedFile
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $downloadedFile)) {
+                    throw "فشل تنزيل $apkLeaf للتحقق من $Repo"
+                }
+            }
+
+            $downloadedHash = (Get-FileHash -LiteralPath $downloadedFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            Remove-Item -LiteralPath $downloadedFile -Force -ErrorAction SilentlyContinue
+
+            if ($downloadedHash -ne $apkLocalHash) {
+                throw "عدم تطابق SHA-256 في المرفق $apkLeaf على $Repo! (المحلي: $apkLocalHash، المرفوع: $downloadedHash)"
+            }
+            Write-Host "=> المرفق $apkLeaf في $Repo سليم ومطابق تماماً (SHA-256: $downloadedHash)."
+        }
+    } catch {
+        Write-Error "فشل التحقق من مرفقات الإصدار في $Repo. سيبقى الإصدار كمسودة (Draft) ولن يُنشر للمستخدمين."
+        throw
+    } finally {
+        Remove-Item -LiteralPath $verifyTempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # نشر الإصدار وإلغاء صفة المسودة (draft=false) بعد التأكد من سلامة كافة المرفقات 100%
+    Write-Host "=> تم التحقق بنجاح 100% لكافة المرفقات في $Repo. جارٍ نشر الإصدار للعامة (draft=false)..."
+    $pubOut = & gh release edit $Tag --repo $Repo --draft=false 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) {
+        throw "فشل تحويل الإصدار $Tag إلى إصدار عام في $Repo : $(($pubOut | Out-String).Trim())"
+    }
+    Write-Host "=> تم نشر الإصدار $Version بنجاح تام على GitHub ($Repo / $Tag)."
 }
 
-# نشر الإصدار وإلغاء صفة المسودة (draft=false) بعد التأكد من سلامة كافة المرفقات 100%
-Write-Host "=> تم التحقق بنجاح 100% لكافة المرفقات. جارٍ نشر الإصدار للعامة (draft=false)..."
-$pubOut = & gh release edit $targetTag --repo aymankhattab41/Nateq --draft=false 2>&1 | ForEach-Object { "$_" }
-if ($LASTEXITCODE -ne 0) {
-    throw "فشل تحويل الإصدار $targetTag إلى إصدار عام: $(($pubOut | Out-String).Trim())"
+Publish-ReleaseToRepo -Repo $ReleaseRepo -Tag $targetTag -Version $targetVersion -Notes $releaseNotes -ApkFiles $targetApkFiles -HashDict $apkHashDict
+foreach ($extraRepo in $AdditionalReleaseRepos) {
+    if (-not [string]::IsNullOrWhiteSpace($extraRepo) -and $extraRepo -ne $ReleaseRepo) {
+        Publish-ReleaseToRepo -Repo $extraRepo -Tag $targetTag -Version $targetVersion -Notes $releaseNotes -ApkFiles $targetApkFiles -HashDict $apkHashDict
+    }
 }
-
-Write-Host "=> تم نشر الإصدار $targetVersion بنجاح تام على GitHub ($targetTag)."
 foreach ($f in $targetApkFiles) {
     Write-Host "=> الـ APK المعتمد والمنشور: $f"
 }

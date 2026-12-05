@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
 object UpdateChecker {
 
     private const val TAG = "UpdateChecker"
-    private const val REPO = "aymankhattab41/Nateq"
+    private const val REPO = "aymankhattab41/Nateq-Releases"
     private const val RELEASES_API =
         "https://api.github.com/repos/$REPO/releases/latest"
     const val APK_NAME = "nateq.apk"

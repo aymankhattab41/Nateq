@@ -752,6 +752,9 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.206 — نقل التحديثات التلقائية والإصدارات إلى مستودع Nateq-Releases العام
+  • Switched the in-app automatic update checker to the public Nateq-Releases distribution repository.
+  • Updated the release script to publish releases, upload APKs, and verify SHA-256 hashes against Nateq-Releases while keeping source code and tags in Nateq.
 1.6.205 — استبعاد الترخيص كسبب، ومتغيرات المسار وvoice_mode في عملية مضيف جديدة، وتوجيهات الصوت ومفردات المكتبة
   • Excluded licensing as root cause since all license matrix variants returned identical -25/-34 codes, and bypassed the license matrix on real speech paths.
   • Ran a four-variant loading matrix per voice (trailing slash on/off with prep_hd or omitted nSetVoiceMode) each in a restarted :engine_host process, persisting any winning choice in load.choice.
