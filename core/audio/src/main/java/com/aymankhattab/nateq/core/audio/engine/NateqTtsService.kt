@@ -54,6 +54,7 @@ import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerInstallationCache
 import com.aymankhattab.nateq.core.audio.providers.hasInstalledVoiceForLanguage
@@ -299,9 +300,10 @@ class NateqTtsService : TextToSpeechService() {
         isMs: Boolean,
         isAcapela: Boolean
     ): Boolean = when {
-        isVoc -> hasInstalledVoiceForLanguage(
-            LanguageCode.EN.tag, installedVocalizerVoicesForSpeech()
-        )
+        isVoc -> VocalizerModuleProvider.isAvailable(applicationContext) &&
+            hasInstalledVoiceForLanguage(
+                LanguageCode.EN.tag, installedVocalizerVoicesForSpeech()
+            )
         isMs -> {
             if (!NeuralEngineProvider.isAvailable(applicationContext)) {
                 false

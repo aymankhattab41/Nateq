@@ -1,5 +1,7 @@
 package com.aymankhattab.nateq.core.audio.enginehost
 
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleStatus
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -27,6 +29,9 @@ class EmbeddedEngineHostServiceTest {
 
     @Before
     fun setUp() {
+        VocalizerModuleProvider.setTestStatusOverride(
+            VocalizerModuleStatus.Available
+        )
         controller = Robolectric.buildService(
             EmbeddedEngineHostService::class.java
         ).create()
@@ -36,6 +41,8 @@ class EmbeddedEngineHostServiceTest {
 
     @After
     fun tearDown() {
+        VocalizerModuleProvider.setTestStatusOverride(null)
+        VocalizerModuleProvider.resetCache()
         controller.destroy()
     }
 

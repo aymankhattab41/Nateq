@@ -13,6 +13,7 @@ import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvide
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceManifest
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.SystemVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerInstallationCache
@@ -321,6 +322,9 @@ object VoiceResolutionPolicy {
         context: Context,
         canonLang: String
     ): List<String> = runCatching {
+        if (!VocalizerModuleProvider.isAvailable(context)) {
+            return@runCatching emptyList()
+        }
         VocalizerInstallationCache.installedVoices(context).filter {
             VisibleLanguages.normalize(it.language) == canonLang
         }.map { it.name }.distinct()

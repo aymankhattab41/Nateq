@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.210 — Moved the Vocalizer native library and clm.xmf assets into an on-demand vocalizer-engine dynamic feature module with one-shot auto-recovery while preserving user voices, reducing base APK size by ~13.5 MB
 1.6.209 — Moved Microsoft Speech (onnxruntime, TTS runtime, and core) into an on-demand neural-engine dynamic feature module, cutting base APK size by over 38 MB
 1.6.208 — رجوع مسار تحميل Acapela إلى سلوك 10765 وإيقاف كتابة ملفات .lic نهائياً
   • Disabled writing, reading, or modifying any .lic files during voice import and Acapela loading without deleting or moving any existing files.
@@ -1771,4 +1772,9 @@
     <string name="neural_module_installed">Neural speech module installed successfully</string>
     <string name="neural_module_install_failed">Failed to download neural speech module: %1$s</string>
     <string name="neural_module_download_btn">Download</string>
+    <string name="vocalizer_module_not_installed_tap_to_download">Vocalizer engine is not installed, tap to download</string>
+    <string name="vocalizer_module_downloading">Downloading Vocalizer engine module: %1$d%%</string>
+    <string name="vocalizer_module_installing">Installing Vocalizer engine module…</string>
+    <string name="vocalizer_module_installed">Vocalizer engine module installed successfully</string>
+    <string name="vocalizer_module_install_failed">Failed to download Vocalizer engine module: %1$s</string>
 </resources>

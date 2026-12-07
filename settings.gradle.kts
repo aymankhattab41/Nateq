@@ -30,5 +30,8 @@ include(":feature:settings")
 // وحدة المحرك العصبي عند الطلب (Dynamic Feature Module)
 include(":neural_engine")
 project(":neural_engine").projectDir = file("neural-engine")
+// وحدة محرك Vocalizer عند الطلب (Dynamic Feature Module)
+include(":vocalizer_engine")
+project(":vocalizer_engine").projectDir = file("vocalizer-engine")
 // وحدة Baseline Profile (Macrobenchmark) — بند د.6.1
 include(":baselineprofile")

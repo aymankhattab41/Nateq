@@ -34,6 +34,9 @@ class EnginePickerCacheTest {
     @Before
     @Suppress("DEPRECATION")
     fun setUp() {
+        VocalizerModuleProvider.setTestStatusOverride(
+            VocalizerModuleStatus.Available
+        )
         EnginePicker.invalidateCache()
         EnginePicker.nowProvider = { clock.now }
         // المزوّدات المدمجة سجلّ مفرد يبقى عبر اختبارات Robolectric
@@ -55,6 +58,8 @@ class EnginePickerCacheTest {
     /** تنظيف أي ملف مدمج تركه اختبار آخر حتى لا يختلّ عدّ الكاش. */
     @After
     fun tearDown() {
+        VocalizerModuleProvider.setTestStatusOverride(null)
+        VocalizerModuleProvider.resetCache()
         File(context.filesDir, "VocalizerEx2").deleteRecursively()
         File(context.filesDir, "AcapelaTTS").deleteRecursively()
         EnginePicker.invalidateCache()

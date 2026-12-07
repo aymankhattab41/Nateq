@@ -182,6 +182,9 @@ class VocalizerEmbeddedVoiceProvider(
      */
     override fun isConfigured(): Boolean {
         if (customVoiceDir != null) {
+            if (!VocalizerModuleProvider.isAvailable(context)) {
+                return false
+            }
             return EmbeddedStorage.inventory(
                 context,
                 EmbeddedStorage.Engine.VOCALIZER,
@@ -192,8 +195,13 @@ class VocalizerEmbeddedVoiceProvider(
         if (Looper.myLooper() == Looper.getMainLooper()) {
             if (!snapshot.isLoaded) {
                 VocalizerVoiceRepository.triggerBackgroundRefresh(context)
+                return false
             }
-            return snapshot.isConfigured
+            return snapshot.isConfigured &&
+                VocalizerModuleProvider.isAvailable(context)
+        }
+        if (!VocalizerModuleProvider.isAvailable(context)) {
+            return false
         }
         return if (snapshot.isLoaded) {
             snapshot.isConfigured
@@ -211,6 +219,15 @@ class VocalizerEmbeddedVoiceProvider(
      * تشغيله (session جديدة) إلى جاهزيته بنداءٍ واحد سريع.
      */
     private suspend fun ensureInitialized(): Boolean {
+        if (!VocalizerModuleProvider.isAvailable(context)) {
+            EngineStatusRegistry.record(
+                PROVIDER_ID,
+                EngineStatusRegistry.State.NOT_INSTALLED,
+                code = "MODULE_NOT_INSTALLED",
+                message = "محرك Vocalizer غير مثبت، اضغط للتنزيل"
+            )
+            return false
+        }
         if (cachedDataPath == null) {
             // ع٢٩-3: تُنجَز هجرة المجلد الخارجي قبل البحث.
             EmbeddedStorage.migrateExternalToInternal(

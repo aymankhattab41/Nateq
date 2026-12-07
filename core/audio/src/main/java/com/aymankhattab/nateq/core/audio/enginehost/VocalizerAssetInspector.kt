@@ -1,11 +1,14 @@
 package com.aymankhattab.nateq.core.audio.enginehost
 
 import android.content.Context
+import com.aymankhattab.nateq.core.audio.providers.DynamicModuleStorage
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleStorage
+import java.io.File
 import java.io.IOException
 
 /**
  * ع٣٨-3: فحص وتسجيل أصول assets/vocalizer/ وقيمة noCompress
- * عند بدء المضيف.
+ * عند بدء المضيف أو من مجلد الوحدة الديناميكية.
  */
 object VocalizerAssetInspector {
 
@@ -24,23 +27,31 @@ object VocalizerAssetInspector {
 
     /**
      * فحص وتسجيل محتوى assets/vocalizer/ وأحجامه والتحقق من فتح
-     * كل ملف عبر openFd (عدم الانضغاط).
+     * كل ملف عبر openFd (عدم الانضغاط) أو من تخزين الوحدة المحلي.
      */
     fun inspectAndLogAssets(
         context: Context,
         engineId: String = HostProtocol.ENGINE_VOCALIZER
     ) {
         val am = context.assets
-        val list = runCatching {
+        val assetList = runCatching {
             am.list("vocalizer")?.toList()
         }.getOrNull().orEmpty()
 
+        val assetsRoot = DynamicModuleStorage.assetsDir(
+            context,
+            VocalizerModuleStorage.SPEC
+        )
+        val localDir = File(assetsRoot, "vocalizer")
+        val localList = localDir.list()?.toList().orEmpty()
+        val combined = (assetList + localList).distinct()
+
         HostLog.i(
             engineId,
-            "=== فحص أصول assets/vocalizer/ (${list.size} ملف) ==="
+            "=== فحص أصول vocalizer (${combined.size} ملف) ==="
         )
 
-        for (file in list) {
+        for (file in assetList) {
             val path = "vocalizer/$file"
             try {
                 val afd = am.openFd(path)
@@ -58,11 +69,11 @@ object VocalizerAssetInspector {
             }
         }
 
-        val missing = EXPECTED_XMF_FILES.filter { it !in list }
+        val missing = EXPECTED_XMF_FILES.filter { it !in combined }
         if (missing.isEmpty()) {
             HostLog.i(
                 engineId,
-                "جميع ملفات .xmf السبعة الأساسية موجودة في الأصول"
+                "جميع ملفات .xmf السبعة الأساسية موجودة"
             )
         } else {
             val missingStr = missing.joinToString(", ")

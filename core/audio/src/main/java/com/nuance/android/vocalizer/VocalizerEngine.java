@@ -37,21 +37,55 @@ public class VocalizerEngine {
     public static final int DEFAULT_TEXTFORMAT = 0;
     public static final int DEFAULT_WAIT_FACTOR = 1;
 
+    private static volatile boolean sNativeLoaded = false;
+
     static {
         try {
             com.aymankhattab.nateq.core.audio.enginehost.NativeFdsanGuard
                 .INSTANCE.ensureDisabled();
             System.loadLibrary("NuanceVocalizer");
+            sNativeLoaded = true;
             String abis =
                 java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS);
             boolean is64 = android.os.Process.is64Bit();
             Log.i(TAG, "libNuanceVocalizer.so loaded; is64Bit=" + is64 +
                 ", supportedABIs=" + abis);
         } catch (UnsatisfiedLinkError e) {
-            String abis =
-                java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS);
-            Log.e(TAG, "Failed to load libNuanceVocalizer.so: " +
-                e.getMessage() + ", supportedABIs=" + abis);
+            sNativeLoaded = false;
+            Log.i(TAG, "libNuanceVocalizer.so deferred until module load");
+        }
+    }
+
+    /**
+     * يحمّل libNuanceVocalizer.so من المسار الديناميكي (GitHub) أو عبر
+     * SplitCompat / System.loadLibrary عند استخدام وحدة Play Store.
+     */
+    public static synchronized boolean ensureNativeLoaded(Context context) {
+        if (sNativeLoaded) return true;
+        try {
+            com.aymankhattab.nateq.core.audio.enginehost.NativeFdsanGuard
+                .INSTANCE.ensureDisabled();
+            if (context != null) {
+                java.io.File localLib = com.aymankhattab.nateq.core.audio
+                    .providers.VocalizerModuleProvider.nativeLibFile(context);
+                if (localLib != null && localLib.exists()) {
+                    System.load(localLib.getAbsolutePath());
+                    sNativeLoaded = true;
+                    Log.i(TAG, "Loaded local NuanceVocalizer from " +
+                        localLib.getAbsolutePath());
+                    return true;
+                }
+                com.google.android.play.core.splitcompat.SplitCompat
+                    .install(context.getApplicationContext());
+            }
+            System.loadLibrary("NuanceVocalizer");
+            sNativeLoaded = true;
+            Log.i(TAG, "Loaded NuanceVocalizer via SplitCompat/loadLibrary");
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to load libNuanceVocalizer.so dynamically: " +
+                t.getMessage(), t);
+            return false;
         }
     }
 
@@ -92,6 +126,14 @@ public class VocalizerEngine {
 
     public VocalizerEngine(Context context) {
         this.mContext = context;
+        if (!ensureNativeLoaded(context)) {
+            UnsatisfiedLinkError err = new UnsatisfiedLinkError(
+                "libNuanceVocalizer.so غير محمّلة: محرك Vocalizer غير مثبت"
+            );
+            this.mCreateError = err;
+            this.mLastError = "UnsatisfiedLinkError: " + err.getMessage();
+            return;
+        }
         try {
             createNativeEngine();
         } catch (Throwable t) {
@@ -470,8 +512,14 @@ public class VocalizerEngine {
                 start = ref.startOffset;
                 length = ref.length;
             } else {
-                File cached = copyAssetToCache(assetPath);
-                if (cached == null) {
+                File moduleFile = com.aymankhattab.nateq.core.audio
+                    .providers.VocalizerModuleProvider.assetFile(
+                        mContext, assetPath
+                    );
+                File resolved = moduleFile != null
+                    ? moduleFile
+                    : copyAssetToCache(assetPath);
+                if (resolved == null) {
                     if (VocalizerDataProvider.isOptionalUserDictionary(flat)) {
                         HostLog.i(ENGINE_ID,
                             "openAssetFile optional userdct absent: '" +
@@ -485,8 +533,8 @@ public class VocalizerEngine {
                     return null;
                 }
                 pfd = ParcelFileDescriptor.open(
-                    cached, ParcelFileDescriptor.MODE_READ_ONLY);
-                length = cached.length();
+                    resolved, ParcelFileDescriptor.MODE_READ_ONLY);
+                length = resolved.length();
             }
         } catch (IOException e) {
             HostLog.w(ENGINE_ID,

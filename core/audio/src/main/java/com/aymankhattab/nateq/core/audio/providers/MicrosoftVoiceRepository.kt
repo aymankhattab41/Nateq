@@ -147,11 +147,15 @@ object MicrosoftVoiceRepository {
         runCatching {
             val parent = marker.parentFile
             if (parent != null && parent.exists()) {
+                val prev = if (marker.exists()) marker.lastModified() else 0L
                 if (!marker.exists()) {
                     marker.createNewFile()
-                } else {
-                    marker.setLastModified(System.currentTimeMillis())
                 }
+                val next = maxOf(
+                    System.currentTimeMillis(),
+                    maxOf(EmbeddedStorage.lastBumpTime + 1L, prev + 1L)
+                )
+                marker.setLastModified(next)
             }
         }
     }

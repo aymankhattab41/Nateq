@@ -36,6 +36,8 @@ import com.aymankhattab.nateq.core.audio.providers.VocalizerCatalogItem
 import com.aymankhattab.nateq.core.audio.providers.VocalizerDownloader
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleRecovery
 import com.aymankhattab.nateq.core.audio.providers.VoiceDownloadManager
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.feature.settings.R
@@ -179,6 +181,9 @@ internal class EmbeddedEngineDownloaderController(
 
         renderVoicesList(root)
         warmAcapelaCache()
+        VocalizerModuleRecovery.consumePendingNotice()?.let { msg ->
+            Toast.makeText(root.context, msg, Toast.LENGTH_LONG).show()
+        }
     }
 
     fun refresh(root: View) {
@@ -273,27 +278,38 @@ internal class EmbeddedEngineDownloaderController(
             R.id.btn_import_acapela_voice
         )?.visibility = if (isAcapela) View.VISIBLE else View.GONE
 
-        val btnInstallNeural = root.findViewById<MaterialButton>(
+        val btnInstallModule = root.findViewById<MaterialButton>(
             R.id.btn_install_neural_module
         )
         val needNeuralModule = activeEngine == "microsoft" &&
             !NeuralEngineProvider.isAvailable(container.context)
-        btnInstallNeural?.visibility =
-            if (needNeuralModule) View.VISIBLE else View.GONE
+        val needVocalizerModule = activeEngine == "vocalizer" &&
+            !VocalizerModuleProvider.isAvailable(container.context)
+        btnInstallModule?.visibility =
+            if (needNeuralModule || needVocalizerModule) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
         if (needNeuralModule) {
-            btnInstallNeural?.setOnClickListener {
-                val act = fragment.activity
+            btnInstallModule?.setText(
+                R.string.neural_module_not_installed_tap_to_download
+            )
+            btnInstallModule?.setOnClickListener {
                 NeuralModulePromptHelper.startInstallWithProgress(
                     container.context,
-                    act
-                ) {
-                    onStatusChanged()
-                    fragment.view?.let { v ->
-                        renderEngineStatusList(v)
-                        renderVoicesList(v)
-                    }
-                    notifyCatalogChanged()
-                }
+                    fragment.activity
+                ) { refreshAfterModuleInstall() }
+            }
+        } else if (needVocalizerModule) {
+            btnInstallModule?.setText(
+                R.string.vocalizer_module_not_installed_tap_to_download
+            )
+            btnInstallModule?.setOnClickListener {
+                NeuralModulePromptHelper.startVocalizerInstallWithProgress(
+                    container.context,
+                    fragment.activity
+                ) { refreshAfterModuleInstall() }
             }
         }
 
@@ -832,10 +848,29 @@ internal class EmbeddedEngineDownloaderController(
         }
     }
 
+    private fun refreshAfterModuleInstall() {
+        onStatusChanged()
+        fragment.view?.let { v ->
+            renderEngineStatusList(v)
+            renderVoicesList(v)
+        }
+        notifyCatalogChanged()
+    }
+
     private fun confirmAndStartVocalizerDownload(
         item: VocalizerCatalogItem
     ) {
         val ctx = fragment.requireContext()
+        if (!VocalizerModuleProvider.isAvailable(ctx)) {
+            NeuralModulePromptHelper.promptOrInstallVocalizer(
+                ctx,
+                fragment.activity
+            ) {
+                refreshAfterModuleInstall()
+                confirmAndStartVocalizerDownload(item)
+            }
+            return
+        }
         // ع٤٢-2: المكتبة الأصلية مبنية أيضاً لـ armeabi-v7a، فلم يعد
         // هناك حظر على 32-بت. يُمنع فقط جهازٌ بلا أي معمارية ARM مدعومة.
         if (!VocalizerAbiEligibility.isDownloadAllowed(
@@ -936,6 +971,17 @@ internal class EmbeddedEngineDownloaderController(
     }
 
     private fun previewVocalizerVoice(item: VocalizerCatalogItem) {
+        val ctx = fragment.requireContext()
+        if (!VocalizerModuleProvider.isAvailable(ctx)) {
+            NeuralModulePromptHelper.promptOrInstallVocalizer(
+                ctx,
+                fragment.activity
+            ) {
+                refreshAfterModuleInstall()
+                previewVocalizerVoice(item)
+            }
+            return
+        }
         val sampleText = if (LanguageCode.isArabic(item.locale.language)) {
             "مرحباً بك، هذا نموذج صوت تجريبي " +
                 "لمحرك فوكالايزر المدمج."
@@ -1241,12 +1287,7 @@ internal class EmbeddedEngineDownloaderController(
         val ctx = fragment.requireContext()
         if (!NeuralEngineProvider.isAvailable(ctx)) {
             NeuralModulePromptHelper.promptOrInstall(ctx, fragment.activity) {
-                onStatusChanged()
-                fragment.view?.let { v ->
-                    renderEngineStatusList(v)
-                    renderVoicesList(v)
-                }
-                notifyCatalogChanged()
+                refreshAfterModuleInstall()
             }
             return
         }
@@ -1287,12 +1328,7 @@ internal class EmbeddedEngineDownloaderController(
         val ctx = fragment.requireContext()
         if (!NeuralEngineProvider.isAvailable(ctx)) {
             NeuralModulePromptHelper.promptOrInstall(ctx, fragment.activity) {
-                onStatusChanged()
-                fragment.view?.let { v ->
-                    renderEngineStatusList(v)
-                    renderVoicesList(v)
-                }
-                notifyCatalogChanged()
+                refreshAfterModuleInstall()
             }
             return
         }
@@ -1387,9 +1423,16 @@ internal class EmbeddedEngineDownloaderController(
             val msMissingModule =
                 entry.id == MicrosoftEmbeddedVoiceProvider.PROVIDER_ID &&
                     !NeuralEngineProvider.isAvailable(ctx)
+            val vocMissingModule =
+                entry.id == VocalizerEmbeddedVoiceProvider.PROVIDER_ID &&
+                    !VocalizerModuleProvider.isAvailable(ctx)
             val baseLabel = if (msMissingModule) {
                 ctx.getString(
                     R.string.neural_module_not_installed_tap_to_download
+                )
+            } else if (vocMissingModule) {
+                ctx.getString(
+                    R.string.vocalizer_module_not_installed_tap_to_download
                 )
             } else if (
                 entry.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
@@ -1426,14 +1469,12 @@ internal class EmbeddedEngineDownloaderController(
                     NeuralModulePromptHelper.promptOrInstall(
                         ctx,
                         fragment.activity
-                    ) {
-                        onStatusChanged()
-                        fragment.view?.let { v ->
-                            renderEngineStatusList(v)
-                            renderVoicesList(v)
-                        }
-                        notifyCatalogChanged()
-                    }
+                    ) { refreshAfterModuleInstall() }
+                } else if (vocMissingModule) {
+                    NeuralModulePromptHelper.promptOrInstallVocalizer(
+                        ctx,
+                        fragment.activity
+                    ) { refreshAfterModuleInstall() }
                 } else {
                     showEngineDetailsDialog(entry)
                 }

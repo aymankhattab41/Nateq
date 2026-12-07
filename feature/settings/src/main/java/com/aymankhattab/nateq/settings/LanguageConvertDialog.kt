@@ -11,6 +11,8 @@ import com.aymankhattab.nateq.core.audio.engine.EngineWithVoices
 import com.aymankhattab.nateq.core.audio.engine.UnavailableEngine
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.util.VoiceIdContract
 import com.aymankhattab.nateq.util.announceCompat
@@ -495,6 +497,14 @@ internal class LanguageConvertDialogController(
                 !NeuralEngineProvider.isAvailable(context)
             ) {
                 NeuralModulePromptHelper.promptOrInstall(
+                    context,
+                    context as? android.app.Activity
+                ) { onChanged() }
+            } else if (
+                enginePkg == VocalizerEmbeddedVoiceProvider.PROVIDER_ID &&
+                !VocalizerModuleProvider.isAvailable(context)
+            ) {
+                NeuralModulePromptHelper.promptOrInstallVocalizer(
                     context,
                     context as? android.app.Activity
                 ) { onChanged() }

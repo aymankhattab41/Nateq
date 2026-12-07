@@ -1,7 +1,6 @@
 package com.aymankhattab.nateq.core.audio.providers
 
 import android.content.Context
-import android.os.Process
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.aymankhattab.nateq.core.audio.enginehost.HostEngineSession
@@ -29,10 +28,7 @@ interface NeuralEngineSessionFactory {
  * مسارات التخزين المحلي لحزمة `:neural-engine` عند التنزيل من GitHub.
  */
 object NeuralEngineStorage {
-    private const val DIR_NAME = "neural_engine"
-    private const val STAGING_DIR = "neural_engine_staging"
-    private const val DEX_CACHE_DIR = "neural_engine_dex"
-    const val MODULE_APK_NAME = "module.apk"
+    const val MODULE_APK_NAME = DynamicModuleStorage.MODULE_APK_NAME
 
     private val REQUIRED_LIBS = listOf(
         "libMicrosoft.CognitiveServices.Speech.core.so",
@@ -41,47 +37,42 @@ object NeuralEngineStorage {
             "embedded.tts.runtime.so"
     )
 
-    fun baseDir(context: Context): File {
-        val root = context.applicationContext?.filesDir ?: context.filesDir
-        return File(root, DIR_NAME)
-    }
+    val SPEC = DynamicModuleSpec(
+        splitModuleName = NeuralEngineProvider.MODULE_NAME,
+        splitAltName = NeuralEngineProvider.MODULE_SPLIT_ALT,
+        storageDirName = "neural_engine",
+        stagingDirName = "neural_engine_staging",
+        backupDirName = "neural_engine_bak",
+        dexCacheDirName = "neural_engine_dex",
+        apkPrefix = "neural-engine-",
+        apkUniversal = "neural-engine.apk",
+        requiredLibs = REQUIRED_LIBS,
+        displayTitleAr = "وحدة المحرك العصبي",
+        confirmRequestCode = 42071,
+        requireModuleApk = true
+    )
 
-    fun stagingDir(context: Context): File {
-        val root = context.applicationContext?.filesDir ?: context.filesDir
-        return File(root, STAGING_DIR)
-    }
+    fun baseDir(context: Context): File =
+        DynamicModuleStorage.baseDir(context, SPEC)
+
+    fun stagingDir(context: Context): File =
+        DynamicModuleStorage.stagingDir(context, SPEC)
 
     fun moduleApk(context: Context): File =
-        File(baseDir(context), MODULE_APK_NAME)
+        DynamicModuleStorage.moduleApk(context, SPEC)
 
-    fun optimizedDexDir(context: Context): File {
-        val cache = context.applicationContext?.codeCacheDir
-            ?: context.codeCacheDir
-        return File(cache, DEX_CACHE_DIR)
-    }
+    fun optimizedDexDir(context: Context): File =
+        requireNotNull(DynamicModuleStorage.optimizedDexDir(context, SPEC))
 
-    fun processAbi(): String =
-        if (runCatching { Process.is64Bit() }.getOrDefault(true)) {
-            "arm64-v8a"
-        } else {
-            "armeabi-v7a"
-        }
+    fun processAbi(): String = DynamicModuleStorage.processAbi()
 
     fun nativeLibDir(
         context: Context,
         abi: String = processAbi()
-    ): File = File(File(baseDir(context), "lib"), abi)
+    ): File = DynamicModuleStorage.nativeLibDir(context, SPEC, abi)
 
-    fun hasCompleteLocalModule(context: Context): Boolean {
-        val apk = moduleApk(context)
-        if (!apk.isFile || apk.length() <= 0L) return false
-        val libDir = nativeLibDir(context)
-        if (!libDir.isDirectory) return false
-        return REQUIRED_LIBS.all { name ->
-            val f = File(libDir, name)
-            f.isFile && f.length() > 0L
-        }
-    }
+    fun hasCompleteLocalModule(context: Context): Boolean =
+        DynamicModuleStorage.hasCompleteLocalModule(context, SPEC)
 }
 
 /**

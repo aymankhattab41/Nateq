@@ -19,7 +19,7 @@ android {
     namespace = "com.aymankhattab.nateq"
     // أندرويد 17 = API 37 (المنصة المستهدفة بالتحديث الأخير)
     compileSdk = 37
-    dynamicFeatures += setOf(":neural_engine")
+    dynamicFeatures += setOf(":neural_engine", ":vocalizer_engine")
 
     val targetAbi = providers.gradleProperty("targetAbi").orNull
         ?.trim()

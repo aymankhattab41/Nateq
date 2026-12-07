@@ -16,6 +16,7 @@ import com.aymankhattab.nateq.core.audio.announcement.EventLoudnessPolicy
 import com.aymankhattab.nateq.core.audio.announcement.TimeAnnouncementManager
 import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
 import com.aymankhattab.nateq.core.audio.providers.EnginePicker
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleRecovery
 import com.aymankhattab.nateq.core.common.AppDispatchers
 import com.aymankhattab.nateq.core.data.LegacySherpaMigrator
 import com.aymankhattab.nateq.core.data.SettingsRepository
@@ -210,6 +211,12 @@ class NateqApplication : Application(), AnnouncementAppContext {
                     ProtectedAppManager.checkAndRestore(
                         applicationContext, "app_create"
                     )
+                }
+                runCatching {
+                    VocalizerModuleRecovery
+                        .checkAndTriggerAutoReinstallIfNeeded(
+                            applicationContext
+                        )
                 }
             }
         }

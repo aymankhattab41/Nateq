@@ -5,6 +5,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerInstallationCache
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleStatus
 import com.aymankhattab.nateq.core.common.VisibleEngines
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import org.junit.After
@@ -33,6 +35,9 @@ class VoiceResolutionPolicyRepairTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        VocalizerModuleProvider.setTestStatusOverride(
+            VocalizerModuleStatus.Available
+        )
         VisibleEngines.resetForTest()
         VocalizerInstallationCache.resetForTest()
         VoiceResolutionPolicy.resetRepairLogForTest()
@@ -49,6 +54,8 @@ class VoiceResolutionPolicyRepairTest {
 
     @After
     fun tearDown() {
+        VocalizerModuleProvider.setTestStatusOverride(null)
+        VocalizerModuleProvider.resetCache()
         VisibleEngines.resetForTest()
         VocalizerInstallationCache.resetForTest()
         EmbeddedStorage.baseDir(

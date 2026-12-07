@@ -205,6 +205,8 @@
 -keep class com.aymankhattab.nateq.core.audio.engine.EnginePerformanceCounters { *; }
 -keep class com.aymankhattab.nateq.core.audio.engine.EnginePerformanceCounters$* { *; }
 -keep class com.aymankhattab.nateq.core.audio.providers.NeuralEngine* { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.DynamicModule* { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.VocalizerModule* { *; }
 -keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog { *; }
 -keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog$* { *; }
 -keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftCatalogItem { *; }

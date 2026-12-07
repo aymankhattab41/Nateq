@@ -762,6 +762,7 @@
     <string name="read_later_back">رجوع</string>
     <string name="read_later_item_actions_title">إجراءات النص</string>
     <string name="changelog_text">
+1.6.210 — نقل محرك Vocalizer وملف clm.xmf إلى وحدة vocalizer-engine عند الطلب مع التنزيل التلقائي عند الفقدان دون مساس بأصوات المستخدم، مما قلّص الحزمة الأساسية بنحو 13.5 ميجابايت
 1.6.209 — نقل محرك Microsoft Speech (onnxruntime والنواة) إلى وحدة neural-engine عند الطلب لتقليص حجم الحزمة الأساسية بأكثر من 38 ميجابايت
 1.6.208 — رجوع مسار تحميل Acapela إلى سلوك 10765 وإيقاف كتابة ملفات .lic نهائياً
    • إيقاف كتابة أو تعديل أو قراءة أي ملف .lic نهائياً في مسار الاستيراد والتحميل دون حذف أو نقل أي ملف موجود.
@@ -1773,4 +1774,9 @@
     <string name="neural_module_installed">تم تثبيت وحدة الصوت العصبي بنجاح</string>
     <string name="neural_module_install_failed">تعذر تنزيل وحدة الصوت العصبي: %1$s</string>
     <string name="neural_module_download_btn">تنزيل</string>
+    <string name="vocalizer_module_not_installed_tap_to_download">محرك Vocalizer غير مثبت، اضغط للتنزيل</string>
+    <string name="vocalizer_module_downloading">جارٍ تنزيل وحدة محرك Vocalizer: %1$d%%</string>
+    <string name="vocalizer_module_installing">جارٍ تثبيت وحدة محرك Vocalizer…</string>
+    <string name="vocalizer_module_installed">تم تثبيت وحدة محرك Vocalizer بنجاح</string>
+    <string name="vocalizer_module_install_failed">تعذر تنزيل وحدة محرك Vocalizer: %1$s</string>
 </resources>

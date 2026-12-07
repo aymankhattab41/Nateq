@@ -9,7 +9,7 @@ val arm64Dir = rootProject.file(
     "core/audio/src/main/jniLibs/arm64-v8a"
 )
 val arm32Vocalizer = rootProject.file(
-    "core/audio/src/main/jniLibs/armeabi-v7a/libNuanceVocalizer.so"
+    "vocalizer-engine/src/main/jniLibs/armeabi-v7a/libNuanceVocalizer.so"
 )
 val vendorArm64Libs = listOf(
     "libalclog.so",

@@ -220,6 +220,12 @@ class UpdateCheckerReleaseStateTest {
                 "browser_download_url": "https://example.com/neural.apk"
               },
               {
+                "name": "vocalizer-engine-arm64-v8a.apk",
+                "state": "uploaded",
+                "size": 12000000,
+                "browser_download_url": "https://example.com/vocalizer.apk"
+              },
+              {
                 "name": "nateq-arm64-v8a.apk",
                 "state": "uploaded",
                 "size": 34000000,

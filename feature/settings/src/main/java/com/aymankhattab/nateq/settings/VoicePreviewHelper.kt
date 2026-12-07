@@ -30,6 +30,7 @@ import com.aymankhattab.nateq.core.audio.providers.EmbeddedProviders
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.isKnownVocalizerVoiceName
 import com.aymankhattab.nateq.core.audio.providers.VoiceDescriptor
 import com.aymankhattab.nateq.core.audio.providers.VoiceProvider
@@ -737,13 +738,19 @@ internal class VoicePreviewHelper(private val context: Context) {
             } else {
                 HostProtocol.ENGINE_VOCALIZER
             }
-            if (canon == HostProtocol.ENGINE_MICROSOFT &&
-                !NeuralEngineProvider.isAvailable(context)
-            ) {
-                val msg = context.getString(
+            val missingMsgRes = when {
+                canon == HostProtocol.ENGINE_MICROSOFT &&
+                    !NeuralEngineProvider.isAvailable(context) ->
                     com.aymankhattab.nateq.feature.settings.R.string
                         .neural_module_not_installed_tap_to_download
-                )
+                canon == HostProtocol.ENGINE_VOCALIZER &&
+                    !VocalizerModuleProvider.isAvailable(context) ->
+                    com.aymankhattab.nateq.feature.settings.R.string
+                        .vocalizer_module_not_installed_tap_to_download
+                else -> null
+            }
+            if (missingMsgRes != null) {
+                val msg = context.getString(missingMsgRes)
                 com.aymankhattab.nateq.util.ToastDebouncer.show(
                     context,
                     msg,

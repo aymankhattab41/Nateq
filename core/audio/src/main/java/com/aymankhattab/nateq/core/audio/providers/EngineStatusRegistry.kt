@@ -424,6 +424,18 @@ object EngineStatusRegistry {
             )
         }
 
+        if (storageEngine == EmbeddedStorage.Engine.VOCALIZER &&
+            !VocalizerModuleProvider.isAvailable(context)
+        ) {
+            return EngineStatus(
+                engineId = norm,
+                state = State.NOT_INSTALLED,
+                code = "MODULE_NOT_INSTALLED",
+                lastError = "محرك Vocalizer غير مثبت، اضغط للتنزيل",
+                updatedAt = nowProvider()
+            )
+        }
+
         val hasVoices = if (storageEngine != null) {
             EmbeddedStorage.inventory(context, storageEngine)
                 .isCompleteVoicePresent

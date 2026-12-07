@@ -26,6 +26,9 @@ class EmbeddedStorageInventoryTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        VocalizerModuleProvider.setTestStatusOverride(
+            VocalizerModuleStatus.Available
+        )
         EngineStatusRegistry.setFilesDir(context.filesDir)
         EngineStatusRegistry.clear()
         EngineStatusRegistry.nowProvider = { System.currentTimeMillis() }
@@ -35,6 +38,8 @@ class EmbeddedStorageInventoryTest {
 
     @After
     fun tearDown() {
+        VocalizerModuleProvider.setTestStatusOverride(null)
+        VocalizerModuleProvider.resetCache()
         EngineStatusRegistry.clear()
         EngineStatusRegistry.nowProvider = { System.currentTimeMillis() }
         EmbeddedStorage.resetBumpTimeForTest(0L)

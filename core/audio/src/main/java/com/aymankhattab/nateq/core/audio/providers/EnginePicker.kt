@@ -204,9 +204,10 @@ object EnginePicker {
     ) {
         val configured = when (providerId) {
             VocalizerEmbeddedVoiceProvider.PROVIDER_ID ->
-                EmbeddedStorage.inventory(
-                    context, EmbeddedStorage.Engine.VOCALIZER
-                ).isCompleteVoicePresent
+                VocalizerModuleProvider.isAvailable(context) &&
+                    EmbeddedStorage.inventory(
+                        context, EmbeddedStorage.Engine.VOCALIZER
+                    ).isCompleteVoicePresent
             MicrosoftEmbeddedVoiceProvider.PROVIDER_ID ->
                 NeuralEngineProvider.isAvailable(context) &&
                     EmbeddedStorage.inventory(

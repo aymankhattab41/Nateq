@@ -29,7 +29,9 @@ import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvide
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerDownloader
+import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import com.aymankhattab.nateq.core.common.AppDispatchers
 import com.aymankhattab.nateq.core.common.VisibleEngines
 import com.aymankhattab.nateq.core.common.VisibleLanguages
@@ -366,6 +368,20 @@ internal class CategoryVoicePanelController(
                     ) {
                         val ctx = fragment.requireContext()
                         NeuralModulePromptHelper.promptOrInstall(
+                            ctx,
+                            fragment.activity
+                        ) {
+                            refreshVoiceSpinner(engine.packageName)
+                        }
+                    } else if (engine != null &&
+                        engine.packageName ==
+                        VocalizerEmbeddedVoiceProvider.PROVIDER_ID &&
+                        !VocalizerModuleProvider.isAvailable(
+                            fragment.requireContext()
+                        )
+                    ) {
+                        val ctx = fragment.requireContext()
+                        NeuralModulePromptHelper.promptOrInstallVocalizer(
                             ctx,
                             fragment.activity
                         ) {

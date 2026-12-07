@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Lord TTS</string>
     <string name="title_neural_engine">المحرك العصبي</string>
+    <string name="title_vocalizer_engine">محرك Vocalizer</string>
 </resources>

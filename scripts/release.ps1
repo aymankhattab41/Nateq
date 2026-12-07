@@ -392,6 +392,7 @@ try {
         $ErrorActionPreference = $prevEfGradle
     }
     $neuralApkDir = Join-Path $repoRoot 'neural-engine\build\outputs\apk\release'
+    $vocalizerApkDir = Join-Path $repoRoot 'vocalizer-engine\build\outputs\apk\release'
     $stagedDir = Join-Path $repoRoot 'app\build\outputs\apk\release_staged'
     if (Test-Path -LiteralPath $stagedDir) {
         Remove-Item -LiteralPath $stagedDir -Recurse -Force
@@ -399,12 +400,32 @@ try {
     New-Item -ItemType Directory -Path $stagedDir -Force | Out-Null
 
     $buildMatrix = @(
-        @{ Abi = 'arm64-v8a'; BaseName = 'nateq-arm64-v8a.apk'; NeuralName = 'neural-engine-arm64-v8a.apk' },
-        @{ Abi = 'armeabi-v7a'; BaseName = 'nateq-armeabi-v7a.apk'; NeuralName = 'neural-engine-armeabi-v7a.apk' },
-        @{ Abi = $null; BaseName = 'nateq.apk'; NeuralName = 'neural-engine.apk' }
+        @{
+            Abi = 'arm64-v8a'
+            BaseName = 'nateq-arm64-v8a.apk'
+            NeuralName = 'neural-engine-arm64-v8a.apk'
+            VocalizerName = 'vocalizer-engine-arm64-v8a.apk'
+        },
+        @{
+            Abi = 'armeabi-v7a'
+            BaseName = 'nateq-armeabi-v7a.apk'
+            NeuralName = 'neural-engine-armeabi-v7a.apk'
+            VocalizerName = 'vocalizer-engine-armeabi-v7a.apk'
+        },
+        @{
+            Abi = $null
+            BaseName = 'nateq.apk'
+            NeuralName = 'neural-engine.apk'
+            VocalizerName = 'vocalizer-engine.apk'
+        }
     )
     foreach ($entry in $buildMatrix) {
-        $gradleArgs = @(':app:assembleRelease', ':neural_engine:assembleRelease', '--console=plain')
+        $gradleArgs = @(
+            ':app:assembleRelease',
+            ':neural_engine:assembleRelease',
+            ':vocalizer_engine:assembleRelease',
+            '--console=plain'
+        )
         if ($entry.Abi) {
             $gradleArgs += "-PtargetAbi=$($entry.Abi)"
         }
@@ -421,14 +442,19 @@ try {
         }
         $builtBase = Join-Path $apkDir $entry.BaseName
         $builtNeural = Join-Path $neuralApkDir 'neural_engine-release.apk'
+        $builtVocalizer = Join-Path $vocalizerApkDir 'vocalizer_engine-release.apk'
         if (-not (Test-Path -LiteralPath $builtBase)) {
             throw "ملف APK الأساسي مفقود بعد البناء: $builtBase"
         }
         if (-not (Test-Path -LiteralPath $builtNeural)) {
             throw "ملف APK وحدة المحرك العصبي مفقود بعد البناء: $builtNeural"
         }
+        if (-not (Test-Path -LiteralPath $builtVocalizer)) {
+            throw "ملف APK وحدة Vocalizer مفقود بعد البناء: $builtVocalizer"
+        }
         Copy-Item -LiteralPath $builtBase -Destination (Join-Path $stagedDir $entry.BaseName) -Force
         Copy-Item -LiteralPath $builtNeural -Destination (Join-Path $stagedDir $entry.NeuralName) -Force
+        Copy-Item -LiteralPath $builtVocalizer -Destination (Join-Path $stagedDir $entry.VocalizerName) -Force
     }
     foreach ($entry in $buildMatrix) {
         Copy-Item -LiteralPath (Join-Path $stagedDir $entry.BaseName) -Destination (Join-Path $apkDir $entry.BaseName) -Force
@@ -437,8 +463,9 @@ try {
     Pop-Location
 }
 
-# ناتج البناء صار APK مستقلاً لكل معمارية (nateq-<abi>.apk و neural-engine-<abi>.apk)
-# بالإضافة للمرفق العام (nateq.apk و neural-engine.apk).
+# ناتج البناء صار APK مستقلاً لكل معمارية
+# (nateq-<abi>.apk و neural-engine-<abi>.apk و vocalizer-engine-<abi>.apk)
+# بالإضافة للمرفق العام (nateq.apk و neural-engine.apk و vocalizer-engine.apk).
 # تحقق صارم من كافة المخرجات الإلزامية قبل الشروع في أي نشر.
 $expectedApkNames = @(
     'nateq-arm64-v8a.apk',
@@ -446,7 +473,10 @@ $expectedApkNames = @(
     'nateq.apk',
     'neural-engine-arm64-v8a.apk',
     'neural-engine-armeabi-v7a.apk',
-    'neural-engine.apk'
+    'neural-engine.apk',
+    'vocalizer-engine-arm64-v8a.apk',
+    'vocalizer-engine-armeabi-v7a.apk',
+    'vocalizer-engine.apk'
 )
 $targetApkFiles = @()
 foreach ($apkName in $expectedApkNames) {
@@ -455,18 +485,24 @@ foreach ($apkName in $expectedApkNames) {
         throw "ملف APK إلزامي مفقود بعد البناء: $apkName في $stagedDir"
     }
     $apkInfo = Get-Item -LiteralPath $apkPath
-    if ($apkInfo.Length -lt 10000000) { # 10MB كحد أدنى
+    $minBytes = if ($apkName -like 'vocalizer-engine*') { 5000000 } else { 10000000 }
+    if ($apkInfo.Length -lt $minBytes) {
         throw "حجم الـ APK غير طبيعي أو تالف: $apkName ($($apkInfo.Length) بايت)"
     }
 
-    # تحقق من سلامة بنية حزمة الـ APK (ملفات Manifest و Dex والمكتبات الأصلية)
+    # تحقق من سلامة بنية حزمة الـ APK (ملفات Manifest و Dex/الأصول والمكتبات الأصلية)
     $zip = $null
     try {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($apkPath)
         $hasManifest = $null -ne ($zip.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' })
-        $hasDex = $null -ne ($zip.Entries | Where-Object { $_.FullName -like '*.dex' })
-        if (-not $hasManifest -or -not $hasDex) {
-            throw "ملف $apkName تالف ولا يحتوي على AndroidManifest.xml أو classes.dex"
+        $isVocalizer = $apkName -like 'vocalizer-engine*'
+        $hasDexOrClm = if ($isVocalizer) {
+            $null -ne ($zip.Entries | Where-Object { $_.FullName -eq 'assets/vocalizer/clm.xmf' })
+        } else {
+            $null -ne ($zip.Entries | Where-Object { $_.FullName -like '*.dex' })
+        }
+        if (-not $hasManifest -or -not $hasDexOrClm) {
+            throw "ملف $apkName تالف ولا يحتوي على AndroidManifest.xml أو المحتوى المطلوب"
         }
         if ($apkName -match 'arm64-v8a') {
             $hasSo = $null -ne ($zip.Entries | Where-Object { $_.FullName -like 'lib/arm64-v8a/*.so' })

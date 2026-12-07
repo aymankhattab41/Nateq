@@ -13,6 +13,7 @@ import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
+import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintStream
@@ -106,17 +107,22 @@ class EmbeddedEngineHostService : Service() {
                 return HostProtocol.error("CRASHED_LAST_RUN", detail)
             }
             val session = sessionFor(id)
-                ?: return if (id == HostProtocol.ENGINE_MICROSOFT &&
-                    !NeuralEngineProvider.isAvailable(
-                        this@EmbeddedEngineHostService
-                    )
-                ) {
-                    HostProtocol.error(
+                ?: return when {
+                    id == HostProtocol.ENGINE_MICROSOFT &&
+                        !NeuralEngineProvider.isAvailable(
+                            this@EmbeddedEngineHostService
+                        ) -> HostProtocol.error(
                         "MODULE_NOT_INSTALLED",
                         "الصوت العصبي غير مثبت، اضغط للتنزيل"
                     )
-                } else {
-                    HostProtocol.error("UNKNOWN_ENGINE", id)
+                    id == HostProtocol.ENGINE_VOCALIZER &&
+                        !VocalizerModuleProvider.isAvailable(
+                            this@EmbeddedEngineHostService
+                        ) -> HostProtocol.error(
+                        "MODULE_NOT_INSTALLED",
+                        "محرك Vocalizer غير مثبت، اضغط للتنزيل"
+                    )
+                    else -> HostProtocol.error("UNKNOWN_ENGINE", id)
                 }
             HostProtocol.writeMarker(filesDir, id, "init dir=$dir")
             val res = try {
@@ -579,7 +585,11 @@ class EmbeddedEngineHostService : Service() {
         sessions[normId]?.let { return it }
         val created = when (normId) {
             HostProtocol.ENGINE_VOCALIZER ->
-                VocalizerHostSession(this)
+                if (VocalizerModuleProvider.isAvailable(this)) {
+                    VocalizerHostSession(this)
+                } else {
+                    return null
+                }
             HostProtocol.ENGINE_MICROSOFT ->
                 NeuralEngineProvider.createSession(this) ?: return null
             HostProtocol.ENGINE_ACAPELA ->
