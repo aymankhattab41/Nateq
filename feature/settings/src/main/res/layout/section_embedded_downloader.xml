@@ -158,6 +158,17 @@
                 android:visibility="gone"
                 android:text="@string/btn_import_acapela_voice" />
 
+            <!-- تنبيه وزر تنزيل وحدة المحرك العصبي عند غيابها -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_install_neural_module"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:layout_marginBottom="8dp"
+                android:visibility="gone"
+                android:text="@string/neural_module_not_installed_tap_to_download" />
+
 
 
 

@@ -23,6 +23,7 @@ import com.aymankhattab.nateq.core.data.StartupTempSweeper
 import com.aymankhattab.nateq.nav.SettingsOpenRegistry
 import com.aymankhattab.nateq.settings.SettingsActivity
 import com.aymankhattab.nateq.util.ProcessUtils
+import com.google.android.play.core.splitcompat.SplitCompat
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +61,11 @@ class NateqApplication : Application(), AnnouncementAppContext {
     override val appScope = CoroutineScope(
         SupervisorJob() + AppDispatchers.io + appCoroutineExceptionHandler
     )
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        runCatching { SplitCompat.install(this) }
+    }
 
     override fun onCreate() {
         super.onCreate()

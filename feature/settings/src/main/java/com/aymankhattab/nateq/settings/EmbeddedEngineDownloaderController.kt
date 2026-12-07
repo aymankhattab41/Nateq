@@ -31,6 +31,7 @@ import com.aymankhattab.nateq.core.audio.providers.MicrosoftCatalogItem
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerCatalogItem
 import com.aymankhattab.nateq.core.audio.providers.VocalizerDownloader
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
@@ -271,6 +272,30 @@ internal class EmbeddedEngineDownloaderController(
         root.findViewById<MaterialButton>(
             R.id.btn_import_acapela_voice
         )?.visibility = if (isAcapela) View.VISIBLE else View.GONE
+
+        val btnInstallNeural = root.findViewById<MaterialButton>(
+            R.id.btn_install_neural_module
+        )
+        val needNeuralModule = activeEngine == "microsoft" &&
+            !NeuralEngineProvider.isAvailable(container.context)
+        btnInstallNeural?.visibility =
+            if (needNeuralModule) View.VISIBLE else View.GONE
+        if (needNeuralModule) {
+            btnInstallNeural?.setOnClickListener {
+                val act = fragment.activity
+                NeuralModulePromptHelper.startInstallWithProgress(
+                    container.context,
+                    act
+                ) {
+                    onStatusChanged()
+                    fragment.view?.let { v ->
+                        renderEngineStatusList(v)
+                        renderVoicesList(v)
+                    }
+                    notifyCatalogChanged()
+                }
+            }
+        }
 
         when (activeEngine) {
             "microsoft" -> renderMicrosoftNav(container, emptyView)
@@ -1214,6 +1239,17 @@ internal class EmbeddedEngineDownloaderController(
         item: MicrosoftCatalogItem
     ) {
         val ctx = fragment.requireContext()
+        if (!NeuralEngineProvider.isAvailable(ctx)) {
+            NeuralModulePromptHelper.promptOrInstall(ctx, fragment.activity) {
+                onStatusChanged()
+                fragment.view?.let { v ->
+                    renderEngineStatusList(v)
+                    renderVoicesList(v)
+                }
+                notifyCatalogChanged()
+            }
+            return
+        }
         val isAr = LanguageCode.isArabic(Locale.getDefault().language)
         val voiceTitle = if (isAr) item.displayNameAr else item.displayNameEn
         val engineLabel = ctx.getString(R.string.embedded_engine_microsoft)
@@ -1248,6 +1284,18 @@ internal class EmbeddedEngineDownloaderController(
     }
 
     private fun previewMicrosoftVoice(item: MicrosoftCatalogItem) {
+        val ctx = fragment.requireContext()
+        if (!NeuralEngineProvider.isAvailable(ctx)) {
+            NeuralModulePromptHelper.promptOrInstall(ctx, fragment.activity) {
+                onStatusChanged()
+                fragment.view?.let { v ->
+                    renderEngineStatusList(v)
+                    renderVoicesList(v)
+                }
+                notifyCatalogChanged()
+            }
+            return
+        }
         val sampleText = if (LanguageCode.isArabic(item.locale.language)) {
             "مرحباً بك، هذا نموذج صوت تجريبي " +
                 "لمحرك مايكروسوفت المدمج."
@@ -1336,7 +1384,14 @@ internal class EmbeddedEngineDownloaderController(
                 R.id.tv_engine_state_badge
             )
             tvName.text = entry.name
-            val baseLabel = if (
+            val msMissingModule =
+                entry.id == MicrosoftEmbeddedVoiceProvider.PROVIDER_ID &&
+                    !NeuralEngineProvider.isAvailable(ctx)
+            val baseLabel = if (msMissingModule) {
+                ctx.getString(
+                    R.string.neural_module_not_installed_tap_to_download
+                )
+            } else if (
                 entry.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
                 status?.state == EngineStatusRegistry.State.NOT_INSTALLED
             ) {
@@ -1367,7 +1422,21 @@ internal class EmbeddedEngineDownloaderController(
             tvBadge.text = stateLabel
             view.contentDescription = "${entry.name}، $stateLabel"
             view.setOnClickListener {
-                showEngineDetailsDialog(entry)
+                if (msMissingModule) {
+                    NeuralModulePromptHelper.promptOrInstall(
+                        ctx,
+                        fragment.activity
+                    ) {
+                        onStatusChanged()
+                        fragment.view?.let { v ->
+                            renderEngineStatusList(v)
+                            renderVoicesList(v)
+                        }
+                        notifyCatalogChanged()
+                    }
+                } else {
+                    showEngineDetailsDialog(entry)
+                }
             }
             container.addView(view)
         }

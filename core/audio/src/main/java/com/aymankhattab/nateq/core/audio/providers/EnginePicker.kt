@@ -208,9 +208,10 @@ object EnginePicker {
                     context, EmbeddedStorage.Engine.VOCALIZER
                 ).isCompleteVoicePresent
             MicrosoftEmbeddedVoiceProvider.PROVIDER_ID ->
-                EmbeddedStorage.inventory(
-                    context, EmbeddedStorage.Engine.MICROSOFT
-                ).isCompleteVoicePresent
+                NeuralEngineProvider.isAvailable(context) &&
+                    EmbeddedStorage.inventory(
+                        context, EmbeddedStorage.Engine.MICROSOFT
+                    ).isCompleteVoicePresent
             AcapelaEmbeddedVoiceProvider.PROVIDER_ID ->
                 EmbeddedStorage.inventory(
                     context, EmbeddedStorage.Engine.ACAPELA

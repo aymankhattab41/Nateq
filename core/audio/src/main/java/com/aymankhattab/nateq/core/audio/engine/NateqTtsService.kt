@@ -53,6 +53,7 @@ import com.aymankhattab.nateq.core.audio.providers.VoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerInstallationCache
 import com.aymankhattab.nateq.core.audio.providers.hasInstalledVoiceForLanguage
@@ -302,12 +303,16 @@ class NateqTtsService : TextToSpeechService() {
             LanguageCode.EN.tag, installedVocalizerVoicesForSpeech()
         )
         isMs -> {
-            val msBase = MicrosoftDownloader.getMicrosoftBaseDir(
-                applicationContext
-            )
-            MicrosoftModelCatalog.getItems(applicationContext).any {
-                LanguageCode.isEnglish(it.languageCategory) &&
-                    MicrosoftModelCatalog.isVoiceInstalled(msBase, it)
+            if (!NeuralEngineProvider.isAvailable(applicationContext)) {
+                false
+            } else {
+                val msBase = MicrosoftDownloader.getMicrosoftBaseDir(
+                    applicationContext
+                )
+                MicrosoftModelCatalog.getItems(applicationContext).any {
+                    LanguageCode.isEnglish(it.languageCategory) &&
+                        MicrosoftModelCatalog.isVoiceInstalled(msBase, it)
+                }
             }
         }
         isAcapela -> collectAcapelaVoices(

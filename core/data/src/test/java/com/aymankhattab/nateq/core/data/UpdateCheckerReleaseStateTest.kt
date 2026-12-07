@@ -208,4 +208,28 @@ class UpdateCheckerReleaseStateTest {
         )
         assertNull(manualCheck)
     }
+
+    @Test
+    fun parseCompletedApkAssets_ignoresNeuralEngineFeatureApks() {
+        val json = """
+            [
+              {
+                "name": "neural-engine-arm64-v8a.apk",
+                "state": "uploaded",
+                "size": 40000000,
+                "browser_download_url": "https://example.com/neural.apk"
+              },
+              {
+                "name": "nateq-arm64-v8a.apk",
+                "state": "uploaded",
+                "size": 34000000,
+                "browser_download_url": "https://example.com/nateq.apk"
+              }
+            ]
+        """.trimIndent()
+        val array = NateqJson.parseElement(json)?.asJsonArray
+        val assets = UpdateChecker.parseCompletedApkAssets(array)
+        assertEquals(1, assets.size)
+        assertEquals("nateq-arm64-v8a.apk", assets.first().name)
+    }
 }

@@ -1,13 +1,22 @@
-package com.aymankhattab.nateq.core.audio.enginehost
+package com.aymankhattab.nateq.neural
 
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
-import androidx.annotation.VisibleForTesting
 import com.aymankhattab.nateq.core.audio.engine.EnginePerformanceCounters
+import com.aymankhattab.nateq.core.audio.enginehost.HostEngineSession
+import com.aymankhattab.nateq.core.audio.enginehost.HostLog
+import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
+import com.aymankhattab.nateq.core.audio.enginehost.HostResult
+import com.aymankhattab.nateq.core.audio.enginehost.HostWarmStatusRegistry
+import com.aymankhattab.nateq.core.audio.enginehost.MicrosoftLicenseExtractor
+import com.aymankhattab.nateq.core.audio.enginehost.MicrosoftSsml
+import com.aymankhattab.nateq.core.audio.enginehost.PcmSink
+import com.aymankhattab.nateq.core.audio.enginehost.SpeakRequest
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceManifest
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceRepository
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineWarmState
 import com.microsoft.cognitiveservices.speech.EmbeddedSpeechConfig
 import com.microsoft.cognitiveservices.speech.PropertyId
 import com.microsoft.cognitiveservices.speech.ResultReason
@@ -24,7 +33,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * جلسة محرك مايكروسوفت المدمج (Microsoft Neural Embedded) داخل :engine_host.
+ * جلسة محرك مايكروسوفت المدمج (Microsoft Neural Embedded)
+ * داخل وحدة `:neural-engine`.
  *
  * الخصائص:
  *  1. الاحتفاظ بمثيل دافئ من [SpeechSynthesizer] و [EmbeddedSpeechConfig]
@@ -32,55 +42,13 @@ import java.util.concurrent.atomic.AtomicReference
  *  2. تخزين مؤقت لمفتاح الترخيص واسم النموذج لتجنب فحص القرص المتكرر.
  *  3. إفراغ وإغلاق آمن للموارد الأصلية عند تبديل الصوت أو الإغلاق.
  */
-internal class MicrosoftHostSession(
+class MicrosoftHostSession(
     private val context: Context
 ) : HostEngineSession {
 
     companion object {
         private const val TAG = "MsHostSession"
         private const val SAMPLE_RATE_HZ = 24000
-
-        @Volatile
-        private var activeSession: MicrosoftHostSession? = null
-
-        @Volatile
-        private var warmVoiceKey: String? = null
-
-        fun isWarmReady(voiceId: String): Boolean {
-            val session = activeSession
-            if (session != null) {
-                val warm = session.warmSession
-                if (warm != null) {
-                    val clean = voiceId.trim()
-                    if (warm.key.contains(clean, ignoreCase = true) ||
-                        clean.contains(
-                            warm.key.substringAfter('|'),
-                            ignoreCase = true
-                        )
-                    ) {
-                        return true
-                    }
-                }
-            }
-            val warm = warmVoiceKey ?: return false
-            val clean = voiceId.trim()
-            return warm.equals(clean, ignoreCase = true) ||
-                warm.contains(clean, ignoreCase = true) ||
-                clean.contains(warm, ignoreCase = true)
-        }
-
-        internal fun noteWarmVoiceLoaded(voiceId: String) {
-            warmVoiceKey = voiceId.trim()
-        }
-
-        internal fun noteWarmVoiceClosed() {
-            warmVoiceKey = null
-        }
-
-        fun trimResources() {
-            activeSession?.trimResources()
-            noteWarmVoiceClosed()
-        }
     }
 
     private data class WarmSession(
@@ -105,7 +73,7 @@ internal class MicrosoftHostSession(
     private val modelNameCache = ConcurrentHashMap<String, String>()
 
     override fun init(dataDir: String): HostResult {
-        activeSession = this
+        NeuralEngineWarmState.registerTrimListener { trimResources() }
         val dir = File(dataDir)
         baseDataDir = dir
         val currentRev = MicrosoftVoiceRepository.getStorageRevision(context)
@@ -258,7 +226,7 @@ internal class MicrosoftHostSession(
                         synthesizer = newSynth,
                         lastUsedRealtimeMs = SystemClock.elapsedRealtime()
                     )
-                    noteWarmVoiceLoaded(modelName)
+                    NeuralEngineWarmState.noteWarmVoiceLoaded(modelName)
                 } catch (t: Throwable) {
                     Log.e(TAG, "فشل إنشاء جلسة مايكروسوفت الدافئة", t)
                     return@withContext HostResult.failure(
@@ -381,7 +349,7 @@ internal class MicrosoftHostSession(
     private fun closeWarmSessionLocked() {
         val warm = warmSession
         warmSession = null
-        noteWarmVoiceClosed()
+        NeuralEngineWarmState.noteWarmVoiceClosed()
         HostWarmStatusRegistry.clearWarmStatus(
             context,
             HostProtocol.ENGINE_MICROSOFT
@@ -399,13 +367,7 @@ internal class MicrosoftHostSession(
         }
     }
 
-    fun closeWarmSynthesizer() {
-        synchronized(sessionLock) {
-            closeWarmSessionLocked()
-        }
-    }
-
-    fun trimResources() {
+    override fun trimResources() {
         synchronized(sessionLock) {
             closeWarmSessionLocked()
             voiceDirCache.clear()
@@ -418,19 +380,11 @@ internal class MicrosoftHostSession(
         )
     }
 
-    @VisibleForTesting
-    internal fun isWarmReady(voiceDirPath: String, modelName: String): Boolean {
-        val warm = warmSession
-        return warm != null && warm.key == "$voiceDirPath|$modelName"
-    }
-
     override fun shutdown() {
         stop()
         trimResources()
         activeSynthesizer = null
-        if (activeSession === this) {
-            activeSession = null
-        }
+        NeuralEngineWarmState.registerTrimListener(null)
     }
 
     private fun resolveVoiceDirectory(

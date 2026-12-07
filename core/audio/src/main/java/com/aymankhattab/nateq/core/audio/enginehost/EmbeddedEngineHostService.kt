@@ -12,6 +12,7 @@ import android.util.Log
 import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintStream
@@ -105,7 +106,18 @@ class EmbeddedEngineHostService : Service() {
                 return HostProtocol.error("CRASHED_LAST_RUN", detail)
             }
             val session = sessionFor(id)
-                ?: return HostProtocol.error("UNKNOWN_ENGINE", id)
+                ?: return if (id == HostProtocol.ENGINE_MICROSOFT &&
+                    !NeuralEngineProvider.isAvailable(
+                        this@EmbeddedEngineHostService
+                    )
+                ) {
+                    HostProtocol.error(
+                        "MODULE_NOT_INSTALLED",
+                        "الصوت العصبي غير مثبت، اضغط للتنزيل"
+                    )
+                } else {
+                    HostProtocol.error("UNKNOWN_ENGINE", id)
+                }
             HostProtocol.writeMarker(filesDir, id, "init dir=$dir")
             val res = try {
                 session.init(dir)
@@ -542,8 +554,7 @@ class EmbeddedEngineHostService : Service() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         ) {
-            (sessions[HostProtocol.ENGINE_MICROSOFT] as? MicrosoftHostSession)
-                ?.trimResources()
+            sessions[HostProtocol.ENGINE_MICROSOFT]?.trimResources()
             (sessions[HostProtocol.ENGINE_VOCALIZER] as? VocalizerHostSession)
                 ?.trimResources()
             VoiceReadinessCoordinator.onTrimMemory(level)
@@ -570,7 +581,7 @@ class EmbeddedEngineHostService : Service() {
             HostProtocol.ENGINE_VOCALIZER ->
                 VocalizerHostSession(this)
             HostProtocol.ENGINE_MICROSOFT ->
-                MicrosoftHostSession(this)
+                NeuralEngineProvider.createSession(this) ?: return null
             HostProtocol.ENGINE_ACAPELA ->
                 AcapelaHostSession(this)
             else -> return null

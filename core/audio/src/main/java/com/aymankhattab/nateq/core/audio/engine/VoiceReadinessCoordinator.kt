@@ -7,7 +7,6 @@ import com.aymankhattab.nateq.core.audio.enginehost.AcapelaHostSession
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.enginehost.HostWarmStatusRegistry
-import com.aymankhattab.nateq.core.audio.enginehost.MicrosoftHostSession
 import com.aymankhattab.nateq.core.audio.enginehost.VocalizerHostSession
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceRepository
@@ -15,6 +14,8 @@ import com.aymankhattab.nateq.core.audio.providers.EmbeddedProviders
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceRepository
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineWarmState
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModelCatalog
 import com.aymankhattab.nateq.core.audio.providers.VocalizerVoiceRepository
@@ -557,7 +558,7 @@ object VoiceReadinessCoordinator {
             HostProtocol.ENGINE_ACAPELA ->
                 AcapelaHostSession.isWarmVoiceReady(cleanVoice)
             HostProtocol.ENGINE_MICROSOFT ->
-                MicrosoftHostSession.isWarmReady(cleanVoice)
+                NeuralEngineWarmState.isWarmReady(cleanVoice)
             HostProtocol.ENGINE_VOCALIZER ->
                 VocalizerHostSession.isWarmVoiceLoaded(cleanVoice)
             else -> readyVoices["$cleanEngine:$cleanVoice"] == true
@@ -575,7 +576,7 @@ object VoiceReadinessCoordinator {
             HostProtocol.ENGINE_ACAPELA ->
                 AcapelaHostSession.isWarmVoiceReady(cleanVoice)
             HostProtocol.ENGINE_MICROSOFT ->
-                MicrosoftHostSession.isWarmReady(cleanVoice)
+                NeuralEngineWarmState.isWarmReady(cleanVoice)
             HostProtocol.ENGINE_VOCALIZER ->
                 VocalizerHostSession.isWarmVoiceLoaded(cleanVoice)
             else -> readyVoices["$cleanEngine:$cleanVoice"] == true
@@ -609,7 +610,7 @@ object VoiceReadinessCoordinator {
             }
             inFlightDeferreds.clear()
             readyVoices.clear()
-            MicrosoftHostSession.trimResources()
+            NeuralEngineWarmState.trimResources()
             VocalizerHostSession.trimResources()
             scheduleRewarmIfIdle(rewarmAfterTrimDelayMs)
         }

@@ -9,6 +9,8 @@ import com.aymankhattab.nateq.feature.settings.R
 import android.widget.Toast
 import com.aymankhattab.nateq.core.audio.engine.EngineWithVoices
 import com.aymankhattab.nateq.core.audio.engine.UnavailableEngine
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.util.VoiceIdContract
 import com.aymankhattab.nateq.util.announceCompat
@@ -489,6 +491,14 @@ internal class LanguageConvertDialogController(
                 "${unavail.engineLabel}: $reason",
                 Toast.LENGTH_LONG
             ).show()
+            if (enginePkg == MicrosoftEmbeddedVoiceProvider.PROVIDER_ID &&
+                !NeuralEngineProvider.isAvailable(context)
+            ) {
+                NeuralModulePromptHelper.promptOrInstall(
+                    context,
+                    context as? android.app.Activity
+                ) { onChanged() }
+            }
         } else if (enginePkg == null &&
             (currentRow.engines.isEmpty() &&
                 currentRow.unavailableEngines.isEmpty() ||

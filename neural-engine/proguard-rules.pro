@@ -1,0 +1,4 @@
+-keep class com.aymankhattab.nateq.neural.** { *; }
+-keep class com.microsoft.cognitiveservices.** { *; }
+-dontwarn com.microsoft.cognitiveservices.**
+-dontwarn com.azure.**

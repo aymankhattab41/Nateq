@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Lord TTS</string>
+    <string name="title_neural_engine">Neural Speech Engine</string>
 </resources>

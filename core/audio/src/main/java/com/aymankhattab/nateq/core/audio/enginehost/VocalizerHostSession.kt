@@ -1118,7 +1118,7 @@ internal class VocalizerHostSession(
         }
     }
 
-    fun trimResources() {
+    override fun trimResources() {
         synchronized(engineLock) {
             cachedEngineVoices = null
             cachedHostVoices = null

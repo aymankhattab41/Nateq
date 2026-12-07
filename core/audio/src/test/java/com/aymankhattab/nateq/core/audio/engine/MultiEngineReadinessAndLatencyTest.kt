@@ -6,7 +6,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.enginehost.HostWarmStatusRegistry
-import com.aymankhattab.nateq.core.audio.enginehost.MicrosoftHostSession
 import com.aymankhattab.nateq.core.audio.enginehost.PcmSink
 import com.aymankhattab.nateq.core.audio.enginehost.SpeakRequest
 import com.aymankhattab.nateq.core.audio.enginehost.VocalizerHostSession
@@ -15,6 +14,7 @@ import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceRepository
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceRepository
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineWarmState
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerVoiceRepository
 import kotlinx.coroutines.CompletableDeferred
@@ -276,7 +276,7 @@ class MultiEngineReadinessAndLatencyTest {
     fun testVoiceReadinessCoordinator_probeLanguageSelection_matchesVoice() =
         runBlocking {
             // التحقق من فحص الجاهزية المباشر عبر المحركات
-            MicrosoftHostSession.noteWarmVoiceLoaded("JennyNeural")
+            NeuralEngineWarmState.noteWarmVoiceLoaded("JennyNeural")
             assertTrue(
                 VoiceReadinessCoordinator.isVoiceReady(
                     MicrosoftEmbeddedVoiceProvider.PROVIDER_ID,
@@ -292,7 +292,7 @@ class MultiEngineReadinessAndLatencyTest {
                 )
             )
 
-            MicrosoftHostSession.noteWarmVoiceClosed()
+            NeuralEngineWarmState.noteWarmVoiceClosed()
             assertFalse(
                 VoiceReadinessCoordinator.isVoiceReady(
                     MicrosoftEmbeddedVoiceProvider.PROVIDER_ID,
@@ -485,17 +485,17 @@ class MultiEngineReadinessAndLatencyTest {
 
     @Test
     fun testHostSessions_switchingVoices_updatesWarmState() {
-        MicrosoftHostSession.noteWarmVoiceLoaded("ar-EG-SalmaNeural")
+        NeuralEngineWarmState.noteWarmVoiceLoaded("ar-EG-SalmaNeural")
         assertTrue(
-            MicrosoftHostSession.isWarmReady("SalmaNeural")
+            NeuralEngineWarmState.isWarmReady("SalmaNeural")
         )
         // تبديل إلى شاكر
-        MicrosoftHostSession.noteWarmVoiceLoaded("ar-SA-ShakirNeural")
+        NeuralEngineWarmState.noteWarmVoiceLoaded("ar-SA-ShakirNeural")
         assertTrue(
-            MicrosoftHostSession.isWarmReady("ShakirNeural")
+            NeuralEngineWarmState.isWarmReady("ShakirNeural")
         )
         assertFalse(
-            MicrosoftHostSession.isWarmReady("SalmaNeural")
+            NeuralEngineWarmState.isWarmReady("SalmaNeural")
         )
 
         VocalizerHostSession.noteWarmVoiceLoaded("tarik")

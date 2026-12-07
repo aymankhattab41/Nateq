@@ -12,6 +12,7 @@ import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceManifest
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.SystemVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerInstallationCache
@@ -344,6 +345,9 @@ object VoiceResolutionPolicy {
         context: Context,
         canonLang: String
     ): List<String> = runCatching {
+        if (!NeuralEngineProvider.isAvailable(context)) {
+            return@runCatching emptyList()
+        }
         val msBase = MicrosoftDownloader.getMicrosoftBaseDir(context)
         val items = MicrosoftModelCatalog.getItems(context)
         val fromCat = items.filter { item ->

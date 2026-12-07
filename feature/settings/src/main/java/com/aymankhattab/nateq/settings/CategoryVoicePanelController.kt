@@ -25,7 +25,9 @@ import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceRepository
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedProviders
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerDownloader
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModelCatalog
 import com.aymankhattab.nateq.core.common.AppDispatchers
@@ -356,6 +358,20 @@ internal class CategoryVoicePanelController(
                     lastSelectedEnginePkg = enginePkg
                     updateLanguagesForEngine(enginePkg)
                     if (engine != null &&
+                        engine.packageName ==
+                        MicrosoftEmbeddedVoiceProvider.PROVIDER_ID &&
+                        !NeuralEngineProvider.isAvailable(
+                            fragment.requireContext()
+                        )
+                    ) {
+                        val ctx = fragment.requireContext()
+                        NeuralModulePromptHelper.promptOrInstall(
+                            ctx,
+                            fragment.activity
+                        ) {
+                            refreshVoiceSpinner(engine.packageName)
+                        }
+                    } else if (engine != null &&
                         isEmbeddedEngine(engine.packageName)
                     ) {
                         val status = EngineStatusRegistry.statusOf(

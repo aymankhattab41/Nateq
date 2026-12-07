@@ -19,6 +19,11 @@ android {
     namespace = "com.aymankhattab.nateq"
     // أندرويد 17 = API 37 (المنصة المستهدفة بالتحديث الأخير)
     compileSdk = 37
+    dynamicFeatures += setOf(":neural_engine")
+
+    val targetAbi = providers.gradleProperty("targetAbi").orNull
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
 
     defaultConfig {
         applicationId = "com.aymankhattab.nateq"
@@ -29,20 +34,17 @@ android {
         versionCode = 10808
         versionName = "1.6.208"
         // ع٤٢-1: دعم كامل لمعماريتَي 64-بت (arm64-v8a) و32-بت (armeabi-v7a).
-        // مكتبة Vocalizer الأصلية (libNuanceVocalizer.so) متوفرة للمعماريتين.
-        // تم اعتماد splits.abi أدناه لإنتاج APK مستقل لكل معمارية
-        // (حيث يمنع AGP الجمع بين ndk.abiFilters و splits.abi).
+        // استخدام ndk.abiFilters مع -PtargetAbi عند بناء كل معمارية
+        // يتوافق مع Dynamic Feature Module (:neural_engine) وbundleRelease.
+        ndk {
+            if (targetAbi != null) {
+                abiFilters.add(targetAbi)
+            } else {
+                abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+            }
+        }
         // مشغّل الاختبارات المدمجة على الأجهزة (بند 6#7).
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
-
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = true
-        }
     }
 
     signingConfigs {
@@ -130,18 +132,16 @@ android {
     }
 }
 
-// إعادة تسمية مخرجات APK بمسمى ناطق لكل معمارية عند تفعيل splits.abi
+// إعادة تسمية مخرجات APK بمسمى ناطق (عربي/عام أو معمارية محددة via -PtargetAbi)
+val targetAbiForName = providers.gradleProperty("targetAbi").orNull
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
 androidComponents {
     onVariants(androidComponents.selector().withBuildType("release")) {
         variant ->
         variant.outputs.forEach { output ->
-            val abi = output.filters.find {
-                it.filterType ==
-                    com.android.build.api.variant.FilterConfiguration
-                        .FilterType.ABI
-            }?.identifier
-            if (abi != null) {
-                output.outputFileName.set("nateq-$abi.apk")
+            if (targetAbiForName != null) {
+                output.outputFileName.set("nateq-$targetAbiForName.apk")
             } else {
                 output.outputFileName.set("nateq.apk")
             }
@@ -164,6 +164,7 @@ dependencies {
     implementation(project(":core:audio"))
     implementation(project(":core:data"))
     implementation(project(":feature:settings"))
+    implementation(libs.play.feature.delivery)
 
     // خفيفة الوزن ومقصودة - لا تستخدم SDKs ضخمة من كل شركة، بل REST مباشر
     implementation(libs.androidx.core.ktx)

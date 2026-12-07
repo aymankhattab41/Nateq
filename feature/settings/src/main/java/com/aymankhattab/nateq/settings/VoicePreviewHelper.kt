@@ -28,6 +28,7 @@ import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedProviders
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.isKnownVocalizerVoiceName
 import com.aymankhattab.nateq.core.audio.providers.VoiceDescriptor
@@ -735,6 +736,21 @@ internal class VoicePreviewHelper(private val context: Context) {
                 HostProtocol.ENGINE_ACAPELA
             } else {
                 HostProtocol.ENGINE_VOCALIZER
+            }
+            if (canon == HostProtocol.ENGINE_MICROSOFT &&
+                !NeuralEngineProvider.isAvailable(context)
+            ) {
+                val msg = context.getString(
+                    com.aymankhattab.nateq.feature.settings.R.string
+                        .neural_module_not_installed_tap_to_download
+                )
+                com.aymankhattab.nateq.util.ToastDebouncer.show(
+                    context,
+                    msg,
+                    Toast.LENGTH_LONG
+                )
+                onFinished()
+                return
             }
             currentEmbeddedJob = scope.launch {
                 playEmbeddedPreview(canon, effectiveParams, onFinished)

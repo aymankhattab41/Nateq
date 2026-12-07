@@ -9,7 +9,6 @@ import com.aymankhattab.nateq.core.audio.engine.UnifiedSpeechTracker
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.enginehost.HostWarmStatusRegistry
-import com.aymankhattab.nateq.core.audio.enginehost.MicrosoftHostSession
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -69,6 +68,9 @@ class MicrosoftEmbeddedVoiceProvider(
             return false
         }
         if (customVoiceDir != null) {
+            if (!NeuralEngineProvider.isAvailable(context)) {
+                return false
+            }
             return EmbeddedStorage.inventory(
                 context,
                 EmbeddedStorage.Engine.MICROSOFT,
@@ -79,8 +81,13 @@ class MicrosoftEmbeddedVoiceProvider(
         if (Looper.myLooper() == Looper.getMainLooper()) {
             if (!snapshot.isLoaded) {
                 MicrosoftVoiceRepository.triggerBackgroundRefresh(context)
+                return false
             }
-            return snapshot.isConfigured
+            return snapshot.isConfigured &&
+                NeuralEngineProvider.isAvailable(context)
+        }
+        if (!NeuralEngineProvider.isAvailable(context)) {
+            return false
         }
         return if (snapshot.isLoaded) {
             snapshot.isConfigured
@@ -208,7 +215,7 @@ class MicrosoftEmbeddedVoiceProvider(
                 voiceId = targetVoiceName,
                 expectedRevision =
                     MicrosoftVoiceRepository.getStorageRevision(context)
-            ) || MicrosoftHostSession.isWarmReady(targetVoiceName)
+            ) || NeuralEngineWarmState.isWarmReady(targetVoiceName)
 
             val callCategory = when {
                 category == "warmup" ->

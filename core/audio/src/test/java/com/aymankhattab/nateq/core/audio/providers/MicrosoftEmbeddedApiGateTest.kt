@@ -3,6 +3,7 @@ package com.aymankhattab.nateq.core.audio.providers
 import android.content.Context
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
+import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -27,6 +28,14 @@ class MicrosoftEmbeddedApiGateTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        NeuralEngineProvider.setTestStatusOverride(
+            NeuralEngineStatus.Available
+        )
+    }
+
+    @After
+    fun tearDown() {
+        NeuralEngineProvider.setTestStatusOverride(null)
     }
 
     /** مجلد صوت كامل بحسب [MicrosoftVoiceManifest] حتى لا يكون الرفض تحت

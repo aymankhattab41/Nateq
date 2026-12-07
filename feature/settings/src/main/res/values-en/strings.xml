@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.209 — Moved Microsoft Speech (onnxruntime, TTS runtime, and core) into an on-demand neural-engine dynamic feature module, cutting base APK size by over 38 MB
 1.6.208 — رجوع مسار تحميل Acapela إلى سلوك 10765 وإيقاف كتابة ملفات .lic نهائياً
   • Disabled writing, reading, or modifying any .lic files during voice import and Acapela loading without deleting or moving any existing files.
   • Restored build-10765 Acapela loading by passing the voice directory containing the original ini alongside its matching 0x file.
@@ -1764,4 +1765,10 @@
     <string name="number_voice_spelled_words_summary">Route spelled-out letters and words to the number voice category for distinct clarity</string>
     <string name="caller_lock_screen_privacy_title">Caller privacy on lock screen</string>
     <string name="caller_lock_screen_privacy_summary">Mute caller name announcement when screen is locked to preserve privacy</string>
+    <string name="neural_module_not_installed_tap_to_download">Neural voice engine is not installed, tap to download</string>
+    <string name="neural_module_downloading">Downloading neural speech module: %1$d%%</string>
+    <string name="neural_module_installing">Installing neural speech module…</string>
+    <string name="neural_module_installed">Neural speech module installed successfully</string>
+    <string name="neural_module_install_failed">Failed to download neural speech module: %1$s</string>
+    <string name="neural_module_download_btn">Download</string>
 </resources>

@@ -412,6 +412,18 @@ object EngineStatusRegistry {
             else -> null
         }
 
+        if (storageEngine == EmbeddedStorage.Engine.MICROSOFT &&
+            !NeuralEngineProvider.isAvailable(context)
+        ) {
+            return EngineStatus(
+                engineId = norm,
+                state = State.NOT_INSTALLED,
+                code = "MODULE_NOT_INSTALLED",
+                lastError = "الصوت العصبي غير مثبت، اضغط للتنزيل",
+                updatedAt = nowProvider()
+            )
+        }
+
         val hasVoices = if (storageEngine != null) {
             EmbeddedStorage.inventory(context, storageEngine)
                 .isCompleteVoicePresent

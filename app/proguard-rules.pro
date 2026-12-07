@@ -186,6 +186,33 @@
 -keep class com.aymankhattab.nateq.AppIntegrity { *; }
 
 # ============================================================
+#  وحدة المحرك العصبي عند الطلب (:neural-engine)
+# ============================================================
+-keep class com.aymankhattab.nateq.neural.** { *; }
+-keep class com.microsoft.cognitiveservices.** { *; }
+-dontwarn com.microsoft.cognitiveservices.**
+-dontwarn com.azure.**
+-keep class com.aymankhattab.nateq.core.audio.enginehost.HostEngineSession { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.HostResult { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.SpeakRequest { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.PcmSink { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.HostProtocol { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.HostLog { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.HostWarmStatusRegistry { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.HostWarmStatusRegistry$* { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.MicrosoftLicenseExtractor { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.MicrosoftSsml { *; }
+-keep class com.aymankhattab.nateq.core.audio.engine.EnginePerformanceCounters { *; }
+-keep class com.aymankhattab.nateq.core.audio.engine.EnginePerformanceCounters$* { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.NeuralEngine* { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog$* { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftCatalogItem { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceManifest { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceRepository { *; }
+-keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceRepository$* { *; }
+
+# ============================================================
 #  تشفير إضافي للسلاسل الحساسة (اختياري، عبر R8 string encryption)
 # ============================================================
 # ملاحظة: R8 لا يدعم تشفير السلاسل مدمجاً — يعتمد على ProGuard commercial.

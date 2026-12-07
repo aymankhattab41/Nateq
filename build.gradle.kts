@@ -3,6 +3,7 @@ plugins {
     // أندرويد 17 (API 37) يتطلب AGP 9.1+؛ وAGP 9 يدمج Kotlin
     // (Built-in Kotlin) فيستغني عن إضافة org.jetbrains.kotlin.android
     alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.dynamic.feature) apply false
 
     // com.android.library تُصرَّح هنا أيضاً (apply false) لأنها تُستخدم في
     // كل الوحدات؛ التصريح الجذري هو ما يضع الإضافة على classpath بإصدار

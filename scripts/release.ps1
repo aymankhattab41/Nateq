@@ -391,31 +391,68 @@ try {
     } finally {
         $ErrorActionPreference = $prevEfGradle
     }
-    $prevEfGradle = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & .\gradlew.bat :app:assembleRelease --console=plain
-        $gradleExit = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prevEfGradle
+    $neuralApkDir = Join-Path $repoRoot 'neural-engine\build\outputs\apk\release'
+    $stagedDir = Join-Path $repoRoot 'app\build\outputs\apk\release_staged'
+    if (Test-Path -LiteralPath $stagedDir) {
+        Remove-Item -LiteralPath $stagedDir -Recurse -Force
     }
-    if ($gradleExit -ne 0) {
-        throw 'فشل بناء Release — أُلغيت عملية الإصدار.'
+    New-Item -ItemType Directory -Path $stagedDir -Force | Out-Null
+
+    $buildMatrix = @(
+        @{ Abi = 'arm64-v8a'; BaseName = 'nateq-arm64-v8a.apk'; NeuralName = 'neural-engine-arm64-v8a.apk' },
+        @{ Abi = 'armeabi-v7a'; BaseName = 'nateq-armeabi-v7a.apk'; NeuralName = 'neural-engine-armeabi-v7a.apk' },
+        @{ Abi = $null; BaseName = 'nateq.apk'; NeuralName = 'neural-engine.apk' }
+    )
+    foreach ($entry in $buildMatrix) {
+        $gradleArgs = @(':app:assembleRelease', ':neural_engine:assembleRelease', '--console=plain')
+        if ($entry.Abi) {
+            $gradleArgs += "-PtargetAbi=$($entry.Abi)"
+        }
+        $prevEfGradle = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & .\gradlew.bat @gradleArgs
+            $gradleExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEfGradle
+        }
+        if ($gradleExit -ne 0) {
+            throw "فشل بناء Release ($($entry.BaseName)) — أُلغيت عملية الإصدار."
+        }
+        $builtBase = Join-Path $apkDir $entry.BaseName
+        $builtNeural = Join-Path $neuralApkDir 'neural_engine-release.apk'
+        if (-not (Test-Path -LiteralPath $builtBase)) {
+            throw "ملف APK الأساسي مفقود بعد البناء: $builtBase"
+        }
+        if (-not (Test-Path -LiteralPath $builtNeural)) {
+            throw "ملف APK وحدة المحرك العصبي مفقود بعد البناء: $builtNeural"
+        }
+        Copy-Item -LiteralPath $builtBase -Destination (Join-Path $stagedDir $entry.BaseName) -Force
+        Copy-Item -LiteralPath $builtNeural -Destination (Join-Path $stagedDir $entry.NeuralName) -Force
+    }
+    foreach ($entry in $buildMatrix) {
+        Copy-Item -LiteralPath (Join-Path $stagedDir $entry.BaseName) -Destination (Join-Path $apkDir $entry.BaseName) -Force
     }
 } finally {
     Pop-Location
 }
 
-# ناتج البناء صار APK مستقلاً لكل معمارية (nateq-<abi>.apk) — نجمع
-# كل الأرفاق الناتجة ولا نفترض اسماً واحداً ثابتاً.
-# ناتج البناء صار APK مستقلاً لكل معمارية (nateq-<abi>.apk) بالإضافة للمرفق العام (nateq.apk).
+# ناتج البناء صار APK مستقلاً لكل معمارية (nateq-<abi>.apk و neural-engine-<abi>.apk)
+# بالإضافة للمرفق العام (nateq.apk و neural-engine.apk).
 # تحقق صارم من كافة المخرجات الإلزامية قبل الشروع في أي نشر.
-$expectedApkNames = @('nateq-arm64-v8a.apk', 'nateq-armeabi-v7a.apk', 'nateq.apk')
+$expectedApkNames = @(
+    'nateq-arm64-v8a.apk',
+    'nateq-armeabi-v7a.apk',
+    'nateq.apk',
+    'neural-engine-arm64-v8a.apk',
+    'neural-engine-armeabi-v7a.apk',
+    'neural-engine.apk'
+)
 $targetApkFiles = @()
 foreach ($apkName in $expectedApkNames) {
-    $apkPath = Join-Path $apkDir $apkName
+    $apkPath = Join-Path $stagedDir $apkName
     if (-not (Test-Path -LiteralPath $apkPath)) {
-        throw "ملف APK إلزامي مفقود بعد البناء: $apkName في $apkDir"
+        throw "ملف APK إلزامي مفقود بعد البناء: $apkName في $stagedDir"
     }
     $apkInfo = Get-Item -LiteralPath $apkPath
     if ($apkInfo.Length -lt 10000000) { # 10MB كحد أدنى

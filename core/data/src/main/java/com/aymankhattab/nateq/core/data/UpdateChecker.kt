@@ -255,7 +255,8 @@ object UpdateChecker {
             val state = obj.optString("state")
             val size = obj.optLong("size", 0L)
             val downloadUrl = obj.optString("browser_download_url")
-            val isApk = name.endsWith(".apk", ignoreCase = true)
+            val isApk = name.endsWith(".apk", ignoreCase = true) &&
+                !name.startsWith("neural-engine", ignoreCase = true)
             val isUploaded = state.equals("uploaded", ignoreCase = true)
             if (isApk && isUploaded && size > 0L && downloadUrl.isNotBlank()) {
                 val digest = obj.optMember("digest")?.optString()
@@ -919,7 +920,7 @@ object UpdateChecker {
      *  سكربت النشر يُدرج إما سطر «SHA-256: …» أو محتوى ملف SHA256SUMS
      *  (سطر يبدأ بالبصمة ثم اسم الملف): يُقبل النمطان معاً. تُعاد null
      *  عند غياب بصمة صالحة. منطق نقي. */
-    internal fun extractSha256FromReleaseNote(
+    fun extractSha256FromReleaseNote(
         text: String?,
         fileName: String = APK_NAME
     ): String? {

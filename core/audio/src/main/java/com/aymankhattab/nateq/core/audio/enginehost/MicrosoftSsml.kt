@@ -12,7 +12,7 @@ import kotlin.math.roundToInt
  * `<prosody rate>` في المحركات المدمجة (Embedded NTTS)، فتُصاغ النسبة
  * هنا مئويةً نسبية عن السرعة الافتراضية.
  */
-internal object MicrosoftSsml {
+object MicrosoftSsml {
 
     /** هامشٌ أدنى لتجاهل الفروق العائمة الضئيلة (0.999f ≈ 1.0f). */
     private const val RATE_EPSILON = 0.005f

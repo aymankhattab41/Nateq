@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** طلب نطق واحد يمرّ من العملية الأمامية إلى :engine_host. */
-internal data class SpeakRequest(
+data class SpeakRequest(
     val voiceId: String,
     val text: String,
     val rate: Float,
@@ -28,7 +28,7 @@ internal data class SpeakRequest(
  * [speak] كوروتين فتُشغَّل عبر `runBlocking` على خيط المزوّد (لا على
  * خيط المُستدعي).
  */
-internal interface HostEngineSession {
+interface HostEngineSession {
 
     /** تهيئة الجلسة ببياناتها؛ فشلها سببٌ معنون لا استثناء خام. */
     fun init(dataDir: String): HostResult
@@ -46,6 +46,9 @@ internal interface HostEngineSession {
      */
     fun stop()
 
+    /** تقليص الموارد المؤقتة عند نقص الذاكرة. */
+    fun trimResources() {}
+
     /** تحرير كل الموارد الأصلية للجلسة. */
     fun shutdown()
 }
@@ -60,13 +63,13 @@ internal interface HostEngineSession {
  * الأنبوب. والنهاية **أحادية التنفيذ** كي لا يُكتب إطارا نهاية
  * لطلبٍ واحد (العميل يتوقّف عند الأول فيرى نتيجةً غير الحقيقية).
  */
-internal class PcmSink private constructor(
+class PcmSink private constructor(
     private val out: DataOutputStream,
     private val pfdRef: ParcelFileDescriptor?
 ) : Closeable {
 
     /** أنبوبٌ حقيقي بين المضيف والعميل. */
-    internal constructor(pfd: ParcelFileDescriptor) : this(
+    constructor(pfd: ParcelFileDescriptor) : this(
         DataOutputStream(
             BufferedOutputStream(FileOutputStream(pfd.fileDescriptor))
         ),
