@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.211 — Removed missing Microsoft InternalContentProvider from base manifest to fix startup crash and initialized speech context in the split module path
 1.6.210 — Moved the Vocalizer native library and clm.xmf assets into an on-demand vocalizer-engine dynamic feature module with one-shot auto-recovery while preserving user voices, reducing base APK size by ~13.5 MB
 1.6.209 — Moved Microsoft Speech (onnxruntime, TTS runtime, and core) into an on-demand neural-engine dynamic feature module, cutting base APK size by over 38 MB
 1.6.208 — رجوع مسار تحميل Acapela إلى سلوك 10765 وإيقاف كتابة ملفات .lic نهائياً

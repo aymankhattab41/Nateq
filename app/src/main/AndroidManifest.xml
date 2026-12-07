@@ -674,5 +674,10 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- إزالة مزوّد مايكروسوفت من الحزمة الأساسية بعد نقله إلى :neural_engine -->
+        <provider
+            android:name="com.microsoft.cognitiveservices.speech.util.InternalContentProvider"
+            tools:node="remove" />
+
     </application>
 </manifest>

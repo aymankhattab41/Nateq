@@ -138,6 +138,7 @@ interface NeuralEngineProvider {
             runCatching { SplitCompat.install(appCtx) }
 
             if (canLoadFactory(appCtx.classLoader)) {
+                initSpeechContextHolder(appCtx.classLoader, appCtx)
                 return instantiateFactory(appCtx.classLoader, appCtx)
             }
 
