@@ -78,7 +78,9 @@ import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -243,6 +245,38 @@ class NateqTtsService : TextToSpeechService() {
         /** بند ١٣: سقف بايتات الصوت المحتفظ بها في النافذة قبل الدفع —
          *  يحول دون تكدّس دفعات مقاطع كاملة في الذاكرة. */
         private const val PARALLEL_MAX_RETAINED_BYTES = 8L * 1024 * 1024
+
+        /** طلب تخليقٍ في الطابور الأحادي المخصّص — يحمل نسخةً غير قابلة
+         *  للتغيير من مدخلات الطلب ليُعالج على خيط العامل بالتسلسل. */
+        private data class QueuedSynthesisRequest(
+            val generation: Long,
+            val rawText: String,
+            val language: String?,
+            val country: String?,
+            val speechRate: Int,
+            val voiceName: String?,
+            val audioSessionId: Int,
+            val effectCategory: String,
+            val enqueuedUptimeMs: Long,
+            val callback: SynthesisCallback?,
+            val isPoisonPill: Boolean = false
+        ) {
+            companion object {
+                val POISON_PILL = QueuedSynthesisRequest(
+                    generation = Long.MAX_VALUE,
+                    rawText = "",
+                    language = null,
+                    country = null,
+                    speechRate = 100,
+                    voiceName = null,
+                    audioSessionId = 0,
+                    effectCategory = "",
+                    enqueuedUptimeMs = 0L,
+                    callback = null,
+                    isPoisonPill = true
+                )
+            }
+        }
     }
 
     /** قاموس النطق الشخصي — سنجلتون Hilt موحَّد مع نسخة الواجهة، ويُرصد طابعه
@@ -273,15 +307,40 @@ class NateqTtsService : TextToSpeechService() {
         SupervisorJob() + AppDispatchers.io
     )
 
-    /** منفّذ تخليق أحادي الخيط + نطاق تابع: كل طلب
-     *  [onSynthesizeText] يُشغَّل عليه بكوروتينٍ ينتظره [join]
-     *  المتزامن في الدالة — فتتسلسل الطلبات ولا يستبقها بعضها كما
-     *  كان يحدث (إلغاء الرحلة السابقة قبل بدئها كان يقطع نطق الجمل
-     *  الطويلة وتصفح TalkBack للقوائم). */
-    private val synthesisExecutor = Executors.newSingleThreadExecutor()
+    /** منفّذ تخليق أحادي الخيط + طابور طلبات واحد (البند 9):
+     *  [onSynthesizeText] يضع الطلب في [synthesisRequestQueue] ويرجع
+     *  فوراً دون حجب خيط Binder، بينما يعالج [queueExecutor] الطلبات
+     *  بالتسلسل واحدًا تلو الآخر على [synthesisScope]. */
+    private val queueStarted = AtomicBoolean(false)
+    private val queueShuttingDown = AtomicBoolean(false)
+    private val synthesisRequestQueue =
+        LinkedBlockingQueue<QueuedSynthesisRequest>()
+    private val queueExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "nateq-tts-queue").apply { isDaemon = true }
+    }
+    private val synthesisExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "nateq-tts-synthesis").apply { isDaemon = true }
+    }
     private val synthesisScope = CoroutineScope(
         SupervisorJob() + synthesisExecutor.asCoroutineDispatcher()
     )
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var sentenceTimeoutMsForTesting: Long? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getQueuedRequestCountForTesting(): Int =
+        synthesisRequestQueue.size
+
+    private fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000L
+
+    private fun ensureQueueConsumerStarted() {
+        if (queueShuttingDown.get()) return
+        if (queueStarted.compareAndSet(false, true)) {
+            queueExecutor.execute { runSynthesisQueueLoop() }
+        }
+    }
 
     /** خيط نداءات موحد مملوك للخدمة طوال دورة حياتها (بند ١٣). */
     private val sharedCallbackDispatcher by lazy {
@@ -763,6 +822,7 @@ class NateqTtsService : TextToSpeechService() {
         } catch (t: Throwable) {
             Log.e(TAG, "super.onCreate() threw", t)
         }
+        ensureQueueConsumerStarted()
         if (CrashGuard.checkOnStartup(applicationContext)) {
             val announcement = getString(
                 com.aymankhattab.nateq.core.audio.R.string
@@ -809,7 +869,11 @@ class NateqTtsService : TextToSpeechService() {
 
     override fun onDestroy() {
         // إلغاء كل العمليات اللاتزامنية المعلّقة للخدمة حتى لا تتسرب مع عمر
-        // عملية المحرك، ثم إغلاق النطق الجاري إن وُجد.
+        // عملية المحرك، ثم إغلاق الطابور والنطق الجاري إن وُجد.
+        queueShuttingDown.set(true)
+        requestGeneration.incrementAndGet()
+        synthesisRequestQueue.clear()
+        synthesisRequestQueue.offer(QueuedSynthesisRequest.POISON_PILL)
         activeJob?.cancel()
         if (::settings.isInitialized) {
             runCatching {
@@ -827,7 +891,8 @@ class NateqTtsService : TextToSpeechService() {
         VoiceReadinessCoordinator.onSpeechCompleted()
         serviceScope.cancel()
         synthesisScope.cancel()
-        synthesisExecutor.shutdown()
+        queueExecutor.shutdownNow()
+        synthesisExecutor.shutdownNow()
         audioEffectManager.releaseAll()
         // إلغاء تسجيل مستشعرات الهز/التقارب كي لا تبقى مرصودةً بعد تدمير
         // الخدمة (تسجيلها في onCreate يليه إلغاؤه هنا — بند 8).
@@ -1069,14 +1134,27 @@ class NateqTtsService : TextToSpeechService() {
         return name
     }
 
+    private fun drainQueuedRequests(deliverDoneForSensor: Boolean) {
+        val drained = ArrayList<QueuedSynthesisRequest>()
+        synthesisRequestQueue.drainTo(drained)
+        for (item in drained) {
+            if (item.isPoisonPill) continue
+            if (deliverDoneForSensor) {
+                runCatching {
+                    item.callback?.start(EMPTY_TEXT_SAMPLE_RATE, PCM_16BIT, 1)
+                    item.callback?.done()
+                }
+            }
+        }
+    }
+
     override fun onStop() {
-        // إيقاف صريح من إطار TTS: إبطال الدورة الحالية فوراً لمنع تسرب
-        // مخرجات/استمرار عمل دورة ملغاة، مع السماح لطلبات جديدة لاحقة.
+        // إيقاف صريح من إطار TTS: إبطال الدورة الحالية وما ينتظر في
+        // الطابور فوراً لمنع تسرب مخرجات، مع السماح لطلبات جديدة لاحقة.
         interruptedBySensor = false
-        val prevGen = requestGeneration.incrementAndGet()
-        // prevGen الآن هو الجيل الجديد؛ ألغِ المهمة النشطة إن كانت
-        // من الجيل السابق.
-        if (activeJobGeneration == prevGen - 1) {
+        val newGen = requestGeneration.incrementAndGet()
+        drainQueuedRequests(deliverDoneForSensor = false)
+        if (activeJobGeneration < newGen) {
             activeJob?.cancel()
         }
     }
@@ -1126,9 +1204,9 @@ class NateqTtsService : TextToSpeechService() {
      *  TalkBack سليماً ليكمل الطلب التالي. */
     private fun interruptSynthesis() {
         interruptedBySensor = true
-        val prevGen = requestGeneration.get()
-        requestGeneration.incrementAndGet()
-        if (activeJobGeneration == prevGen) {
+        val newGen = requestGeneration.incrementAndGet()
+        drainQueuedRequests(deliverDoneForSensor = true)
+        if (activeJobGeneration < newGen) {
             activeJob?.cancel()
         }
     }
@@ -1151,31 +1229,79 @@ class NateqTtsService : TextToSpeechService() {
             }
             return
         }
-        // إلغاء التركيب السابق فقط عند وصول نص جديد يستبدله
-        val prevGen = requestGeneration.get()
-        if (activeJobGeneration == prevGen) {
-            activeJob?.cancel()
+        ensureQueueConsumerStarted()
+        val queued = QueuedSynthesisRequest(
+            generation = requestGeneration.get(),
+            rawText = incomingText,
+            language = request.language,
+            country = request.country,
+            speechRate = request.speechRate,
+            voiceName = request.voiceName?.takeIf { it.isNotBlank() },
+            audioSessionId = request.params?.getInt(
+                TextToSpeech.Engine.KEY_PARAM_SESSION_ID,
+                0
+            ) ?: 0,
+            effectCategory = request.params?.getString(
+                AudioEffectManager.PARAM_CATEGORY
+            ).orEmpty(),
+            enqueuedUptimeMs = monotonicNowMs(),
+            callback = callback
+        )
+        if (!synthesisRequestQueue.offer(queued)) {
+            Log.w(TAG, "onSynthesizeText() queue rejected request")
+            runCatching { callback.error(TextToSpeech.ERROR_SERVICE) }
         }
-        val myGen = requestGeneration.incrementAndGet()
-        // طلبُ تخليقٍ حقيقيّ وصل — ألغِ التدفئة الخلفية الجارية (اكتشاف
-        // اللغات/كاش كلمات التنقل) حتى تتفرغ منافذُها وأعمدتُها لهذا
-        // النطق ولا تزاحمه على المحركات/المسبح (بند ب.txt 3.5-1).
+    }
+
+    /** حلقة مستهلك الطابور الوحيد: تسحب الطلبات بالتسلسل وتعالج كل
+     *  جملة على حدة دون حجب خيط Binder أو تداخل جملتين. */
+    private fun runSynthesisQueueLoop() {
+        while (
+            !queueShuttingDown.get() &&
+            !Thread.currentThread().isInterrupted
+        ) {
+            val item = try {
+                synthesisRequestQueue.take()
+            } catch (_: InterruptedException) {
+                break
+            }
+            if (item.isPoisonPill || queueShuttingDown.get()) {
+                break
+            }
+            if (item.generation < requestGeneration.get()) {
+                Log.d(
+                    TAG,
+                    "queue skipped stopped item gen=${item.generation}"
+                )
+                continue
+            }
+            try {
+                processQueuedSynthesisRequest(item)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Unhandled error in synthesis queue item", t)
+            }
+        }
+    }
+
+    private fun processQueuedSynthesisRequest(item: QueuedSynthesisRequest) {
+        val callback = item.callback ?: return
+        val myGen = item.generation
+        if (myGen < requestGeneration.get()) return
+        // طلبُ تخليقٍ حقيقيّ بدأ — ألغِ التدفئة الخلفية الجارية حتى
+        // تتفرغ منافذُها لهذا النطق ولا تزاحمه على المحركات/المسبح.
         warmupJob?.cancel()
         discoveryJob?.cancel()
         VoiceCatalog.cancelActiveDiscovery()
         val speechToken = VoiceReadinessCoordinator.onSpeechRequested()
-        // سجلّ مجرّد: طول النص واللغة فقط
-        // (النص قد يحوي OTP/حساسيات يقرؤها TalkBack).
-        val reqText = request.charSequenceText?.toString()
-        Log.d(TAG,
-            "onSynthesizeText() len=${reqText?.length}" +
-            " lang=${request.language}")
+        val rawText = item.rawText
+        Log.d(
+            TAG,
+            "onSynthesizeText() worker len=${rawText.length}" +
+                " lang=${item.language}"
+        )
 
-        // تطبيع لغة الطلب من ISO-3 (eng, ara) إلى ISO-2 (en, ar) حتى يبقى
-        // حل الصوت والكتالوج متسقين مع اللغتين المدعومتين
-        // (العربية/الإنجليزية).
-        val normLanguage = normalizeLanguageCode(request.language)
-        val normCountry = normalizeCountryCode(request.country)
+        val normLanguage = normalizeLanguageCode(item.language)
+        val normCountry = normalizeCountryCode(item.country)
         val languageTag = Locale.forLanguageTag(
             if (normCountry.isNullOrEmpty()) {
                 normLanguage
@@ -1184,26 +1310,9 @@ class NateqTtsService : TextToSpeechService() {
             }
         ).toLanguageTag()
 
-        // **الامتثال لمعيار AOSP TextToSpeechService (بند 2.1):**
-        // الوثائق الرسمية تفرض أن تنتظر onSynthesizeText اكتمال التوليف قبل
-        // العودة (Blocking على خيط التخليق). كان الإطلاق اللاتزامني يعود
-        // فوراً فيسحب النظامُ الطلبَ التالي من الطابور (عناصر TalkBack
-        // المتتابعة) فتُلغى الرحلة السابقة قبل أن تبدأ — فيتقطع نطق الجمل
-        // الطويلة ويسقط نطق العناصر. الآن يُشغَّل التخليق على منفّذٍ أحادي
-        // الخيط [synthesisScope] وتنتظره الدالة بـ join متزامن: يبقى النظام
-        // محجوزاً حتى اكتمال الطلب فيتسلسل الطابور بلا استباقٍ بمُبكّر،
-        // والإيقاف (onStop) وحده يُلغي الرحلة الجارية بأمان. لو علِق المحرك
-        // الطرفي تُنهي مهله الداخلية المتكيّفة (1.5–8 ث داخل
-        // SystemVoiceProvider) الطلبَ بدل تعليق الخيط بلا سقف.
         interruptedBySensor = false
-
-        // **بند قفل النطق العابر:** نرفع علم «نطق جارٍ» عبر content://…
-        // /speaking فيبدأ متحدث الإعلانات (AnnouncementSpeaker) بتأجيل
-        // إعلاناته حتى يكتمل هذا التخليق — فيتسلسل صوت الإعلان بعد قراءة
-        // قارئ الشاشة بدل تراكبه فوقها. يُخفض في finally أدناه.
         SpeechLock.setSpeaking(applicationContext, true)
 
-        // رصد الإسكات الفوري أثناء التخليق فقط حفظاً للبطارية
         val snapAtEntry = settingsSnapshot
         if (snapAtEntry.shakeToStopEnabled ||
             snapAtEntry.proximitySilenceEnabled
@@ -1211,71 +1320,54 @@ class NateqTtsService : TextToSpeechService() {
             startInterruptionMonitoring()
         }
 
-        // **بند 8 — إغلاق نافذة الاستباق:** تُبنى الرحلة LAZY فلا تبدأ
-        //  جدولتُها على خيط التخليق قبل إسنادها إلى [currentJob] (كانت تبدأ
-        //  فوراً فيسبق إلغاءٌ من مستشعر/onStop إسنادَها فيُفلت الرحلة)؛
-        //  نُشغّلها صريحاً بعد الإسناد مباشرةً فتنغلق النافذة تماماً.
-        val audioSessionId = request.params?.getInt(
-            TextToSpeech.Engine.KEY_PARAM_SESSION_ID,
-            0
-        ) ?: 0
-
-        val rawText = request.charSequenceText?.toString().orEmpty()
-        val reqVoiceName = request.voiceName?.takeIf { it.isNotBlank() }
-        val queueEnqueuedUptime = SystemClock.uptimeMillis()
+        val audioSessionId = item.audioSessionId
+        val reqVoiceName = item.voiceName
+        val effectCategory = item.effectCategory
+        val queueEnqueuedUptime = item.enqueuedUptimeMs
         val queueWaitDurationMs = AtomicLong(0L)
-        val startUptime = SystemClock.uptimeMillis()
+        val startUptime = monotonicNowMs()
         val lastProgressAt = AtomicLong(startUptime)
         val lastPieceDurationMs = AtomicLong(0L)
         val ttfbMs = AtomicLong(0L)
         val preprocessDurationMs = AtomicLong(0L)
         val planningDurationMs = AtomicLong(0L)
-        val cycleInvalidated =
-            java.util.concurrent.atomic.AtomicBoolean(false)
+        val computedUnitCount = AtomicInteger(1)
+        val cycleInvalidated = AtomicBoolean(false)
         val segmentMetrics =
             Collections.synchronizedList(
                 ArrayList<SpeechLatencyTracker.SegmentMetric>()
             )
-        // بند ١٠ و١٣: خيط نداءات موحد مملوك للخدمة (لا خيط جديد لكل طلب).
+        // خيط نداءات موحد مملوك للخدمة (لا خيط جديد لكل طلب).
         val callbackDispatcher = sharedCallbackDispatcher
         val monitoredCallback = MonitoredSynthesisCallback(
             callback,
             { bytes ->
                 if (
                     cycleInvalidated.get() ||
-                    myGen != requestGeneration.get()
+                    myGen < requestGeneration.get()
                 ) {
                     return@MonitoredSynthesisCallback
                 }
-                lastProgressAt.set(SystemClock.uptimeMillis())
+                val progressNow = monotonicNowMs()
+                lastProgressAt.set(progressNow)
                 if (bytes > 0) {
                     val dur = (bytes * 1000L) / 44100L
                     lastPieceDurationMs.set(dur)
-                    ttfbMs.compareAndSet(
-                        0L, SystemClock.uptimeMillis() - startUptime
-                    )
+                    ttfbMs.compareAndSet(0L, progressNow - startUptime)
                 }
             },
             {
                 cycleInvalidated.get() ||
-                    myGen != requestGeneration.get()
+                    myGen < requestGeneration.get()
             }
         )
-        // بند ١٠: إسناد مُوجِّه الخيط بعد الإنشاء (يحفظ توقيع lambda الأخير).
         monitoredCallback.attachDispatcher(callbackDispatcher)
-        // **المهلة تُشتقّ من المقاطع الفعلية** بعد التفتيت أدناه لا من
-        // مجموع حروف النص — فانظر [synthesisTimeoutMsForSegments]
-        // فأصلُ الانقطاع.
-        //
-        // وهي **ذرّيةٌ متغيّرة** (AtomicLong) لا `var` عادية: الخيطُ
-        // المنتظر يقرأها (`withTimeoutOrNull`) بينما خيطُ التخليق
-        // يكتبها بعد التقطيع. فمع `var` كانت القراءةُ قد تقع على القيمة
-        // القديمة — وهو الخللُ عينُه الذي نحاربه.
         val timeoutHolder = AtomicLong(synthesisTimeoutMs(rawText.length))
-        fun timeoutMs(): Long = timeoutHolder.get()
         val job = synthesisScope.launch(start = CoroutineStart.LAZY) {
-            val executionStart = SystemClock.uptimeMillis()
-            queueWaitDurationMs.set(executionStart - queueEnqueuedUptime)
+            val executionStart = monotonicNowMs()
+            queueWaitDurationMs.set(
+                (executionStart - queueEnqueuedUptime).coerceAtLeast(0L)
+            )
             try {
                 val snap = settingsSnapshot
                 val expansionLevel = snap.audioExpansionLevel
@@ -1283,11 +1375,6 @@ class NateqTtsService : TextToSpeechService() {
                 audioEffectManager.setDisabledCategories(
                     snap.audioEffectsDisabledCategories
                 )
-                // الفئة تُمرَّر من AnnouncementSpeaker في PARAM_CATEGORY،
-                // وغيابُها يعني النطق العام (بلا تعطيل خاص).
-                val effectCategory = request.params?.getString(
-                    AudioEffectManager.PARAM_CATEGORY
-                ).orEmpty()
                 val appProfilesOn = snap.appProfilesEnabled
                 val contactVoicesOn = snap.contactVoicesEnabled
 
@@ -1308,6 +1395,8 @@ class NateqTtsService : TextToSpeechService() {
                 } else null
                 val diagReason = when {
                     effectCategory.isNotEmpty() ->
+                        "الفئة غير فارغة ($effectCategory)"
+                    !appProfilesOn && !contactVoicesOn ->
                         "الفئة غير فارغة ($effectCategory)"
                     !appProfilesOn && !contactVoicesOn ->
                         "الميزة مغلقة"
@@ -1434,7 +1523,7 @@ class NateqTtsService : TextToSpeechService() {
                 // (synthesizeSingle) والمسارات المختلطة (synthesizeMixed) —
                 // فلا يختلف صوتُ النص المختلط عن الأحادي، ولا يرى المسار
                 // المختلط request إطلاقاً.
-                val reqRate = request.getSpeechRate().toFloat()
+                val reqRate = item.speechRate.toFloat()
                 val readerRate = readerRateFromPercent(reqRate)
 
                 val secondaryLanguage = snap.secondaryLanguage
@@ -1512,6 +1601,7 @@ class NateqTtsService : TextToSpeechService() {
                         splitOnFailureBoundary(segment.text)
                             .map { it.length }
                     }
+                    computedUnitCount.set(unitCounts.size)
                     val correctMs =
                         synthesisTimeoutMsForSegments(unitCounts)
                     // لا نخفض المهلة أبداً: لو سبق السقفُ previous
@@ -1539,48 +1629,50 @@ class NateqTtsService : TextToSpeechService() {
                     )
                 }
             } catch (e: CancellationException) {
-                // إبطال صريح: الإيقاف (onStop) معروف للنظام فلا نُطلق خطأً
-                // زائفاً، أما الاستباقُ فلم يعد وارداً مع النمط الحاجز (يُبقي
-                // النظامُ خيطَ التخليق حتى العودة) ويبقى التحوط للسلامة.
                 if (interruptedBySensor) {
                     Log.d(TAG, "onSynthesizeText interrupted by sensor")
                     runCatching { monitoredCallback.done() }
+                } else if (cycleInvalidated.get()) {
+                    Log.d(TAG, "cancelled after timeout ($myGen)")
                 } else if (myGen < requestGeneration.get()) {
-                    // بند 2.4: خروج صامت عند الإيقاف الحقيقي — استدعاء
-                    // error() هنا خطأٌ زائف يخرق عقد AOSP (النظام ألغى
-                    // الطلب بنفسه عبر onStop فلا ينتظر إخطاراً آخر).
+                    // خروج صامت عند الإيقاف الحقيقي — النظام ألغى الطلب
+                    // بنفسه عبر onStop فلا نرسل error() زائفاً.
                     Log.d(TAG, "onSynthesizeText cancelled (stop gen $myGen)")
                 } else {
                     Log.d(
                         TAG,
                         "onSynthesizeText cancelled (preempt gen $myGen)"
                     )
-                    // بند 2.3: الاستباق وحده يُغلق الـ callback دائماً
-                    // (تحوّط من رمي النظام InterruptedException/عدم تحلّه
-                    // عند الإيقاف) حتى لا يعلق طابور النظام بطلبٍ ميت أو
-                    // يبقى AudioTrack مفتوحاً.
-                    runCatching { monitoredCallback.error() }
+                    runCatching {
+                        monitoredCallback.error(TextToSpeech.ERROR_SYNTHESIS)
+                    }
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                runCatching { monitoredCallback.error() }
+                runCatching {
+                    monitoredCallback.error(TextToSpeech.ERROR_SYNTHESIS)
+                }
             }
         }
-        if (myGen < requestGeneration.get()) {
-            Log.d(TAG, "onSynthesizeText stopped before start ($myGen)")
-            runCatching { monitoredCallback.error() }
-            return
-        }
-        activeJob = job
-        activeJobGeneration = myGen
-        job.start()
         try {
-            // انتظار متزامن على خيط التخليق حتى اكتمال التوليف (معيار AOSP)؛
-            // مع حارس خمول التقدّم (ع٤٢-7): لا تُلغى المهمة إلا عند انقطاع
-            // الصوت لمدّة تتجاوز مهلة الخمول، أو تجاوز السقف المطلق.
+            if (myGen < requestGeneration.get()) {
+                Log.d(TAG, "onSynthesizeText stopped before start ($myGen)")
+                return
+            }
+            activeJob = job
+            activeJobGeneration = myGen
+            if (myGen < requestGeneration.get()) {
+                job.cancel()
+                return
+            }
+            job.start()
+            val baseSentenceTimeout = sentenceTimeoutMsForTesting
+                ?: SynthesisBudget.DEFAULT_SENTENCE_TIMEOUT_MS
+            // انتظار متسلسل على خيط الطابور (بعيداً عن Binder) مع فرض
+            // المهلة القصوى لكل جملة (10 ثوانٍ افتراضياً).
             runBlocking {
                 while (!job.isCompleted) {
-                    val joined = withTimeoutOrNull(500L) {
+                    val joined = withTimeoutOrNull(100L) {
                         job.join()
                     } != null
                     if (joined || job.isCompleted) {
@@ -1590,53 +1682,78 @@ class NateqTtsService : TextToSpeechService() {
                         cycleInvalidated.get()
                     ) {
                         job.cancel()
-                        withTimeoutOrNull(300L) { job.join() }
+                        withTimeoutOrNull(200L) { job.join() }
                         break
                     }
-                    val now = SystemClock.uptimeMillis()
+                    val now = monotonicNowMs()
+                    val totalElapsed = now - startUptime
+                    val totalCeiling =
+                        if (sentenceTimeoutMsForTesting != null) {
+                            baseSentenceTimeout
+                        } else {
+                            SynthesisBudget.queuedSentenceTimeoutMs(
+                                segmentBudgetMs = timeoutHolder.get(),
+                                segmentCount = computedUnitCount.get()
+                            )
+                        }
+                    if (totalElapsed >= totalCeiling) {
+                        Log.e(
+                            TAG,
+                            "onSynthesizeText sentence timeout: " +
+                                "${totalElapsed}ms >= ${totalCeiling}ms " +
+                                "(${rawText.length} chars)"
+                        )
+                        runCatching {
+                            monitoredCallback.error(
+                                TextToSpeech.ERROR_SYNTHESIS
+                            )
+                        }
+                        cycleInvalidated.set(true)
+                        job.cancel()
+                        withTimeoutOrNull(150L) { job.join() }
+                        break
+                    }
                     val idleElapsed = now - lastProgressAt.get()
                     val isWarm = lastPieceDurationMs.get() > 0L ||
                         ttfbMs.get() > 0L
-                    val currentIdleLimit = SynthesisBudget.idleTimeoutMs(
+                    val budgetIdle = SynthesisBudget.idleTimeoutMs(
                         lastPieceDurationMs.get(),
                         isWarm = isWarm
                     )
-                    if (idleElapsed >= currentIdleLimit) {
-                        Log.w(
-                            TAG,
-                            "onSynthesizeText timed out " +
-                                "(idle=${idleElapsed}ms > " +
-                                "${currentIdleLimit}ms, " +
-                                "${rawText.length} chars)"
+                    val idleLimit = if (sentenceTimeoutMsForTesting != null) {
+                        baseSentenceTimeout
+                    } else {
+                        minOf(
+                            budgetIdle,
+                            maxOf(
+                                baseSentenceTimeout,
+                                3L * lastPieceDurationMs.get()
+                            )
                         )
-                        runCatching { monitoredCallback.error() }
-                        cycleInvalidated.set(true)
-                        job.cancel()
-                        break
                     }
-                    val totalElapsed = now - startUptime
-                    if (totalElapsed >=
-                        SynthesisBudget.ABSOLUTE_REQUEST_TIMEOUT_MS
-                    ) {
-                        Log.w(
+                    if (idleElapsed >= idleLimit) {
+                        Log.e(
                             TAG,
-                            "onSynthesizeText absolute timeout: " +
-                                "${totalElapsed}ms"
+                            "onSynthesizeText idle timeout " +
+                                "(idle=${idleElapsed}ms >= " +
+                                "${idleLimit}ms, ${rawText.length} chars)"
                         )
-                        runCatching { monitoredCallback.error() }
+                        runCatching {
+                            monitoredCallback.error(
+                                TextToSpeech.ERROR_SYNTHESIS
+                            )
+                        }
                         cycleInvalidated.set(true)
                         job.cancel()
+                        withTimeoutOrNull(150L) { job.join() }
                         break
                     }
                 }
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "onSynthesizeText join interrupted", t)
+            Log.w(TAG, "onSynthesizeText queue wait interrupted", t)
         } finally {
-            val totalDurationMs = SystemClock.uptimeMillis() - startUptime
-            // بند ١٢: غياب القياس يُسجَّل صريحاً (قيمة سالبة) ولا يُملأ
-            // بالزمن الكلي — كان التقرير يزعم «أول بايت = مدة العبارة»
-            // لعبارةٍ لم يُرصد فيها أي بايت أول أصلاً.
+            val totalDurationMs = monotonicNowMs() - startUptime
             val ttfb = if (ttfbMs.get() > 0L) {
                 ttfbMs.get()
             } else {
@@ -1660,9 +1777,6 @@ class NateqTtsService : TextToSpeechService() {
             if (audioSessionId > 0) {
                 audioEffectManager.detach(audioSessionId)
             }
-            // **بند قفل النطق العابر:** نهاية التخليق (نجاح/خطأ/إلغاء) تخفض
-            // علم «نطق جارٍ» — يُنبَّه المراقبون (متحدث الإعلانات) فوراً
-            // فينطلق الإعلانُ المؤجَّل خلف القراءة.
             SpeechLock.setSpeaking(applicationContext, false)
             VoiceReadinessCoordinator.onSpeechCompleted(speechToken)
         }

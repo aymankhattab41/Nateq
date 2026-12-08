@@ -25,6 +25,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -203,9 +205,13 @@ class NateqTtsServiceSettingsSnapshotTest {
 
     private class RecordingCallback : SynthesisCallback {
         val firstChunkAtNs = AtomicLong(0L)
-        var started = false
-        var doneCalled = false
-        var errorCalled = false
+        private val finishedLatch = CountDownLatch(1)
+        @Volatile var started = false
+        @Volatile var doneCalled = false
+        @Volatile var errorCalled = false
+
+        fun awaitFinished(timeoutMs: Long = 5_000L): Boolean =
+            finishedLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
 
         override fun getMaxBufferSize(): Int = 4096
 
@@ -227,15 +233,18 @@ class NateqTtsServiceSettingsSnapshotTest {
 
         override fun done(): Int {
             doneCalled = true
+            finishedLatch.countDown()
             return TextToSpeech.SUCCESS
         }
 
         override fun error() {
             errorCalled = true
+            finishedLatch.countDown()
         }
 
         override fun error(errorCode: Int) {
             errorCalled = true
+            finishedLatch.countDown()
         }
 
         override fun hasStarted(): Boolean = started
@@ -297,6 +306,7 @@ class NateqTtsServiceSettingsSnapshotTest {
             val cb = RecordingCallback()
             val req = SynthesisRequest(sentence20, Bundle.EMPTY)
             invokeSynthesize(service, req, cb)
+            assertTrue("طلب $idx لم يكتمل في المهلة", cb.awaitFinished())
             assertFalse("طلب $idx فشل", cb.errorCalled)
             assertTrue("طلب $idx لم ينتج صوتاً", cb.firstChunkAtNs.get() > 0L)
         }
@@ -379,11 +389,13 @@ class NateqTtsServiceSettingsSnapshotTest {
                 fakeRepo.getEngineFilterSet()
             )
             SettingsSnapshot.from(fakeRepo)
+            val warmCb = RecordingCallback()
             invokeSynthesize(
                 service,
                 SynthesisRequest(sentence20, Bundle.EMPTY),
-                RecordingCallback()
+                warmCb
             )
+            assertTrue(warmCb.awaitFinished())
         }
 
         val runs = 20
@@ -407,6 +419,7 @@ class NateqTtsServiceSettingsSnapshotTest {
                 SynthesisRequest(sentence20, Bundle.EMPTY),
                 cbBefore
             )
+            assertTrue(cbBefore.awaitFinished())
             val bMs = (cbBefore.firstChunkAtNs.get() - t0) / 1_000_000.0
             beforeSamplesMs += bMs
 
@@ -417,6 +430,7 @@ class NateqTtsServiceSettingsSnapshotTest {
                 SynthesisRequest(sentence20, Bundle.EMPTY),
                 cbAfter
             )
+            assertTrue(cbAfter.awaitFinished())
             val aMs = (cbAfter.firstChunkAtNs.get() - t1) / 1_000_000.0
             afterSamplesMs += aMs
         }

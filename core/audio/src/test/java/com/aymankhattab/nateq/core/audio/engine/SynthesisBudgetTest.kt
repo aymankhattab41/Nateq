@@ -352,4 +352,23 @@ class SynthesisBudgetTest {
             )
         }
     }
+
+    @Test
+    fun queuedSentenceTimeout_defaultsToTenSeconds() {
+        assertEquals(10_000L, SynthesisBudget.DEFAULT_SENTENCE_TIMEOUT_MS)
+        assertEquals(
+            10_000L,
+            SynthesisBudget.queuedSentenceTimeoutMs(
+                segmentBudgetMs = 20_000L,
+                segmentCount = 1
+            )
+        )
+        assertEquals(
+            35_000L,
+            SynthesisBudget.queuedSentenceTimeoutMs(
+                segmentBudgetMs = 35_000L,
+                segmentCount = 3
+            )
+        )
+    }
 }

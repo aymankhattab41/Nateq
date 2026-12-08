@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.221 — Made onSynthesizeText return immediately off the Binder thread (under 50ms) into a single sequential LinkedBlockingQueue worker with a 10s default per-sentence timeout reporting ERROR_SYNTHESIS cleanly instead of hanging
 1.6.220 — Removed global TTS engine re-binding on discovery expiry, extended catalog TTL to 24h with single-engine on-demand binding only, served onGetVoices and onIsLanguageAvailable from cache with timing logs, and refreshed newly installed TTS engines immediately on package broadcasts without restart
 1.6.219 — Re-enabled verified .lic license file writing and [EngineLicense] logging before every Acapela nInit, and targeted Salma startup asset repair literally to files/Acapela/Salma with the 1047-byte reference ini
 1.6.218 — Fixed Acapela Salma voice loading crash by isolating poisoned host processes for restart, cleaning corrupt 61-byte ini and duplicate Salma trees, bundling startup asset repair, and passing Context for codec asset decoding

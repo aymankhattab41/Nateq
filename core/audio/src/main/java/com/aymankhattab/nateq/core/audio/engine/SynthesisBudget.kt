@@ -28,6 +28,25 @@ internal object SynthesisBudget {
     /** حدّ أدنى لطلبٍ واحد مهما قصر نصّه (سلوكٌ تاريخيّ محفوظ). */
     private const val MIN_REQUEST_MS = 20_000L
 
+    /** المهلة القصوى الافتراضية للجملة الواحدة في الطابور (10 ثوانٍ). */
+    const val DEFAULT_SENTENCE_TIMEOUT_MS = 10_000L
+
+    /**
+     * مهلة الجملة الواحدة في طابور التخليق المتسلسل: 10 ثوانٍ افتراضياً
+     * للجملة المفردة، وتتسع فقط لنصّ متعدّد المقاطع يتطلّب ميزانية
+     * [segmentBudgetMs] أعلى مع التقيّد بالسقف المطلق.
+     */
+    fun queuedSentenceTimeoutMs(
+        segmentBudgetMs: Long = DEFAULT_SENTENCE_TIMEOUT_MS,
+        segmentCount: Int = 1
+    ): Long {
+        if (segmentCount <= 1) {
+            return DEFAULT_SENTENCE_TIMEOUT_MS
+        }
+        return maxOf(DEFAULT_SENTENCE_TIMEOUT_MS, segmentBudgetMs)
+            .coerceAtMost(ABSOLUTE_REQUEST_TIMEOUT_MS)
+    }
+
     /** سقفُ ميزانية وحدةٍ واحدة (حمايةٌ من نصٍّ شاذٍّ بلا نهاية). */
     private const val MAX_UNIT_MS = 5 * 60_000L
 
