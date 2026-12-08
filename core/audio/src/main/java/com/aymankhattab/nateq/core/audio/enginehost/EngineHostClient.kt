@@ -114,6 +114,7 @@ object EngineHostClient {
 
     internal fun triggerDeadHostCrashCapture(
         context: Context,
+        engineId: String = "",
         deadPidHint: Int = lastKnownHostPid,
         exitInfoHint: HostCrashDiagnostics.HostExitInfo? = null
     ) {
@@ -135,7 +136,8 @@ object EngineHostClient {
             HostCrashDiagnostics.captureAndSaveDeadHostCrash(
                 context = app,
                 deadPidHint = deadPidHint,
-                exitInfoHint = exitInfo
+                exitInfoHint = exitInfo,
+                engineId = engineId
             )
         }
     }
@@ -413,6 +415,7 @@ object EngineHostClient {
                     )
                     triggerDeadHostCrashCapture(
                         context = context,
+                        engineId = id,
                         deadPidHint = exitInfo.pid.takeIf { it > 0 }
                             ?: lastKnownHostPid,
                         exitInfoHint = exitInfo
@@ -494,11 +497,27 @@ object EngineHostClient {
         context: Context,
         engineId: String
     ): Boolean {
-        if (activeSpeaks.get() > 0) {
+        val activeByEngine = activeCalls.entries
+            .mapNotNull { (eng, count) ->
+                val value = count.get()
+                if (value > 0) "$eng=$value" else null
+            }
+            .sorted()
+        if (activeSpeaks.get() > 0 || activeByEngine.isNotEmpty()) {
+            val activeSummary = if (activeByEngine.isEmpty()) {
+                "none"
+            } else {
+                activeByEngine.joinToString(", ")
+            }
+            val reason = "activeSpeaks=${activeSpeaks.get()}, " +
+                "activeCalls=[$activeSummary]"
             Log.w(
                 TAG,
-                "منع إعادة تشغيل المضيف أثناء نطق جارٍ " +
-                    "(activeSpeaks=${activeSpeaks.get()})"
+                "منع إعادة تشغيل المضيف أثناء نداء نشط ($reason)"
+            )
+            HostLog.w(
+                HostProtocol.normalizeEngineId(engineId),
+                "مُنع إعادة تشغيل المضيف المشترك: $reason"
             )
             return false
         }
@@ -567,14 +586,16 @@ object EngineHostClient {
         activeCalls.remove(id)
     }
 
-    private fun beginActiveCall(engineId: String) {
+    @VisibleForTesting
+    internal fun beginActiveCall(engineId: String) {
         val id = HostProtocol.normalizeEngineId(engineId)
         pendingRelease.remove(id)
         activeCalls.computeIfAbsent(id) { AtomicInteger(0) }
             .incrementAndGet()
     }
 
-    private fun endActiveCall(engineId: String) {
+    @VisibleForTesting
+    internal fun endActiveCall(engineId: String) {
         val id = HostProtocol.normalizeEngineId(engineId)
         val counter = activeCalls[id] ?: return
         val remaining = counter.decrementAndGet()
@@ -681,7 +702,8 @@ object EngineHostClient {
             HostCrashDiagnostics.captureAndSaveDeadHostCrash(
                 context = context,
                 deadPidHint = lastKnownHostPid,
-                exitInfoHint = exitInfo
+                exitInfoHint = exitInfo,
+                engineId = triggerEngineId
             )
         }
         if (exitInfo != null && exitInfo.found) {
@@ -809,7 +831,11 @@ object EngineHostClient {
                     HostCall.Failure(t.code, t.message)
                 } catch (t: DeadObjectException) {
                     Log.e(TAG, "موت المضيف أثناء النداء: ${t.message}")
-                    triggerDeadHostCrashCapture(context, lastKnownHostPid)
+                    triggerDeadHostCrashCapture(
+                        context = context,
+                        engineId = id,
+                        deadPidHint = lastKnownHostPid
+                    )
                     HostCall.Failure("HOST_DIED", "انهار مضيف $id")
                 } catch (t: CancellationException) {
                     throw t

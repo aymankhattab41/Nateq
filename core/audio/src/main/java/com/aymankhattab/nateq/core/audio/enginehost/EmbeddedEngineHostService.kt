@@ -13,6 +13,7 @@ import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
 import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import java.io.File
@@ -95,7 +96,21 @@ class EmbeddedEngineHostService : Service() {
             }
             val dir = dataDir ?: ""
             if (!force && HostProtocol.hasMarker(filesDir, id)) {
-                val detail = HostProtocol.readMarker(filesDir, id)
+                val rawDetail = HostProtocol.readMarker(filesDir, id)
+                val lastStage = if (id == HostProtocol.ENGINE_MICROSOFT) {
+                    MicrosoftStagesLog.readLastStageName(
+                        this@EmbeddedEngineHostService
+                    )
+                } else {
+                    ""
+                }
+                val detail = if (lastStage.isNotBlank() &&
+                    !rawDetail.contains("lastStage=$lastStage")
+                ) {
+                    "$rawDetail | lastStage=$lastStage"
+                } else {
+                    rawDetail
+                }
                 Log.e(TAG, "$id انهار في آخر تشغيل: $detail")
                 val status = EngineStatusRegistry.EngineStatus(
                     engineId = id,
@@ -107,35 +122,21 @@ class EmbeddedEngineHostService : Service() {
                 EngineStatusRegistry.writeStatusFile(filesDir, status)
                 return HostProtocol.error("CRASHED_LAST_RUN", detail)
             }
-            val session = sessionFor(id)
-                ?: return when {
-                    id == HostProtocol.ENGINE_MICROSOFT &&
-                        !NeuralEngineProvider.isAvailable(
-                            this@EmbeddedEngineHostService
-                        ) -> HostProtocol.error(
-                        "MODULE_NOT_INSTALLED",
-                        "الصوت العصبي غير مثبت، اضغط للتنزيل"
-                    )
-                    id == HostProtocol.ENGINE_VOCALIZER &&
-                        !VocalizerModuleProvider.isAvailable(
-                            this@EmbeddedEngineHostService
-                        ) -> HostProtocol.error(
-                        "MODULE_NOT_INSTALLED",
-                        "محرك Vocalizer غير مثبت، اضغط للتنزيل"
-                    )
-                    id == HostProtocol.ENGINE_ACAPELA &&
-                        !AcapelaModuleProvider.isAvailable(
-                            this@EmbeddedEngineHostService
-                        ) -> HostProtocol.error(
-                        "MODULE_NOT_INSTALLED",
-                        AcapelaModuleProvider.unavailableReasonAr(
-                            this@EmbeddedEngineHostService
-                        )
-                    )
-                    else -> HostProtocol.error("UNKNOWN_ENGINE", id)
-                }
-            HostProtocol.writeMarker(filesDir, id, "init dir=$dir")
             val res = try {
+                HostProtocol.writeMarker(
+                    filesDir,
+                    id,
+                    buildInitMarkerDetail(id, dir, "sessionFor")
+                )
+                val session = sessionFor(id)
+                if (session == null) {
+                    return unavailableEngineError(id)
+                }
+                HostProtocol.writeMarker(
+                    filesDir,
+                    id,
+                    buildInitMarkerDetail(id, dir, "session.init")
+                )
                 session.init(dir)
             } finally {
                 HostProtocol.clearMarker(filesDir, id)
@@ -168,6 +169,50 @@ class EmbeddedEngineHostService : Service() {
             }
             EngineStatusRegistry.writeStatusFile(filesDir, status)
             return encode(res)
+        }
+
+        private fun buildInitMarkerDetail(
+            engineId: String,
+            dir: String,
+            phase: String
+        ): String {
+            val base = "init phase=$phase dir=$dir"
+            if (engineId != HostProtocol.ENGINE_MICROSOFT) return base
+            val lastStage = MicrosoftStagesLog.readLastStageName(
+                this@EmbeddedEngineHostService
+            )
+            return if (lastStage.isNotBlank()) {
+                "$base lastStage=$lastStage"
+            } else {
+                base
+            }
+        }
+
+        private fun unavailableEngineError(id: String): String = when {
+            id == HostProtocol.ENGINE_MICROSOFT &&
+                !NeuralEngineProvider.isAvailable(
+                    this@EmbeddedEngineHostService
+                ) -> HostProtocol.error(
+                "MODULE_NOT_INSTALLED",
+                "الصوت العصبي غير مثبت، اضغط للتنزيل"
+            )
+            id == HostProtocol.ENGINE_VOCALIZER &&
+                !VocalizerModuleProvider.isAvailable(
+                    this@EmbeddedEngineHostService
+                ) -> HostProtocol.error(
+                "MODULE_NOT_INSTALLED",
+                "محرك Vocalizer غير مثبت، اضغط للتنزيل"
+            )
+            id == HostProtocol.ENGINE_ACAPELA &&
+                !AcapelaModuleProvider.isAvailable(
+                    this@EmbeddedEngineHostService
+                ) -> HostProtocol.error(
+                "MODULE_NOT_INSTALLED",
+                AcapelaModuleProvider.unavailableReasonAr(
+                    this@EmbeddedEngineHostService
+                )
+            )
+            else -> HostProtocol.error("UNKNOWN_ENGINE", id)
         }
 
         override fun listVoices(

@@ -33,6 +33,7 @@ import com.aymankhattab.nateq.core.audio.providers.MicrosoftCatalogItem
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerCatalogItem
 import com.aymankhattab.nateq.core.audio.providers.VocalizerDownloader
@@ -2051,10 +2052,19 @@ internal class EmbeddedEngineDownloaderController(
         val tvLog = dialogView.findViewById<TextView>(
             R.id.tv_detail_host_log
         )
-        if (hostLog.isNotBlank()) {
+        val isMicrosoft =
+            entry.id == MicrosoftEmbeddedVoiceProvider.PROVIDER_ID
+        val effectiveLog = if (isMicrosoft) {
+            val msExtra = buildMicrosoftExtraDiagnostics(ctx)
+            if (hostLog.isNotBlank()) "$hostLog\n\n$msExtra" else msExtra
+        } else {
+            hostLog
+        }
+        if (effectiveLog.isNotBlank()) {
             tvLogTitle.visibility = View.VISIBLE
             tvLog.visibility = View.VISIBLE
-            tvLog.text = hostLog
+            tvLog.maxLines = if (isMicrosoft) Int.MAX_VALUE else 15
+            tvLog.text = effectiveLog
         } else {
             tvLogTitle.visibility = View.GONE
             tvLog.visibility = View.GONE
@@ -2192,7 +2202,15 @@ internal class EmbeddedEngineDownloaderController(
             ""
         }
 
-        val fullDiag = baseDiag + acapelaFiles
+        val microsoftExtra = if (
+            entry.id == MicrosoftEmbeddedVoiceProvider.PROVIDER_ID
+        ) {
+            "\n\n" + buildMicrosoftExtraDiagnostics(ctx)
+        } else {
+            ""
+        }
+
+        val fullDiag = baseDiag + acapelaFiles + microsoftExtra
 
         return if (hostLog.isNotBlank()) {
             "$fullDiag\n\n--- سجل المضيف (:engine_host) ---\n$hostLog"
@@ -2592,4 +2610,38 @@ internal object VocalizerAbiEligibility {
     fun is32BitOnly(deviceAbis: Collection<String>): Boolean {
         return ABI_ARM32 in deviceAbis && ABI_ARM64 !in deviceAbis
     }
+}
+
+internal fun buildMicrosoftExtraDiagnostics(ctx: Context): String {
+    val sizeReport = MicrosoftModelCatalog.verifyInstalledVoiceSizesReport(ctx)
+    val crashReport = HostCrashDiagnostics.readLastCrashTextForEngine(
+        ctx,
+        MicrosoftEmbeddedVoiceProvider.PROVIDER_ID
+    )
+    val stagesTail = MicrosoftStagesLog.readTailLines(ctx, 100)
+    return buildString {
+        if (sizeReport.isNotBlank()) {
+            appendLine(sizeReport)
+            appendLine()
+        }
+        appendLine(
+            "--- ملف انهيار مضيف Microsoft " +
+                "(microsoft_embedded_crash_last.txt) ---"
+        )
+        if (crashReport.isNotBlank()) {
+            appendLine(crashReport)
+        } else {
+            appendLine("(لا يوجد تقرير انهيار مسجّل في host_crash)")
+        }
+        appendLine()
+        appendLine(
+            "--- آخر 100 سطر من مراحل Microsoft " +
+                "(files/Microsoft/ms_stages.txt) ---"
+        )
+        if (stagesTail.isNotBlank()) {
+            appendLine(stagesTail)
+        } else {
+            appendLine("(ملف ms_stages.txt غير موجود أو فارغ)")
+        }
+    }.trimEnd()
 }

@@ -14,6 +14,7 @@ import com.aymankhattab.nateq.core.audio.enginehost.MicrosoftSsml
 import com.aymankhattab.nateq.core.audio.enginehost.PcmSink
 import com.aymankhattab.nateq.core.audio.enginehost.SpeakRequest
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceManifest
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceRepository
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineWarmState
@@ -90,6 +91,18 @@ class MicrosoftHostSession(
             HostProtocol.ENGINE_MICROSOFT,
             "تهيئة مايكروسوفت في: $dataDir"
         )
+        runCatching {
+            val mismatches =
+                MicrosoftModelCatalog.compareVoiceFilesWithCatalog(
+                    context = context,
+                    baseDirOverride = dir,
+                    saveReport = true
+                )
+            MicrosoftStagesLog.recordStage(
+                context,
+                "catalog size check completed mismatches=${mismatches.size}"
+            )
+        }
         return HostResult(ok = true)
     }
 
@@ -201,10 +214,26 @@ class MicrosoftHostSession(
                 try {
                     EnginePerformanceCounters.microsoft.engineInitCount
                         .incrementAndGet()
+                    MicrosoftStagesLog.recordStage(
+                        context,
+                        "before EmbeddedSpeechConfig.fromPaths dir=$dirPath"
+                    )
                     val newConfig = EmbeddedSpeechConfig.fromPaths(
                         listOf(dirPath)
                     )
+                    MicrosoftStagesLog.recordStage(
+                        context,
+                        "after EmbeddedSpeechConfig.fromPaths"
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        context,
+                        "before setSpeechSynthesisVoice voice=$modelName"
+                    )
                     newConfig.setSpeechSynthesisVoice(modelName, licenseKey)
+                    MicrosoftStagesLog.recordStage(
+                        context,
+                        "after setSpeechSynthesisVoice voice=$modelName"
+                    )
                     newConfig.setProperty(
                         PropertyId.SpeechServiceConnection_SynthModelKey,
                         licenseKey
@@ -214,9 +243,17 @@ class MicrosoftHostSession(
                     )
 
                     // تمرير `null` كـ AudioConfig مقصود لعدم إخراج الصوت مرتين
+                    MicrosoftStagesLog.recordStage(
+                        context,
+                        "before SpeechSynthesizer"
+                    )
                     val newSynth = SpeechSynthesizer(
                         newConfig,
                         null as AudioConfig?
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        context,
+                        "after SpeechSynthesizer"
                     )
                     config = newConfig
                     synthesizer = newSynth
@@ -250,7 +287,16 @@ class MicrosoftHostSession(
             val isSsml = req.text.trimStart()
                 .startsWith("<speak", ignoreCase = true)
             synthResult = if (isSsml) {
-                activeSynth.SpeakSsml(req.text)
+                MicrosoftStagesLog.recordStage(
+                    context,
+                    "before SpeakSsml len=${req.text.length}"
+                )
+                val r = activeSynth.SpeakSsml(req.text)
+                MicrosoftStagesLog.recordStage(
+                    context,
+                    "after SpeakSsml reason=${r.reason}"
+                )
+                r
             } else {
                 val ssml = MicrosoftSsml.build(
                     text = req.text,
@@ -258,7 +304,15 @@ class MicrosoftHostSession(
                     langTag = langTag,
                     rate = req.rate
                 )
+                MicrosoftStagesLog.recordStage(
+                    context,
+                    "before SpeakSsml len=${ssml.length}"
+                )
                 val res = activeSynth.SpeakSsml(ssml)
+                MicrosoftStagesLog.recordStage(
+                    context,
+                    "after SpeakSsml reason=${res.reason}"
+                )
                 if (res.reason == ResultReason.Canceled) {
                     val cancelDetails = SpeechSynthesisCancellationDetails
                         .fromResult(res)
@@ -276,6 +330,11 @@ class MicrosoftHostSession(
             activeSynthesizer = null
 
             val reason = synthResult.reason
+            MicrosoftStagesLog.recordStage(
+                context,
+                "speak result returned reason=$reason"
+            )
+            MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(context)
             when (reason) {
                 ResultReason.SynthesizingAudioCompleted -> {
                     val pcm = synthResult.audioData

@@ -7,6 +7,9 @@ import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleStatus
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
+import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -344,4 +347,49 @@ class EmbeddedEnginesDiagnosticsReportTest {
             EmbeddedStorage.bumpVersion()
         }
     }
+
+    @Test
+    fun buildDiagnostics_includesMicrosoftCrashStagesAndCatalogMismatch() =
+        kotlinx.coroutines.runBlocking {
+            val msBase = MicrosoftDownloader.getMicrosoftBaseDir(context)
+                .apply { mkdirs() }
+            val crashDir = File(context.filesDir, "host_crash")
+            val stagesDir = File(context.filesDir, "Microsoft")
+            try {
+                val abdullahDir = File(
+                    msBase,
+                    "Abdullah-ar-OMi23ekscc.wwk"
+                ).apply { mkdirs() }
+                File(abdullahDir, "version.txt").writeText("12345")
+
+                crashDir.mkdirs()
+                File(crashDir, "microsoft_embedded_crash_last.txt").writeText(
+                    "engineId: microsoft_embedded\ndeadHostPid: 9876\n",
+                    StandardCharsets.UTF_8
+                )
+                for (i in 1..115) {
+                    MicrosoftStagesLog.recordStage(context, "diag_stage_$i")
+                }
+
+                val extra = buildMicrosoftExtraDiagnostics(context)
+                assertTrue(extra.contains("deadHostPid: 9876"))
+                assertTrue(extra.contains("diag_stage_115"))
+                assertTrue(extra.contains("diag_stage_16"))
+                assertFalse(extra.contains("diag_stage_15\n"))
+                assertTrue(extra.contains("version.txt"))
+                assertTrue(extra.contains("11 بايت"))
+                assertTrue(extra.contains("5 بايت"))
+
+                val fullBundle =
+                    buildEmbeddedEnginesDiagnosticsSection(context)
+                assertTrue(fullBundle.contains("deadHostPid: 9876"))
+                assertTrue(fullBundle.contains("diag_stage_115"))
+            } finally {
+                MicrosoftStagesLog.stagesFile(context).delete()
+                crashDir.deleteRecursively()
+                stagesDir.deleteRecursively()
+                msBase.deleteRecursively()
+                EmbeddedStorage.bumpVersion()
+            }
+        }
 }

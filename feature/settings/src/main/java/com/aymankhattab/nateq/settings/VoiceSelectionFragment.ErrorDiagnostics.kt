@@ -1982,6 +1982,11 @@ internal suspend fun buildEmbeddedEnginesDiagnosticsSection(
                     "  تنبيه: لا يُخفى فشل Acapela بوجود صوت بديل"
                 )
             }
+        } else if (diag.id == MicrosoftEmbeddedVoiceProvider.PROVIDER_ID) {
+            val msSection = buildMicrosoftExtraDiagnostics(context)
+            if (msSection.isNotBlank()) {
+                sb.appendLine(msSection)
+            }
         }
         voiceReports.forEach { rep ->
             sb.appendLine(rep)

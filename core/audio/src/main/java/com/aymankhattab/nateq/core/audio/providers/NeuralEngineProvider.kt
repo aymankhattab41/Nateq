@@ -95,6 +95,19 @@ interface NeuralEngineProvider {
         private const val CONTEXT_HOLDER_CLASS =
             "com.microsoft.cognitiveservices.speech.util.ContextHolder"
 
+        /** ترتيب تحميل مكتبات وحدة neural-engine صراحةً قبل أي نداء SDK. */
+        internal val MICROSOFT_NATIVE_LIBS_ORDER = listOf(
+            "libMicrosoft.CognitiveServices.Speech.core.so",
+            "libMicrosoft.CognitiveServices.Speech.extension." +
+                "embedded.tts.runtime.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.onnxruntime.so",
+            "libMicrosoft.CognitiveServices.Speech.java.bindings.so"
+        )
+
+        @VisibleForTesting
+        @Volatile
+        internal var nativeLibraryLoaderForTesting: ((String) -> Unit)? = null
+
         @Volatile
         private var cachedClassLoader: ClassLoader? = null
 
@@ -135,20 +148,100 @@ interface NeuralEngineProvider {
 
         override fun createSession(context: Context): HostEngineSession? {
             val appCtx = context.applicationContext ?: context
+            MicrosoftStagesLog.recordStage(
+                appCtx,
+                "before NeuralEngineProvider.createSession"
+            )
             runCatching { SplitCompat.install(appCtx) }
 
             if (canLoadFactory(appCtx.classLoader)) {
+                loadMicrosoftNativeLibs(appCtx)
                 initSpeechContextHolder(appCtx.classLoader, appCtx)
-                return instantiateFactory(appCtx.classLoader, appCtx)
+                val session = instantiateFactory(appCtx.classLoader, appCtx)
+                MicrosoftStagesLog.recordStage(
+                    appCtx,
+                    "after NeuralEngineProvider.createSession " +
+                        "(ok=${session != null})"
+                )
+                MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(appCtx)
+                return session
             }
 
             if (!NeuralEngineStorage.hasCompleteLocalModule(appCtx)) {
+                MicrosoftStagesLog.recordStage(
+                    appCtx,
+                    "after NeuralEngineProvider.createSession " +
+                        "(ok=false, not_installed)"
+                )
                 return null
             }
 
-            val loader = getOrCreateDexClassLoader(appCtx) ?: return null
+            val loader = getOrCreateDexClassLoader(appCtx) ?: run {
+                MicrosoftStagesLog.recordStage(
+                    appCtx,
+                    "after NeuralEngineProvider.createSession " +
+                        "(ok=false, loader_null)"
+                )
+                return null
+            }
+            loadMicrosoftNativeLibs(appCtx)
             initSpeechContextHolder(loader, appCtx)
-            return instantiateFactory(loader, appCtx)
+            val session = instantiateFactory(loader, appCtx)
+            MicrosoftStagesLog.recordStage(
+                appCtx,
+                "after NeuralEngineProvider.createSession " +
+                    "(ok=${session != null})"
+            )
+            MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(appCtx)
+            return session
+        }
+
+        /**
+         * تحميل مكتبات مايكروسوفت الأصلية صراحةً بالترتيب المحدد قبل أول نداء
+         * لأي صنف من `com.microsoft.cognitiveservices.speech`.
+         */
+        @Synchronized
+        internal fun loadMicrosoftNativeLibs(context: Context) {
+            val appCtx = context.applicationContext ?: context
+            val moduleLibDir = NeuralEngineStorage.nativeLibDir(appCtx)
+            val appNativeDir = appCtx.applicationInfo?.nativeLibraryDir
+                ?.let { File(it) }
+            val loader = nativeLibraryLoaderForTesting
+                ?: { path: String -> System.load(path) }
+
+            for (libName in MICROSOFT_NATIVE_LIBS_ORDER) {
+                val moduleCandidate = File(moduleLibDir, libName)
+                val resolved = when {
+                    moduleCandidate.isFile -> moduleCandidate
+                    appNativeDir != null &&
+                        File(appNativeDir, libName).isFile ->
+                        File(appNativeDir, libName)
+                    else -> moduleCandidate
+                }
+                val fullPath = resolved.absolutePath
+                MicrosoftStagesLog.recordStage(
+                    appCtx,
+                    "before System.load $libName path=$fullPath"
+                )
+                try {
+                    loader(fullPath)
+                    MicrosoftStagesLog.recordLoadedLibrary(
+                        appCtx,
+                        libName,
+                        fullPath
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "after System.load ok $libName path=$fullPath"
+                    )
+                } catch (t: Throwable) {
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "after System.load failed $libName path=$fullPath " +
+                            "err=${t.javaClass.simpleName}: ${t.message}"
+                    )
+                }
+            }
         }
 
         private fun isPlaySplitInstalled(context: Context): Boolean {
@@ -195,12 +288,25 @@ interface NeuralEngineProvider {
             loader: ClassLoader,
             context: Context
         ) {
-            runCatching {
+            MicrosoftStagesLog.recordStage(
+                context,
+                "before ContextHolder.setContext"
+            )
+            val res = runCatching {
                 val cls = Class.forName(CONTEXT_HOLDER_CLASS, true, loader)
                 val holder = cls.getMethod("getInstance").invoke(null)
                 cls.getMethod("setContext", Context::class.java)
                     .invoke(holder, context)
             }
+            val status = if (res.isSuccess) {
+                "ok"
+            } else {
+                "failed:${res.exceptionOrNull()?.javaClass?.simpleName}"
+            }
+            MicrosoftStagesLog.recordStage(
+                context,
+                "after ContextHolder.setContext ($status)"
+            )
         }
 
         private fun instantiateFactory(

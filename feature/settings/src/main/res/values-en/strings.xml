@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.224 — Added flushed Microsoft stage and native load order logging to files/Microsoft/ms_stages.txt, explicit ordered loading of all four Microsoft libraries, per-engine crash reports in files/host_crash/, init crash marker coverage across sessionFor, non-destructive voice file size checks against microsoft-voices.json, shared host restart guard for any active engine call, and crash/stages display in Microsoft diagnostics and shared logs
 1.6.223 — Removed LIB_LOG (libalclog.so) from AcapelaModuleProvider loading to prevent :engine_host SIGABRT crashes while keeping the file in the module, restricted Acapela native loading to libc++_shared, libttsacattsandroidextended, and libacattsandroid, and logged actual load order in diagnostics
 1.6.222 — Captured dead :engine_host crashes from the app process via logcat without adb, saving and displaying the first Fatal signal or Abort message and first 15 backtrace lines in files/Acapela/crash_last.txt and Acapela diagnostics, printing real salma_22k_lf.bvcu.nuul216vqfp size vs expected 1,215,248 bytes without deleting it, and keeping .lic license writing disabled
 1.6.221 — Made onSynthesizeText return immediately off the Binder thread (under 50ms) into a single sequential LinkedBlockingQueue worker with a 10s default per-sentence timeout reporting ERROR_SYNTHESIS cleanly instead of hanging

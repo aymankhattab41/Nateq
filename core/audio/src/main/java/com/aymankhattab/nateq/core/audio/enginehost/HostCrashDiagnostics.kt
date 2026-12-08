@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
+import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -29,7 +30,9 @@ object HostCrashDiagnostics {
     private const val TAG = "HostCrashDiagnostics"
     internal const val CRASH_LAST_DIR = "Acapela"
     internal const val CRASH_LAST_FILE = "crash_last.txt"
+    internal const val HOST_CRASH_DIR = "host_crash"
     internal const val MAX_BACKTRACE_LINES = 15
+    internal const val MICROSOFT_STAGE_TAIL_LINES = 20
 
     @VisibleForTesting
     @Volatile
@@ -68,23 +71,52 @@ object HostCrashDiagnostics {
         currentProcessName(context).endsWith(":engine_host")
 
     fun readLastCrashText(context: Context): String {
-        val f = crashLastFile(context)
-        if (!f.isFile || f.length() <= 0L) return ""
+        return readFileTrimmed(crashLastFile(context))
+    }
+
+    internal fun canonicalCrashEngineId(engineId: String): String {
+        val trimmed = engineId.trim().lowercase(Locale.ROOT)
+        return when (trimmed) {
+            "", "acapela" -> trimmed
+            HostProtocol.ENGINE_MICROSOFT,
+            "microsoft_embedded" -> "microsoft_embedded"
+            else -> trimmed.replace(Regex("[^a-z0-9_.-]"), "_")
+        }
+    }
+
+    fun hostCrashFileForEngine(context: Context, engineId: String): File {
+        val canonical = canonicalCrashEngineId(engineId).ifBlank { "unknown" }
+        return File(
+            File(context.filesDir, HOST_CRASH_DIR),
+            "${canonical}_crash_last.txt"
+        )
+    }
+
+    fun readLastCrashTextForEngine(
+        context: Context,
+        engineId: String
+    ): String {
+        return readFileTrimmed(hostCrashFileForEngine(context, engineId))
+    }
+
+    private fun readFileTrimmed(file: File): String {
+        if (!file.isFile || file.length() <= 0L) return ""
         return runCatching {
-            f.readText(StandardCharsets.UTF_8).trimEnd()
+            file.readText(StandardCharsets.UTF_8).trimEnd()
         }.getOrDefault("")
     }
 
     /**
      * التقاط انهيار `:engine_host` بدون adb من عملية التطبيق الأم:
-     * يقرأ logcat للـ pid الميت ويستخرج أول سطر Fatal signal أو
-     * Abort message وأول 15 سطر من الـ backtrace ويحفظها في
-     * `files/Acapela/crash_last.txt`.
+     * يحفظ ملف Acapela التقليدي `files/Acapela/crash_last.txt` كما هو،
+     * وعند تمرير معرف محرك يحفظ تقريراً مفصلاً للمحرك في
+     * `files/host_crash/<engineId>_crash_last.txt`.
      */
     fun captureAndSaveDeadHostCrash(
         context: Context,
         deadPidHint: Int = -1,
-        exitInfoHint: HostExitInfo? = null
+        exitInfoHint: HostExitInfo? = null,
+        engineId: String = ""
     ): String? {
         if (isEngineHostProcess(context)) return null
         val exitInfo = exitInfoHint ?: collectExitInfo(context)
@@ -93,50 +125,93 @@ object HostCrashDiagnostics {
             ?: System.currentTimeMillis()
 
         val logcatLines = readDeadHostLogcatLines(deadPid)
-        var summary = extractDeadPidCrashReport(logcatLines, deadPid, nowMs)
-        if (summary == null && exitInfo.trace.isNotBlank()) {
-            summary = extractDeadPidCrashReport(
+        var fields = extractDeadPidCrashFields(logcatLines, deadPid)
+        if (fields == null && exitInfo.trace.isNotBlank()) {
+            fields = extractDeadPidCrashFields(
                 exitInfo.trace.lines(),
-                deadPid,
-                nowMs
+                deadPid
             )
         }
-        if (summary == null &&
-            exitInfo.found &&
-            exitInfo.reasonCode in setOf(2, 4, 5)
-        ) {
-            summary = buildString {
-                appendLine(
-                    "=== انهيار المضيف (:engine_host pid=${exitInfo.pid}) " +
-                        "[${formatTime(nowMs)}] ==="
-                )
-                appendLine("سبب الخروج: ${exitInfo.reasonString}")
-                appendLine("الإشارة: ${exitInfo.statusString}")
-                if (exitInfo.description.isNotBlank()) {
-                    appendLine("الوصف: ${exitInfo.description}")
-                }
-                appendLine(
-                    "لم يظهر Fatal signal أو Abort message في " +
-                        "logcat للـ pid ${exitInfo.pid}."
-                )
-            }.trimEnd()
-        }
-        if (summary.isNullOrBlank()) return null
+        val legacySummary = fields?.let {
+            formatLegacyDeadPidSummary(it, deadPid, nowMs)
+        } ?: formatLegacyExitFallback(exitInfo, nowMs)
 
-        val outFile = crashLastFile(context)
+        val canonicalEngine = canonicalCrashEngineId(engineId)
+        val shouldWriteAcapela = canonicalEngine.isBlank() ||
+            canonicalEngine == "acapela"
+        if (shouldWriteAcapela && !legacySummary.isNullOrBlank()) {
+            writeAtomicTextFile(
+                outFile = crashLastFile(context),
+                content = legacySummary,
+                logLabel = "crash_last.txt"
+            )
+        }
+        if (canonicalEngine.isBlank()) {
+            return legacySummary
+        }
+
+        val perEngineReport = buildPerEngineCrashReport(
+            context = context,
+            engineId = canonicalEngine,
+            deadPid = deadPid,
+            exitInfo = exitInfo,
+            fields = fields,
+            capturedAtMs = nowMs
+        )
+        val perEngineFile = hostCrashFileForEngine(context, canonicalEngine)
+        writeAtomicTextFile(
+            outFile = perEngineFile,
+            content = perEngineReport,
+            logLabel = perEngineFile.name
+        )
+        return if (canonicalEngine == "acapela") {
+            legacySummary ?: perEngineReport
+        } else {
+            perEngineReport
+        }
+    }
+
+    private fun writeAtomicTextFile(
+        outFile: File,
+        content: String,
+        logLabel: String
+    ) {
         runCatching {
             outFile.parentFile?.mkdirs()
-            val tmp = File(outFile.parentFile, "$CRASH_LAST_FILE.tmp")
-            tmp.writeText(summary + "\n", StandardCharsets.UTF_8)
+            val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
+            tmp.writeText(content + "\n", StandardCharsets.UTF_8)
             if (!tmp.renameTo(outFile)) {
-                outFile.writeText(summary + "\n", StandardCharsets.UTF_8)
+                outFile.writeText(content + "\n", StandardCharsets.UTF_8)
                 tmp.delete()
             }
             Log.e(TAG, "حُفظ تقرير انهيار المضيف في ${outFile.absolutePath}")
         }.onFailure { t ->
-            Log.w(TAG, "تعذر حفظ crash_last.txt: ${t.message}")
+            Log.w(TAG, "تعذر حفظ $logLabel: ${t.message}")
         }
-        return summary
+    }
+
+    private fun formatLegacyExitFallback(
+        exitInfo: HostExitInfo,
+        nowMs: Long
+    ): String? {
+        if (!exitInfo.found || exitInfo.reasonCode !in setOf(2, 4, 5)) {
+            return null
+        }
+        return buildString {
+            appendLine(
+                "=== انهيار المضيف (:engine_host pid=${exitInfo.pid}) " +
+                    "[${formatTime(nowMs)}] ==="
+            )
+            appendLine("سبب الخروج: ${exitInfo.reasonString}")
+            appendLine("الإشارة: ${exitInfo.statusString}")
+            if (exitInfo.description.isNotBlank()) {
+                appendLine("الوصف: ${exitInfo.description}")
+            }
+            appendLine(
+                "لم يظهر Fatal signal أو Abort message في " +
+                    "logcat للـ pid ${exitInfo.pid}."
+            )
+        }.trimEnd()
     }
 
     fun readDeadHostLogcatLines(deadPid: Int): List<String> {
@@ -177,11 +252,25 @@ object HostCrashDiagnostics {
         }.getOrDefault(emptyList())
     }
 
+    private data class DeadPidCrashFields(
+        val fatalSignalLine: String?,
+        val abortMessageLine: String?,
+        val backtraceLines: List<String>
+    )
+
     internal fun extractDeadPidCrashReport(
         lines: List<String>,
         deadPid: Int,
         capturedAtMs: Long = System.currentTimeMillis()
     ): String? {
+        val fields = extractDeadPidCrashFields(lines, deadPid) ?: return null
+        return formatLegacyDeadPidSummary(fields, deadPid, capturedAtMs)
+    }
+
+    private fun extractDeadPidCrashFields(
+        lines: List<String>,
+        deadPid: Int
+    ): DeadPidCrashFields? {
         if (lines.isEmpty()) return null
         val pidRegex = if (deadPid > 0) {
             Regex("""(?i)\bpid\s*:?\s*$deadPid\b""")
@@ -290,28 +379,114 @@ object HostCrashDiagnostics {
             return null
         }
 
+        return DeadPidCrashFields(
+            fatalSignalLine = fatalSignalLine,
+            abortMessageLine = abortMessageLine,
+            backtraceLines = backtraceLines
+        )
+    }
+
+    private fun formatLegacyDeadPidSummary(
+        fields: DeadPidCrashFields,
+        deadPid: Int,
+        capturedAtMs: Long
+    ): String {
         return buildString {
             val pidLabel = if (deadPid > 0) "$deadPid" else "unknown"
             appendLine(
                 "=== آخر انهيار لمضيف Acapela (:engine_host pid=$pidLabel) " +
                     "[${formatTime(capturedAtMs)}] ==="
             )
-            if (fatalSignalLine != null) {
-                appendLine("Fatal signal: $fatalSignalLine")
+            if (fields.fatalSignalLine != null) {
+                appendLine("Fatal signal: ${fields.fatalSignalLine}")
             }
-            if (abortMessageLine != null) {
-                appendLine("Abort message: $abortMessageLine")
+            if (fields.abortMessageLine != null) {
+                appendLine("Abort message: ${fields.abortMessageLine}")
             }
-            if (backtraceLines.isNotEmpty()) {
+            if (fields.backtraceLines.isNotEmpty()) {
                 appendLine(
-                    "backtrace (أول ${backtraceLines.size} من " +
+                    "backtrace (أول ${fields.backtraceLines.size} من " +
                         "$MAX_BACKTRACE_LINES سطر):"
                 )
-                backtraceLines.forEach { frame ->
+                fields.backtraceLines.forEach { frame ->
                     appendLine("  $frame")
                 }
             } else {
                 appendLine("backtrace: (لم يظهر في السجل)")
+            }
+        }.trimEnd()
+    }
+
+    private fun buildPerEngineCrashReport(
+        context: Context,
+        engineId: String,
+        deadPid: Int,
+        exitInfo: HostExitInfo,
+        fields: DeadPidCrashFields?,
+        capturedAtMs: Long
+    ): String {
+        val pidLabel = if (deadPid > 0) "$deadPid" else "unknown"
+        val exitTimeLabel = if (exitInfo.timestamp > 0L) {
+            "${formatTime(exitInfo.timestamp)} (${exitInfo.timestamp})"
+        } else {
+            "غير متوفر"
+        }
+        val reasonLabel = if (exitInfo.found) {
+            "code=${exitInfo.reasonCode} (${exitInfo.reasonString})"
+        } else {
+            "غير متوفر (${exitInfo.description.ifBlank { "no exit info" }})"
+        }
+        val statusLabel = if (exitInfo.found) {
+            "code=${exitInfo.statusCode} (${exitInfo.statusString})"
+        } else {
+            "غير متوفر"
+        }
+        val stagesTail = runCatching {
+            MicrosoftStagesLog.readTailLines(
+                context,
+                MICROSOFT_STAGE_TAIL_LINES
+            )
+        }.getOrDefault("")
+
+        return buildString {
+            appendLine(
+                "=== انهيار مضيف المحرك engineId=$engineId " +
+                    "(pid=$pidLabel) [${formatTime(capturedAtMs)}] ==="
+            )
+            appendLine("engineId: $engineId")
+            appendLine("deadHostPid: $pidLabel")
+            appendLine("exitReason: $reasonLabel")
+            appendLine("exitStatus: $statusLabel")
+            appendLine(
+                "exitDescription: " +
+                    exitInfo.description.ifBlank { "(فارغ)" }
+            )
+            appendLine("exitTimestamp: $exitTimeLabel")
+            appendLine(
+                "Fatal signal: " +
+                    (fields?.fatalSignalLine ?: "(لم يظهر في logcat)")
+            )
+            appendLine(
+                "Abort message: " +
+                    (fields?.abortMessageLine ?: "(لم يظهر في logcat)")
+            )
+            val bt = fields?.backtraceLines.orEmpty()
+            if (bt.isNotEmpty()) {
+                appendLine(
+                    "backtrace (أول ${bt.size} من $MAX_BACKTRACE_LINES سطر):"
+                )
+                bt.forEach { frame -> appendLine("  $frame") }
+            } else {
+                appendLine("backtrace: (لم يظهر في السجل)")
+            }
+            appendLine(
+                "--- آخر $MICROSOFT_STAGE_TAIL_LINES سطراً من " +
+                    "files/Microsoft/ms_stages.txt ---"
+            )
+            if (stagesTail.isNotBlank()) {
+                appendLine(stagesTail)
+            } else {
+                appendLine("(ملف ms_stages.txt غير موجود أو فارغ)")
             }
         }.trimEnd()
     }

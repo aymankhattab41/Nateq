@@ -3,6 +3,12 @@ package com.aymankhattab.nateq.core.audio.providers
 import java.io.File
 import java.util.Locale
 
+/** توصيف ملف داخل حزمة صوت مايكروسوفت في `microsoft-voices.json`. */
+data class MicrosoftCatalogFileSpec(
+    val relativePath: String,
+    val sizeBytes: Long
+)
+
 /**
  * بيانات صوت مايكروسوفت المدمج (Microsoft Embedded Speech).
  */
@@ -20,7 +26,8 @@ data class MicrosoftCatalogItem(
     val sizeBytes: Long,
     val archiveSha256: String,
     val topDirName: String,
-    val quality: String = "Neural"
+    val quality: String = "Neural",
+    val expectedFiles: List<MicrosoftCatalogFileSpec> = emptyList()
 ) {
     /** الحجم بالميجابايت للعرض والتحقق من المساحة */
     val sizeMb: Int

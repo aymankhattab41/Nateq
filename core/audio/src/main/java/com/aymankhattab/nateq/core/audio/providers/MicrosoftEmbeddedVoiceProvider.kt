@@ -149,6 +149,13 @@ class MicrosoftEmbeddedVoiceProvider(
 
     private suspend fun ensureInitialized(): Boolean {
         val base = resolveDataDir() ?: return false
+        runCatching {
+            MicrosoftModelCatalog.compareVoiceFilesWithCatalog(
+                context = context,
+                baseDirOverride = base,
+                saveReport = true
+            )
+        }
         val res = EngineHostClient.init(
             context = context,
             engineId = HostProtocol.ENGINE_MICROSOFT,
