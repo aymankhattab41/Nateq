@@ -108,6 +108,10 @@ object AcapelaVoiceDiagnostics {
     /** اسم ملف أول فشل أصلي ثابت لكل محاولة قبل التنظيف. */
     const val ACAPELA_FIRST_FAILURE_FILE = "acapela_first_failure.txt"
 
+    /** ملف نموذج سلمى المراقب حجمه (المتوقع 1,215,248 بايت — لا يُحذف). */
+    const val SALMA_NUUL_FILE_NAME = "salma_22k_lf.bvcu.nuul216vqfp"
+    const val SALMA_NUUL_EXPECTED_BYTES = 1_215_248L
+
     /** السقف الأقصى لأحرف التقرير المنسوخ/المُشارَك (بناء 10729). */
     const val MAX_SHARED_REPORT_CHARS = 60_000
 
@@ -4352,6 +4356,72 @@ object AcapelaVoiceDiagnostics {
      * (متعدد الأسطر) بلا إلحاق/إرث بيانات قديمة، مع إلحاق آخر محاولة نطق
      * حقيقية فاشلة إن وجدت.
      */
+    fun findSalmaNuulFiles(
+        context: Context,
+        baseDirOverride: File? = null
+    ): List<File> {
+        val roots = buildList {
+            if (baseDirOverride != null) {
+                add(baseDirOverride)
+            } else {
+                add(File(context.filesDir, "Acapela"))
+                addAll(
+                    EmbeddedStorage.allSearchDirs(
+                        context,
+                        EmbeddedStorage.Engine.ACAPELA
+                    )
+                )
+            }
+        }
+        val byCanon = linkedMapOf<String, File>()
+        for (root in roots) {
+            if (!root.exists() || !root.isDirectory) continue
+            runCatching {
+                root.walkTopDown().maxDepth(6).forEach { f ->
+                    if (f.isFile && f.name.equals(
+                            SALMA_NUUL_FILE_NAME,
+                            ignoreCase = true
+                        )
+                    ) {
+                        val canon = runCatching { f.canonicalPath }
+                            .getOrDefault(f.absolutePath)
+                        byCanon.putIfAbsent(canon, f)
+                    }
+                }
+            }
+        }
+        return byCanon.values.toList()
+    }
+
+    /**
+     * قياس وطبع الحجم الحقيقي لملف `salma_22k_lf.bvcu.nuul216vqfp` مقارنةً
+     * بالمتوقع (`1,215,248` بايت) مع عدم حذفه أبداً.
+     */
+    fun formatSalmaNuulFileSizeReport(
+        context: Context,
+        baseDirOverride: File? = null
+    ): String {
+        val nf = java.text.NumberFormat.getInstance(Locale.US)
+        val expectedFmt = nf.format(SALMA_NUUL_EXPECTED_BYTES)
+        val files = findSalmaNuulFiles(context, baseDirOverride)
+        if (files.isEmpty()) {
+            return "حجم $SALMA_NUUL_FILE_NAME الحقيقي: غير موجود (0 بايت) | " +
+                "المتوقع: $expectedFmt بايت"
+        }
+        return files.joinToString("\n") { f ->
+            val actual = f.length()
+            val actualFmt = nf.format(actual)
+            val status = if (actual == SALMA_NUUL_EXPECTED_BYTES) {
+                "مطابق"
+            } else {
+                "مختلف"
+            }
+            "حجم $SALMA_NUUL_FILE_NAME الحقيقي: $actualFmt بايت " +
+                "($actual بايت) | المتوقع: $expectedFmt بايت ($status) | " +
+                "المسار: ${f.absolutePath}"
+        }
+    }
+
     fun buildAcapelaFullReport(context: Context): String {
         // الفحص الذاتي يعمل عند بناء التقرير أيضاً، ويُحفظ في ملف مستقل
         // دون تغيير نص التقرير المستقر (يُقرأ كما هو من ملف الكاش).
@@ -4397,22 +4467,43 @@ object AcapelaVoiceDiagnostics {
             baseReport
         }
 
+        val crashText = HostCrashDiagnostics.readLastCrashText(context)
+        val hasNuulOrSalma = findSalmaNuulFiles(context).isNotEmpty() ||
+            File(
+                EmbeddedStorage.baseDir(
+                    context,
+                    EmbeddedStorage.Engine.ACAPELA
+                ),
+                "Salma"
+            ).exists()
+        val withNuulAndCrash = buildString {
+            append(combinedReport)
+            if (hasNuulOrSalma) {
+                append("\n\n=== [حجم $SALMA_NUUL_FILE_NAME] ===\n")
+                append(formatSalmaNuulFileSizeReport(context))
+            }
+            if (crashText.isNotBlank()) {
+                append("\n\n")
+                append(crashText)
+            }
+        }.trimEnd()
+
         val realFailHeader = "=== آخر محاولة نطق حقيقية فاشلة ==="
         val historicalHeader = "=== [سجل تاريخي منفصل لمحاولات سابقة] ==="
         return if (failureText.isNotBlank()) {
-            if (!combinedReport.contains(realFailHeader) &&
-                !combinedReport.contains(historicalHeader)
+            if (!withNuulAndCrash.contains(realFailHeader) &&
+                !withNuulAndCrash.contains(historicalHeader)
             ) {
-                combinedReport + "\n\n" +
+                withNuulAndCrash + "\n\n" +
                     "=== [سجل تاريخي منفصل لمحاولات سابقة] ===\n" +
                     "(ملاحظة: هذا السجل لمحاولة قديمة سابقة " +
                     "ولا يمثل نتيجة التجربة الحالية أعلاه)\n" +
                     redactSensitiveText(failureText).trimEnd()
             } else {
-                combinedReport
+                withNuulAndCrash
             }
         } else {
-            combinedReport
+            withNuulAndCrash
         }
     }
 

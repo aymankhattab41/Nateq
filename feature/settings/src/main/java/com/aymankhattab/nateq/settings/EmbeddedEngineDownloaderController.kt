@@ -16,6 +16,7 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
+import com.aymankhattab.nateq.core.audio.enginehost.HostCrashDiagnostics
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.providers.EnginePicker
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
@@ -2170,10 +2171,19 @@ internal class EmbeddedEngineDownloaderController(
             val tree = resolveEngineDataDir(ctx, entry.id)?.let { dir ->
                 AcapelaVoiceDiagnostics.scanRoot(dir)
             }.orEmpty()
-            if (tree.isNotBlank()) {
-                "\n\n--- تشخيص ملفات Acapela ---\n$tree"
-            } else {
-                ""
+            val nuulReport =
+                AcapelaVoiceDiagnostics.formatSalmaNuulFileSizeReport(ctx)
+            val crashLast = HostCrashDiagnostics.readLastCrashText(ctx)
+            buildString {
+                if (tree.isNotBlank()) {
+                    append("\n\n--- تشخيص ملفات Acapela ---\n$tree")
+                }
+                val nuulName = AcapelaVoiceDiagnostics.SALMA_NUUL_FILE_NAME
+                append("\n\n--- فحص $nuulName ---\n")
+                append(nuulReport)
+                if (crashLast.isNotBlank()) {
+                    append("\n\n$crashLast")
+                }
             }
         } else {
             ""

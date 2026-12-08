@@ -1,17 +1,21 @@
 package com.aymankhattab.nateq.core.audio.enginehost
 
 import android.app.ActivityManager
+import android.app.Application
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * تقرير تشخيص انهيار العملية المضيفة HOST_EOF (إصدار 10712).
@@ -21,6 +25,302 @@ import java.util.Locale
  * crash/DEBUG/libc من logcat، وآخر نداء وإطار وصل عبر الأنبوب.
  */
 object HostCrashDiagnostics {
+
+    private const val TAG = "HostCrashDiagnostics"
+    internal const val CRASH_LAST_DIR = "Acapela"
+    internal const val CRASH_LAST_FILE = "crash_last.txt"
+    internal const val MAX_BACKTRACE_LINES = 15
+
+    @VisibleForTesting
+    @Volatile
+    internal var processNameOverrideForTesting: String? = null
+
+    @VisibleForTesting
+    @Volatile
+    internal var logcatReaderOverrideForTesting:
+        ((deadPid: Int) -> List<String>)? = null
+
+    fun crashLastFile(context: Context): File = File(
+        File(context.filesDir, CRASH_LAST_DIR),
+        CRASH_LAST_FILE
+    )
+
+    fun currentProcessName(context: Context): String {
+        processNameOverrideForTesting?.let { return it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val name = runCatching { Application.getProcessName() }.getOrNull()
+            if (!name.isNullOrBlank()) return name
+        }
+        val pid = Process.myPid()
+        val cmdline = runCatching {
+            File("/proc/$pid/cmdline")
+                .readText(StandardCharsets.UTF_8)
+                .trim('\u0000', ' ', '\n', '\r')
+        }.getOrNull()
+        if (!cmdline.isNullOrBlank()) return cmdline
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+            as? ActivityManager
+        return am?.runningAppProcesses?.firstOrNull { it.pid == pid }
+            ?.processName.orEmpty()
+    }
+
+    fun isEngineHostProcess(context: Context): Boolean =
+        currentProcessName(context).endsWith(":engine_host")
+
+    fun readLastCrashText(context: Context): String {
+        val f = crashLastFile(context)
+        if (!f.isFile || f.length() <= 0L) return ""
+        return runCatching {
+            f.readText(StandardCharsets.UTF_8).trimEnd()
+        }.getOrDefault("")
+    }
+
+    /**
+     * التقاط انهيار `:engine_host` بدون adb من عملية التطبيق الأم:
+     * يقرأ logcat للـ pid الميت ويستخرج أول سطر Fatal signal أو
+     * Abort message وأول 15 سطر من الـ backtrace ويحفظها في
+     * `files/Acapela/crash_last.txt`.
+     */
+    fun captureAndSaveDeadHostCrash(
+        context: Context,
+        deadPidHint: Int = -1,
+        exitInfoHint: HostExitInfo? = null
+    ): String? {
+        if (isEngineHostProcess(context)) return null
+        val exitInfo = exitInfoHint ?: collectExitInfo(context)
+        val deadPid = exitInfo.pid.takeIf { it > 0 } ?: deadPidHint
+        val nowMs = exitInfo.timestamp.takeIf { it > 0L }
+            ?: System.currentTimeMillis()
+
+        val logcatLines = readDeadHostLogcatLines(deadPid)
+        var summary = extractDeadPidCrashReport(logcatLines, deadPid, nowMs)
+        if (summary == null && exitInfo.trace.isNotBlank()) {
+            summary = extractDeadPidCrashReport(
+                exitInfo.trace.lines(),
+                deadPid,
+                nowMs
+            )
+        }
+        if (summary == null &&
+            exitInfo.found &&
+            exitInfo.reasonCode in setOf(2, 4, 5)
+        ) {
+            summary = buildString {
+                appendLine(
+                    "=== انهيار المضيف (:engine_host pid=${exitInfo.pid}) " +
+                        "[${formatTime(nowMs)}] ==="
+                )
+                appendLine("سبب الخروج: ${exitInfo.reasonString}")
+                appendLine("الإشارة: ${exitInfo.statusString}")
+                if (exitInfo.description.isNotBlank()) {
+                    appendLine("الوصف: ${exitInfo.description}")
+                }
+                appendLine(
+                    "لم يظهر Fatal signal أو Abort message في " +
+                        "logcat للـ pid ${exitInfo.pid}."
+                )
+            }.trimEnd()
+        }
+        if (summary.isNullOrBlank()) return null
+
+        val outFile = crashLastFile(context)
+        runCatching {
+            outFile.parentFile?.mkdirs()
+            val tmp = File(outFile.parentFile, "$CRASH_LAST_FILE.tmp")
+            tmp.writeText(summary + "\n", StandardCharsets.UTF_8)
+            if (!tmp.renameTo(outFile)) {
+                outFile.writeText(summary + "\n", StandardCharsets.UTF_8)
+                tmp.delete()
+            }
+            Log.e(TAG, "حُفظ تقرير انهيار المضيف في ${outFile.absolutePath}")
+        }.onFailure { t ->
+            Log.w(TAG, "تعذر حفظ crash_last.txt: ${t.message}")
+        }
+        return summary
+    }
+
+    fun readDeadHostLogcatLines(deadPid: Int): List<String> {
+        logcatReaderOverrideForTesting?.let { reader ->
+            return runCatching { reader(deadPid) }.getOrDefault(emptyList())
+        }
+        val combined = mutableListOf<String>()
+        if (deadPid > 0) {
+            combined += execLogcatCommand(
+                arrayOf(
+                    "logcat", "-d", "--pid=$deadPid",
+                    "-v", "threadtime", "-t", "500"
+                )
+            )
+        }
+        combined += execLogcatCommand(
+            arrayOf("logcat", "-d", "-v", "threadtime", "-t", "2500")
+        )
+        return combined
+    }
+
+    private fun execLogcatCommand(cmd: Array<String>): List<String> {
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(cmd)
+            val lines = proc.inputStream
+                .bufferedReader(StandardCharsets.UTF_8)
+                .readLines()
+            val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                proc.waitFor(3L, TimeUnit.SECONDS)
+            } else {
+                proc.waitFor()
+                true
+            }
+            if (!finished) {
+                runCatching { proc.destroyForcibly() }
+            }
+            lines
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun extractDeadPidCrashReport(
+        lines: List<String>,
+        deadPid: Int,
+        capturedAtMs: Long = System.currentTimeMillis()
+    ): String? {
+        if (lines.isEmpty()) return null
+        val pidRegex = if (deadPid > 0) {
+            Regex("""(?i)\bpid\s*:?\s*$deadPid\b""")
+        } else {
+            null
+        }
+        val backtraceFrameRegex = Regex("""#\d{2}\s+""")
+
+        fun matchesDeadPid(line: String): Boolean {
+            if (deadPid <= 0) {
+                return line.contains(":engine_host")
+            }
+            val headerPid =
+                AcapelaVoiceDiagnostics.extractPidFromLogcatLine(line)
+            return headerPid == deadPid ||
+                pidRegex?.containsMatchIn(line) == true
+        }
+
+        // تجميع كتل الانهيار (*** *** ***) مع سطر Fatal signal يسبقها
+        val blocks = mutableListOf<List<String>>()
+        var current = mutableListOf<String>()
+        for (idx in lines.indices) {
+            val line = lines[idx]
+            if (line.contains("*** *** ***")) {
+                if (current.isNotEmpty()) {
+                    blocks += current
+                    current = mutableListOf()
+                }
+                val startBack = maxOf(0, idx - 10)
+                for (j in startBack until idx) {
+                    val prev = lines[j]
+                    if (prev.contains("Fatal signal", ignoreCase = true) &&
+                        (deadPid <= 0 || matchesDeadPid(prev))
+                    ) {
+                        current.add(prev)
+                    }
+                }
+                current.add(line)
+            } else if (current.isNotEmpty()) {
+                val lower = line.lowercase(Locale.ROOT)
+                val isSectionEnd = lower.contains("tombstone written") ||
+                    (current.size > 200)
+                current.add(line)
+                if (isSectionEnd) {
+                    blocks += current
+                    current = mutableListOf()
+                }
+            }
+        }
+        if (current.isNotEmpty()) {
+            blocks += current
+        }
+
+        val matchingBlock = blocks.lastOrNull { block ->
+            block.any { matchesDeadPid(it) }
+        }
+        val scopeLines = matchingBlock ?: lines.filter { line ->
+            val low = line.lowercase(Locale.ROOT)
+            val isCrashLine = low.contains("fatal signal") ||
+                low.contains("abort message") ||
+                low.contains("backtrace:") ||
+                backtraceFrameRegex.containsMatchIn(line) ||
+                low.contains("signal ")
+            isCrashLine && matchesDeadPid(line)
+        }
+        if (scopeLines.isEmpty()) return null
+
+        val fatalSignalLine = scopeLines.firstOrNull { line ->
+            line.contains("Fatal signal", ignoreCase = true) ||
+                Regex("""(?i)\bsignal\s+\d+\s*\(SIG""")
+                    .containsMatchIn(line)
+        }?.let { redactCrashLine(it) }
+
+        val abortMessageLine = scopeLines.firstOrNull { line ->
+            line.contains("Abort message", ignoreCase = true)
+        }?.let { redactCrashLine(it) }
+
+        val backtraceHeaderIdx = scopeLines.indexOfFirst { line ->
+            line.contains("backtrace:", ignoreCase = true)
+        }
+        val frameStart = if (backtraceHeaderIdx >= 0) {
+            backtraceHeaderIdx + 1
+        } else {
+            scopeLines.indexOfFirst { line ->
+                backtraceFrameRegex.containsMatchIn(line)
+            }
+        }
+        val backtraceLines = mutableListOf<String>()
+        if (frameStart in scopeLines.indices) {
+            for (k in frameStart until scopeLines.size) {
+                val candidate = scopeLines[k]
+                if (candidate.contains("*** *** ***")) break
+                if (backtraceFrameRegex.containsMatchIn(candidate)) {
+                    backtraceLines.add(redactCrashLine(candidate))
+                    if (backtraceLines.size >= MAX_BACKTRACE_LINES) break
+                } else if (backtraceLines.isNotEmpty()) {
+                    break
+                }
+            }
+        }
+
+        if (fatalSignalLine == null &&
+            abortMessageLine == null &&
+            backtraceLines.isEmpty()
+        ) {
+            return null
+        }
+
+        return buildString {
+            val pidLabel = if (deadPid > 0) "$deadPid" else "unknown"
+            appendLine(
+                "=== آخر انهيار لمضيف Acapela (:engine_host pid=$pidLabel) " +
+                    "[${formatTime(capturedAtMs)}] ==="
+            )
+            if (fatalSignalLine != null) {
+                appendLine("Fatal signal: $fatalSignalLine")
+            }
+            if (abortMessageLine != null) {
+                appendLine("Abort message: $abortMessageLine")
+            }
+            if (backtraceLines.isNotEmpty()) {
+                appendLine(
+                    "backtrace (أول ${backtraceLines.size} من " +
+                        "$MAX_BACKTRACE_LINES سطر):"
+                )
+                backtraceLines.forEach { frame ->
+                    appendLine("  $frame")
+                }
+            } else {
+                appendLine("backtrace: (لم يظهر في السجل)")
+            }
+        }.trimEnd()
+    }
+
+    private fun redactCrashLine(raw: String): String {
+        return SpeechTextRedactor.redactQuotedText(
+            AcapelaVoiceDiagnostics.redactSensitiveText(raw)
+        ).trim()
+    }
 
     data class HostExitInfo(
         val found: Boolean,

@@ -105,6 +105,41 @@ object EngineHostClient {
     var lastKnownHostPid: Int = -1
         internal set
 
+    @Volatile
+    private var lastIntentionalRestartAtMs: Long = 0L
+
+    private val crashCaptureScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO
+    )
+
+    internal fun triggerDeadHostCrashCapture(
+        context: Context,
+        deadPidHint: Int = lastKnownHostPid,
+        exitInfoHint: HostCrashDiagnostics.HostExitInfo? = null
+    ) {
+        val app = context.applicationContext ?: context
+        if (HostCrashDiagnostics.isEngineHostProcess(app)) return
+        if (SystemClock.uptimeMillis() - lastIntentionalRestartAtMs < 2_000L) {
+            return
+        }
+        crashCaptureScope.launch {
+            delay(250L)
+            val elapsedSinceRestart =
+                SystemClock.uptimeMillis() - lastIntentionalRestartAtMs
+            if (elapsedSinceRestart < 2_000L) {
+                return@launch
+            }
+            val exitInfo = exitInfoHint ?: runCatching {
+                HostCrashDiagnostics.collectExitInfo(app)
+            }.getOrNull()
+            HostCrashDiagnostics.captureAndSaveDeadHostCrash(
+                context = app,
+                deadPidHint = deadPidHint,
+                exitInfoHint = exitInfo
+            )
+        }
+    }
+
     /** التقاط PID المضيف للتشخيص على خلفية كي لا يحجب الخيط الرئيسي/الحرج. */
     internal fun captureHostPidAsync(context: Context) {
         val ctx = context.applicationContext ?: context
@@ -376,6 +411,12 @@ object EngineHostClient {
                         id,
                         HostCrashDiagnostics.hostEofBrief(exitInfo, stderr)
                     )
+                    triggerDeadHostCrashCapture(
+                        context = context,
+                        deadPidHint = exitInfo.pid.takeIf { it > 0 }
+                            ?: lastKnownHostPid,
+                        exitInfoHint = exitInfo
+                    )
                     initializedEngines.remove(id)
                     connection(context, id).invalidate()
                     result = callHost(
@@ -472,6 +513,7 @@ object EngineHostClient {
         }
         val oldConn = connections.remove(id)
         val svc = oldConn?.current()
+        lastIntentionalRestartAtMs = SystemClock.uptimeMillis()
         if (svc != null) {
             runCatching {
                 svc.shutdown(HostProtocol.SHUTDOWN_KILL_PROCESS)
@@ -625,9 +667,23 @@ object EngineHostClient {
         recoveryGen: Long
     ) {
         lastRecoveryFailed = false
+        val isIntentional =
+            SystemClock.uptimeMillis() - lastIntentionalRestartAtMs < 2_000L
+        if (!isIntentional &&
+            !HostCrashDiagnostics.isEngineHostProcess(context)
+        ) {
+            delay(250L)
+        }
         val exitInfo = runCatching {
             HostCrashDiagnostics.collectExitInfo(context)
         }.getOrNull()
+        if (!isIntentional) {
+            HostCrashDiagnostics.captureAndSaveDeadHostCrash(
+                context = context,
+                deadPidHint = lastKnownHostPid,
+                exitInfoHint = exitInfo
+            )
+        }
         if (exitInfo != null && exitInfo.found) {
             val reasonMsg =
                 "سبب خروج :engine_host: pid=${exitInfo.pid} " +
@@ -753,6 +809,7 @@ object EngineHostClient {
                     HostCall.Failure(t.code, t.message)
                 } catch (t: DeadObjectException) {
                     Log.e(TAG, "موت المضيف أثناء النداء: ${t.message}")
+                    triggerDeadHostCrashCapture(context, lastKnownHostPid)
                     HostCall.Failure("HOST_DIED", "انهار مضيف $id")
                 } catch (t: CancellationException) {
                     throw t

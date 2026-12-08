@@ -691,13 +691,12 @@ class AcapelaVoiceImporterTest {
             val imported = File(baseDir, "ar_sa_mehdi_22k_ns")
             assertTrue(File(imported, "NLP/ar_sa.oso").isFile)
             assertTrue(File(imported, "mehdi_ns/mehdi_22k_ns.bvcu").isFile)
-            // البند 1: لا تُحذف ملفات 0x الأصلية وتُكتب الرخصة .lic من المطابق
+            // البند 1: لا تُحذف ملفات 0x الأصلية ولا يُكتب أي ملف .lic
             assertTrue(File(imported, "0x004481f9").isFile)
             assertTrue(File(imported, "0x00425df5").isFile)
             assertTrue(File(imported, "0x0065b589").isFile)
             val licOut = File(imported, "ar_sa_mehdi_22k_ns.bvcu.lic")
-            assertTrue(licOut.isFile)
-            assertEquals("mehdi license", licOut.readText())
+            assertFalse(licOut.exists())
             assertFalse(File(baseDir, "0x00425df5").exists())
             assertFalse(File(baseDir, "0x004481f9").exists())
             assertFalse(File(baseDir, "0x0065b589").exists())
@@ -710,7 +709,7 @@ class AcapelaVoiceImporterTest {
         }
 
     @Test
-    fun ensureEngineLicenseFile_copiesBacksUpAndKeepsOriginals() {
+    fun ensureEngineLicenseFile_isDisabledAndKeepsOriginals() {
         val voiceDir = tempFolder.newFolder("lic_unit_voice")
         val iniFile = File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.ini").apply {
             writeText("VOICE \"Mehdi\"\n")
@@ -727,43 +726,18 @@ class AcapelaVoiceImporterTest {
             iniFile = iniFile,
             licenseFile = hex1
         )
-        assertNotNull(created)
-        assertEquals("ar_sa_mehdi_22k_ns.bvcu.lic", created!!.name)
-        assertTrue(created.isFile)
-        assertEquals(
-            AcapelaVoiceImporter.shortHexFingerprint(hex1),
-            AcapelaVoiceImporter.shortHexFingerprint(created)
-        )
+        assertNull(created)
+        assertFalse(File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.lic").exists())
         assertTrue(hex1.isFile)
 
-        // استدعاء متكرر بنفس البصمة لا ينشئ نسخة احتياطية زائدة
-        AcapelaVoiceImporter.ensureEngineLicenseFile(
-            voiceDir = voiceDir,
-            iniFile = iniFile,
-            licenseFile = hex1
-        )
-        val backupDir = File(voiceDir, "licenses-backup")
-        assertTrue(
-            !backupDir.exists() ||
-                (backupDir.listFiles()?.isEmpty() == true)
-        )
-
-        // الكتابة بمرشح مختلف تحتفظ بنسخة احتياطية وتبقي 0x دون مساس
-        AcapelaVoiceImporter.ensureEngineLicenseFile(
+        val second = AcapelaVoiceImporter.ensureEngineLicenseFile(
             voiceDir = voiceDir,
             iniFile = iniFile,
             licenseFile = hex2
         )
-        assertEquals(
-            AcapelaVoiceImporter.shortHexFingerprint(hex2),
-            AcapelaVoiceImporter.shortHexFingerprint(created)
-        )
-        val backups = backupDir.listFiles().orEmpty()
-        assertEquals(1, backups.size)
-        assertEquals(
-            AcapelaVoiceImporter.shortHexFingerprint(hex1),
-            AcapelaVoiceImporter.shortHexFingerprint(backups.first())
-        )
+        assertNull(second)
+        assertFalse(File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.lic").exists())
+        assertFalse(File(voiceDir, "licenses-backup").exists())
         assertTrue(hex1.isFile)
         assertTrue(hex2.isFile)
     }
@@ -783,7 +757,7 @@ class AcapelaVoiceImporterTest {
     }
 
     @Test
-    fun ensureEngineLicenseFileWithReport_verifiesReadbackAndRecordsReason() {
+    fun ensureEngineLicenseFileWithReport_returnsDisabledAndWritesNothing() {
         val voiceDir = tempFolder.newFolder("lic_report_voice")
         val iniFile = File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.ini").apply {
             writeText("VOICE \"Mehdi\"\n")
@@ -797,9 +771,9 @@ class AcapelaVoiceImporterTest {
         assertFalse(missingOut.writeOk)
         assertFalse(missingOut.existsAfter)
         assertNull(missingOut.destFile)
-        assertEquals("source_0x_file_missing", missingOut.reason)
+        assertEquals("license_file_write_disabled", missingOut.reason)
         assertEquals(
-            "source_0x_file_missing",
+            "license_file_write_disabled",
             AcapelaVoiceImporter.lastLicenseWriteOutcome(voiceDir)?.reason
         )
 
@@ -812,13 +786,10 @@ class AcapelaVoiceImporterTest {
             licenseFile = hex,
             voiceLabel = "Mehdi"
         )
-        assertTrue(okOut.writeOk)
-        assertTrue(okOut.existsAfter)
-        assertEquals(hex.length(), okOut.sizeAfter)
-        assertEquals("-", okOut.reason)
-        assertEquals(8, okOut.fp8.length)
-        val writtenLic = File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.lic")
-        assertTrue(writtenLic.isFile)
-        assertEquals(hex.length(), writtenLic.length())
+        assertFalse(okOut.writeOk)
+        assertFalse(okOut.existsAfter)
+        assertNull(okOut.destFile)
+        assertFalse(File(voiceDir, "ar_sa_mehdi_22k_ns.bvcu.lic").exists())
+        assertEquals("-", okOut.fp8)
     }
 }

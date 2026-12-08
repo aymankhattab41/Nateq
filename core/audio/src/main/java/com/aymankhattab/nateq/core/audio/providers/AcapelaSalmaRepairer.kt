@@ -260,6 +260,16 @@ object AcapelaSalmaRepairer {
                 lines.add("  - ${s.sourceRelative} (${s.size} بايت)")
             }
         }
+        val nuulSizeReport =
+            AcapelaVoiceDiagnostics.formatSalmaNuulFileSizeReport(
+            context = context,
+            baseDirOverride = baseDir
+        )
+        nuulSizeReport.lines().forEach { nuulLine ->
+            lines.add(nuulLine)
+            runCatching { Log.i(TAG, nuulLine) }
+            runCatching { HostLog.i(HostProtocol.ENGINE_ACAPELA, nuulLine) }
+        }
         val summary = "إصلاح الأصول: نُسخ $copiedCount، سليم $intactCount، " +
             "فشل $failedCount -> ${voiceDir.absolutePath}"
         lines.add(summary)
@@ -550,6 +560,14 @@ object AcapelaSalmaRepairer {
                 continue
             }
             val dupBvcu = bvcuSizeInTree(dup)
+            val dupHasProtectedNuul = hasNuulWithoutMatchInKeeper(dup, keeper)
+            if (dupHasProtectedNuul) {
+                val keepMsg = "الإبقاء على $dupCanon لاحتوائه " +
+                    AcapelaVoiceDiagnostics.SALMA_NUUL_FILE_NAME
+                runCatching { Log.w(TAG, keepMsg) }
+                lines?.add(keepMsg)
+                continue
+            }
             val ok = runCatching { dup.deleteRecursively() }.getOrDefault(false)
             if (ok) {
                 deleted.add(dupCanon)
@@ -561,6 +579,29 @@ object AcapelaSalmaRepairer {
             }
         }
         return deleted
+    }
+
+    private fun hasNuulWithoutMatchInKeeper(
+        dupDir: File,
+        keeperDir: File
+    ): Boolean {
+        val dupNuul = runCatching {
+            dupDir.walkTopDown().maxDepth(4).firstOrNull { f ->
+                f.isFile && f.name.equals(
+                    AcapelaVoiceDiagnostics.SALMA_NUUL_FILE_NAME,
+                    ignoreCase = true
+                )
+            }
+        }.getOrNull() ?: return false
+        val keeperNuul = runCatching {
+            keeperDir.walkTopDown().maxDepth(4).firstOrNull { f ->
+                f.isFile && f.name.equals(
+                    AcapelaVoiceDiagnostics.SALMA_NUUL_FILE_NAME,
+                    ignoreCase = true
+                )
+            }
+        }.getOrNull()
+        return keeperNuul == null || keeperNuul.length() < dupNuul.length()
     }
 
     internal fun collectSalmaVoiceDirs(searchRoot: File): List<File> {

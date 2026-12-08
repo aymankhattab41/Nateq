@@ -97,7 +97,7 @@ class AcapelaSalmaRepairerTest {
     }
 
     @Test
-    fun repairSalmaAssets_targetsLiteralSalmaDir_andWritesVerifiedLic() {
+    fun repairSalmaAssets_targetsLiteralSalmaDir_andDisablesLicCreation() {
         runBlocking {
             val assetsRoot = appAssetsRoot()
             val sandboxBase = Files.createTempDirectory("Acapela")
@@ -189,18 +189,12 @@ class AcapelaSalmaRepairerTest {
                 targetSalmaDir,
                 "ar_sa_hd_salma_22k_lf.bvcu.lic"
             )
-            assertTrue(licOutcome.writeOk)
-            assertTrue(licOutcome.existsAfter)
-            assertTrue(expectedLic.isFile)
-            assertEquals(139L, expectedLic.length())
-            assertEquals(8, licOutcome.fp8.length)
+            assertFalse(licOutcome.writeOk)
+            assertFalse(licOutcome.existsAfter)
+            assertFalse(expectedLic.exists())
+            assertEquals("license_file_write_disabled", licOutcome.reason)
             val hostLogText = HostLog.getLog(HostProtocol.ENGINE_ACAPELA, 50)
-            assertTrue(
-                hostLogText.contains("[EngineLicense]") &&
-                    hostLogText.contains("ar_sa_hd_salma_22k_lf.bvcu.lic") &&
-                    hostLogText.contains("exists=true") &&
-                    hostLogText.contains("size=139")
-            )
+            assertTrue(hostLogText.contains("إصلاح الأصول: نُسخ 22"))
 
             val resolved = AcapelaPackageResolver.resolvePackage(
                 voiceDir = targetSalmaDir,
