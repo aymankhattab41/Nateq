@@ -308,8 +308,7 @@ Write-Host "=> يغطي $newCommitCount التزاماً جديداً منذ $si
 # ملاحظات الإصدار من بند المستجدات داخل التطبيق (عربي)، لا توليد آلي.
 $changelogXml = Join-Path $repoRoot 'feature\settings\src\main\res\values\strings.xml'
 $installNote =
-    "`r`n`r`n## التثبيت`r`nنزّل ملف APK الموافق لمعمارية " +
-    "جهازك من مرفقات هذا الإصدار."
+    "`r`n`r`n## التثبيت`r`nنزّل nateq-arm64-v8a.apk (arm64 للأجهزة الحديثة) أو nateq-armeabi-v7a.apk للأجهزة الأقدم 32-بت."
 if (Test-Path -LiteralPath $changelogXml) {
     $settingsDoc = New-Object System.Xml.XmlDocument
     $settingsDoc.Load($changelogXml)
@@ -342,8 +341,20 @@ if ($DryRun) {
         ' :app:assembleRelease'
     Write-Host '   - commit: app/build.gradle.kts فقط (رسالة عربية)'
     Write-Host "   - tag $targetTag ثم push origin master --tags"
-    Write-Host "   - gh release create $targetTag --repo $ReleaseRepo (يرفع أرفاق APK لكل" +
-        ' معمارية بملاحظات المستجدات من changelog_text)'
+    Write-Host "   - gh release create $targetTag --repo $ReleaseRepo (يرفع أرفاق المعماريتين فقط من دون universal)"
+    Write-Host "   - قائمة الملفات التي سيتم رفعها (10 ملفات — بلا universal):"
+    @(
+        'nateq-arm64-v8a.apk',
+        'nateq-armeabi-v7a.apk',
+        'neural-engine-arm64-v8a.apk',
+        'neural-engine-armeabi-v7a.apk',
+        'vocalizer-engine-arm64-v8a.apk',
+        'vocalizer-engine-armeabi-v7a.apk',
+        'acapela-engine-arm64-v8a.apk',
+        'acapela-engine-armeabi-v7a.apk',
+        'ocr-arm64-v8a.apk',
+        'ocr-armeabi-v7a.apk'
+    ) | ForEach-Object { Write-Host "     • $_" }
     exit 0
 }
 
@@ -400,6 +411,12 @@ try {
         Remove-Item -LiteralPath $stagedDir -Recurse -Force
     }
     New-Item -ItemType Directory -Path $stagedDir -Force | Out-Null
+    foreach ($dirToClean in @($apkDir, $neuralApkDir, $vocalizerApkDir, $acapelaApkDir, $ocrApkDir)) {
+        if (Test-Path -LiteralPath $dirToClean) {
+            Get-ChildItem -LiteralPath $dirToClean -Filter '*.apk' -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    }
 
     $buildMatrix = @(
         @{
@@ -417,14 +434,6 @@ try {
             VocalizerName = 'vocalizer-engine-armeabi-v7a.apk'
             AcapelaName = 'acapela-engine-armeabi-v7a.apk'
             OcrName = 'ocr-armeabi-v7a.apk'
-        },
-        @{
-            Abi = $null
-            BaseName = 'nateq.apk'
-            NeuralName = 'neural-engine.apk'
-            VocalizerName = 'vocalizer-engine.apk'
-            AcapelaName = 'acapela-engine.apk'
-            OcrName = 'ocr.apk'
         }
     )
     foreach ($entry in $buildMatrix) {
@@ -434,11 +443,9 @@ try {
             ':vocalizer_engine:assembleRelease',
             ':acapela_engine:assembleRelease',
             ':ocr:assembleRelease',
+            "-PtargetAbi=$($entry.Abi)",
             '--console=plain'
         )
-        if ($entry.Abi) {
-            $gradleArgs += "-PtargetAbi=$($entry.Abi)"
-        }
         $prevEfGradle = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
@@ -483,25 +490,26 @@ try {
     Pop-Location
 }
 
-# ناتج البناء صار APK مستقلاً لكل معمارية
-# (nateq-<abi>.apk و neural-engine-<abi>.apk و vocalizer-engine-<abi>.apk و acapela-engine-<abi>.apk و ocr-<abi>.apk)
-# بالإضافة للمرفقات العامة. تحقق صارم من كافة المخرجات الإلزامية قبل النشر.
+# فحص إضافي: يُفشل الإصدار فوراً إذا وُجدت أي حزمة universal أو شاملة في مجلد outputs.
+$forbiddenUniversal = Get-ChildItem -LiteralPath $apkDir -Filter '*.apk' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match 'universal|^nateq\.apk$' }
+if ($forbiddenUniversal) {
+    $names = ($forbiddenUniversal | ForEach-Object { $_.Name }) -join ', '
+    throw "فشل الحارس: وُجدت حزمة universal/شاملة في مجلد outputs ($names) — أُوقف الإصدار."
+}
+
+# ناتج البناء حزمتا المعماريتين فقط (arm64-v8a و armeabi-v7a) من دون الحزمة الشاملة.
 $expectedApkNames = @(
     'nateq-arm64-v8a.apk',
     'nateq-armeabi-v7a.apk',
-    'nateq.apk',
     'neural-engine-arm64-v8a.apk',
     'neural-engine-armeabi-v7a.apk',
-    'neural-engine.apk',
     'vocalizer-engine-arm64-v8a.apk',
     'vocalizer-engine-armeabi-v7a.apk',
-    'vocalizer-engine.apk',
     'acapela-engine-arm64-v8a.apk',
     'acapela-engine-armeabi-v7a.apk',
-    'acapela-engine.apk',
     'ocr-arm64-v8a.apk',
-    'ocr-armeabi-v7a.apk',
-    'ocr.apk'
+    'ocr-armeabi-v7a.apk'
 )
 $targetApkFiles = @()
 foreach ($apkName in $expectedApkNames) {
@@ -521,7 +529,7 @@ foreach ($apkName in $expectedApkNames) {
         throw "حجم الـ APK غير طبيعي أو تالف: $apkName ($($apkInfo.Length) بايت)"
     }
 
-    # تحقق من سلامة بنية حزمة الـ APK (ملفات Manifest و Dex/الأصول والمكتبات الأصلية)
+    # تحقق من سلامة بنية حزمة الـ APK ومنع رفع أي ملف يحتوي على أكثر من معمارية واحدة
     $zip = $null
     try {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($apkPath)
@@ -536,16 +544,18 @@ foreach ($apkName in $expectedApkNames) {
         if (-not $hasManifest -or -not $hasRequiredContent) {
             throw "ملف $apkName تالف ولا يحتوي على AndroidManifest.xml أو المحتوى المطلوب"
         }
-        if ($apkName -match 'arm64-v8a') {
-            $hasSo = $null -ne ($zip.Entries | Where-Object { $_.FullName -like 'lib/arm64-v8a/*.so' })
-            if (-not $hasSo) {
-                throw "ملف $apkName لا يحتوي على مكتبات arm64-v8a"
-            }
-        } elseif ($apkName -match 'armeabi-v7a') {
-            $hasSo = $null -ne ($zip.Entries | Where-Object { $_.FullName -like 'lib/armeabi-v7a/*.so' })
-            if (-not $hasSo) {
-                throw "ملف $apkName لا يحتوي على مكتبات armeabi-v7a"
-            }
+        $abisInApk = @($zip.Entries |
+            Where-Object { $_.FullName -like 'lib/*/*.so' } |
+            ForEach-Object { ($_.FullName -split '/')[1] } |
+            Select-Object -Unique)
+        if ($abisInApk.Count -ne 1) {
+            throw "ممنوع رفع حزمة متعددة المعماريات: $apkName يحتوي على [$($abisInApk -join ', ')]"
+        }
+        if ($apkName -match 'arm64-v8a' -and $abisInApk[0] -ne 'arm64-v8a') {
+            throw "ملف $apkName لا يطابق arm64-v8a ($($abisInApk[0]))"
+        }
+        if ($apkName -match 'armeabi-v7a' -and $abisInApk[0] -ne 'armeabi-v7a') {
+            throw "ملف $apkName لا يطابق armeabi-v7a ($($abisInApk[0]))"
         }
     } finally {
         if ($null -ne $zip) { $zip.Dispose() }

@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.214 — Stopped building and publishing the universal APK; releases now ship single-ABI packages only (arm64-v8a and armeabi-v7a)
 1.6.213 — Moved OCR libraries (tesseract, leptonica) and Arabic/English language data to an on-demand ocr dynamic feature module, cutting base APK size by ~6.7 MB
 1.6.212 — Moved Acapela native libs and assets into an on-demand acapela-engine module downloaded after voice import, cutting base APK size by ~8.2 MB
 1.6.211 — Removed missing Microsoft InternalContentProvider from base manifest to fix startup crash and initialized speech context in the split module path

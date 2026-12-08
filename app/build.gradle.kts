@@ -29,6 +29,14 @@ android {
     val targetAbi = providers.gradleProperty("targetAbi").orNull
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
+    val isBundleRequest = gradle.startParameter.taskNames.any {
+        it.contains("bundle", ignoreCase = true)
+    }
+    val effectiveAssembleAbi = targetAbi ?: if (isBundleRequest) {
+        null
+    } else {
+        "arm64-v8a"
+    }
 
     defaultConfig {
         applicationId = "com.aymankhattab.nateq"
@@ -38,18 +46,29 @@ android {
         targetSdk = 37
         versionCode = 10813
         versionName = "1.6.213"
-        // ع٤٢-1: دعم كامل لمعماريتَي 64-بت (arm64-v8a) و32-بت (armeabi-v7a).
-        // استخدام ndk.abiFilters مع -PtargetAbi عند بناء كل معمارية
-        // يتوافق مع Dynamic Feature Module (:neural_engine) وbundleRelease.
+        // ع٤٢-1: دعم معماريتَي 64-بت (arm64-v8a) و32-بت (armeabi-v7a) فقط
+        // وإيقاف الحزمة الشاملة نهائياً: كل بناء APK يستهدف معمارية واحدة فقط.
         ndk {
-            if (targetAbi != null) {
-                abiFilters.add(targetAbi)
+            if (effectiveAssembleAbi != null) {
+                abiFilters.add(effectiveAssembleAbi)
             } else {
                 abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
             }
         }
         // مشغّل الاختبارات المدمجة على الأجهزة (بند 6#7).
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    splits {
+        abi {
+            // مع dynamicFeatures في AGP 9، تفعيل isEnable=true يكسر ربط
+            // موارد الوحدات الديناميكية؛ لذا تُحصر المعماريات عبر -PtargetAbi
+            // مع إبقاء المعماريتين وإيقاف الحزمة الشاملة صراحةً هنا.
+            isEnable = false
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
     }
 
     signingConfigs {
@@ -145,11 +164,12 @@ androidComponents {
     onVariants(androidComponents.selector().withBuildType("release")) {
         variant ->
         variant.outputs.forEach { output ->
-            if (targetAbiForName != null) {
-                output.outputFileName.set("nateq-$targetAbiForName.apk")
-            } else {
-                output.outputFileName.set("nateq.apk")
-            }
+            val abiId = output.filters.firstOrNull {
+                it.filterType ==
+                    com.android.build.api.variant.FilterConfiguration.FilterType.ABI
+            }?.identifier
+            val resolvedAbi = targetAbiForName ?: abiId ?: "arm64-v8a"
+            output.outputFileName.set("nateq-$resolvedAbi.apk")
         }
     }
 }

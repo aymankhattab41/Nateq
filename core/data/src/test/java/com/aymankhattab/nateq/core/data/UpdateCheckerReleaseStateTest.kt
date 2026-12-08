@@ -250,4 +250,55 @@ class UpdateCheckerReleaseStateTest {
         assertEquals(1, assets.size)
         assertEquals("nateq-arm64-v8a.apk", assets.first().name)
     }
+
+    @Test
+    fun pickApkAsset_splitOnlyRelease_matchesDeviceAbiWithoutUniversal() {
+        val json = """
+            [
+              {
+                "name": "nateq-armeabi-v7a.apk",
+                "state": "uploaded",
+                "size": 31000000,
+                "browser_download_url": "https://example.com/armv7.apk"
+              },
+              {
+                "name": "nateq-arm64-v8a.apk",
+                "state": "uploaded",
+                "size": 34000000,
+                "browser_download_url": "https://example.com/arm64.apk"
+              }
+            ]
+        """.trimIndent()
+        val array = NateqJson.parseElement(json)?.asJsonArray
+        val assets = UpdateChecker.parseCompletedApkAssets(array)
+
+        val arm64Pick = UpdateChecker.pickApkAsset(
+            assets,
+            preferredNames = UpdateChecker.deviceApkCandidates(
+                listOf("arm64-v8a")
+            ),
+            nameOf = { it.name }
+        )
+        assertTrue(arm64Pick is ApkPick.Matched)
+        assertEquals("nateq-arm64-v8a.apk", arm64Pick.assetOrNull?.name)
+
+        val arm32Pick = UpdateChecker.pickApkAsset(
+            assets,
+            preferredNames = UpdateChecker.deviceApkCandidates(
+                listOf("armeabi-v7a")
+            ),
+            nameOf = { it.name }
+        )
+        assertTrue(arm32Pick is ApkPick.Matched)
+        assertEquals("nateq-armeabi-v7a.apk", arm32Pick.assetOrNull?.name)
+
+        val x86Pick = UpdateChecker.pickApkAsset(
+            assets,
+            preferredNames = UpdateChecker.deviceApkCandidates(
+                listOf("x86_64")
+            ),
+            nameOf = { it.name }
+        )
+        assertEquals(ApkPick.NoCompatible, x86Pick)
+    }
 }
