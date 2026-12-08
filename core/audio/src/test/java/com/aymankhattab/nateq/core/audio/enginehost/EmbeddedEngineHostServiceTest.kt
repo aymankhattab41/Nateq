@@ -1,5 +1,7 @@
 package com.aymankhattab.nateq.core.audio.enginehost
 
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleStatus
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleStatus
 import org.junit.After
@@ -32,6 +34,9 @@ class EmbeddedEngineHostServiceTest {
         VocalizerModuleProvider.setTestStatusOverride(
             VocalizerModuleStatus.Available
         )
+        AcapelaModuleProvider.setTestStatusOverride(
+            AcapelaModuleStatus.Available
+        )
         controller = Robolectric.buildService(
             EmbeddedEngineHostService::class.java
         ).create()
@@ -43,6 +48,8 @@ class EmbeddedEngineHostServiceTest {
     fun tearDown() {
         VocalizerModuleProvider.setTestStatusOverride(null)
         VocalizerModuleProvider.resetCache()
+        AcapelaModuleProvider.setTestStatusOverride(null)
+        AcapelaModuleProvider.resetCache()
         controller.destroy()
     }
 

@@ -252,8 +252,11 @@ object AcapelaNativeElfProbe {
 
     fun inspect(context: Context?): BridgeEvidence {
         val info = context?.applicationInfo
+        val moduleDir = context?.let {
+            AcapelaModuleStorage.nativeLibDir(it).takeIf { d -> d.isDirectory }
+        }
         return inspect(
-            nativeDir = info?.nativeLibraryDir,
+            nativeDir = moduleDir?.absolutePath ?: info?.nativeLibraryDir,
             apkPaths = listOfNotNull(
                 info?.sourceDir,
                 *(info?.splitSourceDirs ?: emptyArray())

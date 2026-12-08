@@ -11,6 +11,7 @@ import android.system.OsConstants
 import android.util.Log
 import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
@@ -121,6 +122,15 @@ class EmbeddedEngineHostService : Service() {
                         ) -> HostProtocol.error(
                         "MODULE_NOT_INSTALLED",
                         "محرك Vocalizer غير مثبت، اضغط للتنزيل"
+                    )
+                    id == HostProtocol.ENGINE_ACAPELA &&
+                        !AcapelaModuleProvider.isAvailable(
+                            this@EmbeddedEngineHostService
+                        ) -> HostProtocol.error(
+                        "MODULE_NOT_INSTALLED",
+                        AcapelaModuleProvider.unavailableReasonAr(
+                            this@EmbeddedEngineHostService
+                        )
                     )
                     else -> HostProtocol.error("UNKNOWN_ENGINE", id)
                 }
@@ -593,7 +603,11 @@ class EmbeddedEngineHostService : Service() {
             HostProtocol.ENGINE_MICROSOFT ->
                 NeuralEngineProvider.createSession(this) ?: return null
             HostProtocol.ENGINE_ACAPELA ->
-                AcapelaHostSession(this)
+                if (AcapelaModuleProvider.isAvailable(this)) {
+                    AcapelaHostSession(this)
+                } else {
+                    return null
+                }
             else -> return null
         }
         return sessions.putIfAbsent(normId, created) ?: created

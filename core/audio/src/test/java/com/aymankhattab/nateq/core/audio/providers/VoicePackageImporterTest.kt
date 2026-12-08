@@ -32,12 +32,17 @@ class VoicePackageImporterTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        AcapelaModuleProvider.setTestStatusOverride(
+            AcapelaModuleStatus.Available
+        )
         EngineStatusRegistry.clear()
         cleanStorage()
     }
 
     @After
     fun tearDown() {
+        AcapelaModuleProvider.setTestStatusOverride(null)
+        AcapelaModuleProvider.resetCache()
         EngineStatusRegistry.clear()
         cleanStorage()
     }

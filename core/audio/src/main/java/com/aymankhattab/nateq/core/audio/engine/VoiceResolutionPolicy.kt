@@ -12,6 +12,7 @@ import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceManifest
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.SystemVoiceProvider
@@ -334,6 +335,9 @@ object VoiceResolutionPolicy {
         context: Context,
         canonLang: String
     ): List<AcapelaVoiceManifest.VoiceInfo> = runCatching {
+        if (!AcapelaModuleProvider.isAvailable(context)) {
+            return@runCatching emptyList()
+        }
         EmbeddedStorage.allSearchDirs(
             context, EmbeddedStorage.Engine.ACAPELA
         ).flatMap { dir ->

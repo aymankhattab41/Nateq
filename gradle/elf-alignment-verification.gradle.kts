@@ -6,7 +6,7 @@ import java.io.File
 import java.util.Properties
 
 val arm64Dir = rootProject.file(
-    "core/audio/src/main/jniLibs/arm64-v8a"
+    "acapela-engine/src/main/jniLibs/arm64-v8a"
 )
 val arm32Vocalizer = rootProject.file(
     "vocalizer-engine/src/main/jniLibs/armeabi-v7a/libNuanceVocalizer.so"

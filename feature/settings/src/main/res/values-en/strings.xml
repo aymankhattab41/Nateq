@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.212 — Moved Acapela native libs and assets into an on-demand acapela-engine module downloaded after voice import, cutting base APK size by ~8.2 MB
 1.6.211 — Removed missing Microsoft InternalContentProvider from base manifest to fix startup crash and initialized speech context in the split module path
 1.6.210 — Moved the Vocalizer native library and clm.xmf assets into an on-demand vocalizer-engine dynamic feature module with one-shot auto-recovery while preserving user voices, reducing base APK size by ~13.5 MB
 1.6.209 — Moved Microsoft Speech (onnxruntime, TTS runtime, and core) into an on-demand neural-engine dynamic feature module, cutting base APK size by over 38 MB
@@ -1209,7 +1210,7 @@
     <string name="zip_import_unsupported_format">The selected file does not contain a supported voice package (such as Acapela or Vocalizer in ZIP format).</string>
     <string name="voice_package_zip_label">ZIP Voice Package</string>
     <string name="engine_state_awaiting_voices">Awaiting voice import</string>
-    <string name="acapela_engine_details_ready_note">64-bit/32-bit native runtime libraries are ready. The engine requires importing voice files (.zip) to begin synthesis.</string>
+    <string name="acapela_engine_details_ready_note">The Acapela engine module downloads on demand after importing voice files (.zip).</string>
     <string name="acapela_delete_voice_confirm_title">Delete Acapela Voice</string>
     <string name="acapela_delete_voice_confirm_msg">Are you sure you want to delete voice \"%1$s\"?</string>
     <string name="embedded_download_confirm_title">Confirm Voice Download</string>
@@ -1778,4 +1779,9 @@
     <string name="vocalizer_module_installing">Installing Vocalizer engine module…</string>
     <string name="vocalizer_module_installed">Vocalizer engine module installed successfully</string>
     <string name="vocalizer_module_install_failed">Failed to download Vocalizer engine module: %1$s</string>
+    <string name="acapela_module_not_installed_tap_to_download">Acapela engine is not installed, tap to download</string>
+    <string name="acapela_module_downloading">Downloading Acapela engine module: %1$d%%</string>
+    <string name="acapela_module_installing">Installing Acapela engine module…</string>
+    <string name="acapela_module_installed">Acapela engine module installed successfully</string>
+    <string name="acapela_module_install_failed">Failed to download Acapela engine module: %1$s</string>
 </resources>

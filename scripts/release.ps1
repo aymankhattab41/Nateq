@@ -393,6 +393,7 @@ try {
     }
     $neuralApkDir = Join-Path $repoRoot 'neural-engine\build\outputs\apk\release'
     $vocalizerApkDir = Join-Path $repoRoot 'vocalizer-engine\build\outputs\apk\release'
+    $acapelaApkDir = Join-Path $repoRoot 'acapela-engine\build\outputs\apk\release'
     $stagedDir = Join-Path $repoRoot 'app\build\outputs\apk\release_staged'
     if (Test-Path -LiteralPath $stagedDir) {
         Remove-Item -LiteralPath $stagedDir -Recurse -Force
@@ -405,18 +406,21 @@ try {
             BaseName = 'nateq-arm64-v8a.apk'
             NeuralName = 'neural-engine-arm64-v8a.apk'
             VocalizerName = 'vocalizer-engine-arm64-v8a.apk'
+            AcapelaName = 'acapela-engine-arm64-v8a.apk'
         },
         @{
             Abi = 'armeabi-v7a'
             BaseName = 'nateq-armeabi-v7a.apk'
             NeuralName = 'neural-engine-armeabi-v7a.apk'
             VocalizerName = 'vocalizer-engine-armeabi-v7a.apk'
+            AcapelaName = 'acapela-engine-armeabi-v7a.apk'
         },
         @{
             Abi = $null
             BaseName = 'nateq.apk'
             NeuralName = 'neural-engine.apk'
             VocalizerName = 'vocalizer-engine.apk'
+            AcapelaName = 'acapela-engine.apk'
         }
     )
     foreach ($entry in $buildMatrix) {
@@ -424,6 +428,7 @@ try {
             ':app:assembleRelease',
             ':neural_engine:assembleRelease',
             ':vocalizer_engine:assembleRelease',
+            ':acapela_engine:assembleRelease',
             '--console=plain'
         )
         if ($entry.Abi) {
@@ -443,6 +448,7 @@ try {
         $builtBase = Join-Path $apkDir $entry.BaseName
         $builtNeural = Join-Path $neuralApkDir 'neural_engine-release.apk'
         $builtVocalizer = Join-Path $vocalizerApkDir 'vocalizer_engine-release.apk'
+        $builtAcapela = Join-Path $acapelaApkDir 'acapela_engine-release.apk'
         if (-not (Test-Path -LiteralPath $builtBase)) {
             throw "ملف APK الأساسي مفقود بعد البناء: $builtBase"
         }
@@ -452,9 +458,13 @@ try {
         if (-not (Test-Path -LiteralPath $builtVocalizer)) {
             throw "ملف APK وحدة Vocalizer مفقود بعد البناء: $builtVocalizer"
         }
+        if (-not (Test-Path -LiteralPath $builtAcapela)) {
+            throw "ملف APK وحدة Acapela مفقود بعد البناء: $builtAcapela"
+        }
         Copy-Item -LiteralPath $builtBase -Destination (Join-Path $stagedDir $entry.BaseName) -Force
         Copy-Item -LiteralPath $builtNeural -Destination (Join-Path $stagedDir $entry.NeuralName) -Force
         Copy-Item -LiteralPath $builtVocalizer -Destination (Join-Path $stagedDir $entry.VocalizerName) -Force
+        Copy-Item -LiteralPath $builtAcapela -Destination (Join-Path $stagedDir $entry.AcapelaName) -Force
     }
     foreach ($entry in $buildMatrix) {
         Copy-Item -LiteralPath (Join-Path $stagedDir $entry.BaseName) -Destination (Join-Path $apkDir $entry.BaseName) -Force
@@ -464,9 +474,8 @@ try {
 }
 
 # ناتج البناء صار APK مستقلاً لكل معمارية
-# (nateq-<abi>.apk و neural-engine-<abi>.apk و vocalizer-engine-<abi>.apk)
-# بالإضافة للمرفق العام (nateq.apk و neural-engine.apk و vocalizer-engine.apk).
-# تحقق صارم من كافة المخرجات الإلزامية قبل الشروع في أي نشر.
+# (nateq-<abi>.apk و neural-engine-<abi>.apk و vocalizer-engine-<abi>.apk و acapela-engine-<abi>.apk)
+# بالإضافة للمرفقات العامة. تحقق صارم من كافة المخرجات الإلزامية قبل النشر.
 $expectedApkNames = @(
     'nateq-arm64-v8a.apk',
     'nateq-armeabi-v7a.apk',
@@ -476,7 +485,10 @@ $expectedApkNames = @(
     'neural-engine.apk',
     'vocalizer-engine-arm64-v8a.apk',
     'vocalizer-engine-armeabi-v7a.apk',
-    'vocalizer-engine.apk'
+    'vocalizer-engine.apk',
+    'acapela-engine-arm64-v8a.apk',
+    'acapela-engine-armeabi-v7a.apk',
+    'acapela-engine.apk'
 )
 $targetApkFiles = @()
 foreach ($apkName in $expectedApkNames) {
@@ -485,7 +497,13 @@ foreach ($apkName in $expectedApkNames) {
         throw "ملف APK إلزامي مفقود بعد البناء: $apkName في $stagedDir"
     }
     $apkInfo = Get-Item -LiteralPath $apkPath
-    $minBytes = if ($apkName -like 'vocalizer-engine*') { 5000000 } else { 10000000 }
+    $minBytes = if ($apkName -like 'acapela-engine*' -or $apkName -like 'vocalizer-engine*') {
+        3000000
+    } elseif ($apkName -like 'nateq*') {
+        5000000
+    } else {
+        10000000
+    }
     if ($apkInfo.Length -lt $minBytes) {
         throw "حجم الـ APK غير طبيعي أو تالف: $apkName ($($apkInfo.Length) بايت)"
     }
@@ -495,13 +513,14 @@ foreach ($apkName in $expectedApkNames) {
     try {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($apkPath)
         $hasManifest = $null -ne ($zip.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' })
-        $isVocalizer = $apkName -like 'vocalizer-engine*'
-        $hasDexOrClm = if ($isVocalizer) {
+        $hasRequiredContent = if ($apkName -like 'vocalizer-engine*') {
             $null -ne ($zip.Entries | Where-Object { $_.FullName -eq 'assets/vocalizer/clm.xmf' })
+        } elseif ($apkName -like 'acapela-engine*') {
+            $null -ne ($zip.Entries | Where-Object { $_.FullName -eq 'assets/acapela/runtime.dat' })
         } else {
             $null -ne ($zip.Entries | Where-Object { $_.FullName -like '*.dex' })
         }
-        if (-not $hasManifest -or -not $hasDexOrClm) {
+        if (-not $hasManifest -or -not $hasRequiredContent) {
             throw "ملف $apkName تالف ولا يحتوي على AndroidManifest.xml أو المحتوى المطلوب"
         }
         if ($apkName -match 'arm64-v8a') {

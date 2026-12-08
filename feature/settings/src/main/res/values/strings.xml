@@ -762,6 +762,7 @@
     <string name="read_later_back">رجوع</string>
     <string name="read_later_item_actions_title">إجراءات النص</string>
     <string name="changelog_text">
+1.6.212 — نقل مكتبات وأصول Acapela إلى وحدة acapela-engine عند الطلب وتنزيلها بعد الاستيراد لتقليص الحزمة الأساسية بنحو 8.2 ميجابايت
 1.6.211 — إزالة مزوّد مايكروسوفت المفقود من مانيفست الحزمة الأساسية لإصلاح تعطّل التطبيق عند الإقلاع وضبط سياق الصوت العصبي في الوحدة المنفصلة
 1.6.210 — نقل محرك Vocalizer وملف clm.xmf إلى وحدة vocalizer-engine عند الطلب مع التنزيل التلقائي عند الفقدان دون مساس بأصوات المستخدم، مما قلّص الحزمة الأساسية بنحو 13.5 ميجابايت
 1.6.209 — نقل محرك Microsoft Speech (onnxruntime والنواة) إلى وحدة neural-engine عند الطلب لتقليص حجم الحزمة الأساسية بأكثر من 38 ميجابايت
@@ -872,17 +873,17 @@
 • توثيق بقاء واجهات إعدادات المستودع (isSpeechBoostO…
 
 1.6.186
-• إرشاد شاومي: ربط دوال openScheduleExactAlarm وopenNotification…
-• توحيد قرار التسجيل التلقائي للمكالمات: استد…
-• حذف كود LongTextSpeedup الميت في core/audio ومسارات dsp/engi…
-• حذف دالتي repeatSchedule وannounceIncomingCall غير المستعمل…
-• حذف دالة deleteRecording غير المستعملة في CallRecordManager…
-• حذف دالتي exportModesToJson وimportModesFromJson غير المستخد…
-• حذف دالة speakNumber الميتة في TimeAnnouncementManager لاعتم…
-• حذف دالة clearEngineCalibration الميتة في SystemVoiceProvider ل…
-• حذف دالة resumeService الميتة في ScreenServicesCardController ح…
-• حذف دالة restoreSelectorToCurrent غير المستدعاة في Category…
-• تنظيف AcapelaVoiceDiagnostics من دوال الفحص المؤقتة غي…
+• ربط دوال شاومي في الإرشاد
+• توحيد التسجيل التلقائي للمكالمات
+• حذف LongTextSpeedup الميت
+• حذف repeatSchedule وannounceIncomingCall الميتتين
+• حذف deleteRecording الميتة
+• حذف export/importModesToJson الميتتين
+• حذف speakNumber الميتة
+• حذف clearEngineCalibration الميتة
+• حذف resumeService الميتة
+• حذف restoreSelectorToCurrent الميتة
+• تنظيف AcapelaVoiceDiagnostics من دوال الفحص الميتة
 • فحص شامل للدوال الميتة المحيطة: حذف دالة isNumb…
 
 1.6.185
@@ -1216,7 +1217,7 @@
     <string name="zip_import_unsupported_format">الملف المحدد لا يحتوي على حزمة أصوات مدعومة (مثل أصوات Acapela أو Vocalizer بتنسيق ZIP).</string>
     <string name="voice_package_zip_label">حزمة أصوات ZIP</string>
     <string name="engine_state_awaiting_voices">بانتظار استيراد الأصوات</string>
-    <string name="acapela_engine_details_ready_note">المكتبات البرمجية الأصلية (64-bit / 32-bit) مدمجة وجاهزة. يتطلب المحرك استيراد ملفات صوتية (.zip) لبدء الاستخدام.</string>
+    <string name="acapela_engine_details_ready_note">وحدة محرك Acapela تُنزَّل عند الطلب بعد استيراد حزمة الصوت (.zip).</string>
     <string name="acapela_delete_voice_confirm_title">حذف صوت Acapela</string>
     <string name="acapela_delete_voice_confirm_msg">هل أنت متأكد من حذف صوت \"%1$s\"؟</string>
     <string name="embedded_download_confirm_title">تأكيد تنزيل الصوت</string>
@@ -1780,4 +1781,9 @@
     <string name="vocalizer_module_installing">جارٍ تثبيت وحدة محرك Vocalizer…</string>
     <string name="vocalizer_module_installed">تم تثبيت وحدة محرك Vocalizer بنجاح</string>
     <string name="vocalizer_module_install_failed">تعذر تنزيل وحدة محرك Vocalizer: %1$s</string>
+    <string name="acapela_module_not_installed_tap_to_download">محرك Acapela غير مثبت، اضغط للتنزيل</string>
+    <string name="acapela_module_downloading">جارٍ تنزيل وحدة محرك Acapela: %1$d%%</string>
+    <string name="acapela_module_installing">جارٍ تثبيت وحدة محرك Acapela…</string>
+    <string name="acapela_module_installed">تم تثبيت وحدة محرك Acapela بنجاح</string>
+    <string name="acapela_module_install_failed">تعذر تنزيل وحدة محرك Acapela: %1$s</string>
 </resources>

@@ -436,6 +436,18 @@ object EngineStatusRegistry {
             )
         }
 
+        if (storageEngine == EmbeddedStorage.Engine.ACAPELA &&
+            !AcapelaModuleProvider.isAvailable(context)
+        ) {
+            return EngineStatus(
+                engineId = norm,
+                state = State.NOT_INSTALLED,
+                code = "MODULE_NOT_INSTALLED",
+                lastError = AcapelaModuleProvider.unavailableReasonAr(context),
+                updatedAt = nowProvider()
+            )
+        }
+
         val hasVoices = if (storageEngine != null) {
             EmbeddedStorage.inventory(context, storageEngine)
                 .isCompleteVoicePresent

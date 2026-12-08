@@ -3,6 +3,8 @@ package com.aymankhattab.nateq.settings
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleStatus
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import org.junit.Assert.assertEquals
@@ -286,6 +288,9 @@ class EmbeddedEnginesDiagnosticsReportTest {
             context, EmbeddedStorage.Engine.ACAPELA
         ).apply { mkdirs() }
         val arDir = File(acaBase, "ar_sa_mehdi_22k_ns").apply { mkdirs() }
+        AcapelaModuleProvider.setTestStatusOverride(
+            AcapelaModuleStatus.Available
+        )
         try {
             File(arDir, "ar_sa_mehdi_22k_ns.bvcu.ini").writeText(
                 "SLV \"mehdi_22k_ns.bvcu\"\nVOICE \"Mehdi\"\n"
@@ -333,6 +338,8 @@ class EmbeddedEnginesDiagnosticsReportTest {
                 }
             )
         } finally {
+            AcapelaModuleProvider.setTestStatusOverride(null)
+            AcapelaModuleProvider.resetCache()
             acaBase.deleteRecursively()
             EmbeddedStorage.bumpVersion()
         }

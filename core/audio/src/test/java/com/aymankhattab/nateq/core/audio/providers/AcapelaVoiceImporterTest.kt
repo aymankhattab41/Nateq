@@ -30,6 +30,9 @@ class AcapelaVoiceImporterTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        AcapelaModuleProvider.setTestStatusOverride(
+            AcapelaModuleStatus.Available
+        )
         EngineStatusRegistry.clear()
         val acBase = EmbeddedStorage.baseDir(
             context,
@@ -42,6 +45,8 @@ class AcapelaVoiceImporterTest {
 
     @After
     fun tearDown() {
+        AcapelaModuleProvider.setTestStatusOverride(null)
+        AcapelaModuleProvider.resetCache()
         EngineStatusRegistry.clear()
         val acBase = EmbeddedStorage.baseDir(
             context,

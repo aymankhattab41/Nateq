@@ -10,6 +10,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleInstaller
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.DynamicModuleInstaller
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineInstaller
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
@@ -71,6 +73,23 @@ internal object NeuralModulePromptHelper {
         removeListener = { VocalizerModuleInstaller.removeListener(it) }
     )
 
+    private val acapelaSpec = PromptUiSpec(
+        titleRes = R.string.embedded_engine_acapela,
+        notInstalledRes =
+            R.string.acapela_module_not_installed_tap_to_download,
+        downloadingRes = R.string.acapela_module_downloading,
+        installingRes = R.string.acapela_module_installing,
+        installedRes = R.string.acapela_module_installed,
+        failedRes = R.string.acapela_module_install_failed,
+        isAvailable = { AcapelaModuleProvider.isAvailable(it) },
+        startInstall = { ctx, act ->
+            AcapelaModuleInstaller.startInstall(ctx, act)
+        },
+        cancelInstall = { AcapelaModuleInstaller.cancel() },
+        addListener = { AcapelaModuleInstaller.addListener(it) },
+        removeListener = { AcapelaModuleInstaller.removeListener(it) }
+    )
+
     fun promptOrInstall(
         context: Context,
         activity: Activity?,
@@ -102,6 +121,27 @@ internal object NeuralModulePromptHelper {
     ) {
         startInstallSpecWithProgress(
             vocalizerSpec,
+            context,
+            activity,
+            onInstalled
+        )
+    }
+
+    fun promptOrInstallAcapela(
+        context: Context,
+        activity: Activity?,
+        onInstalled: () -> Unit = {}
+    ) {
+        promptOrInstallSpec(acapelaSpec, context, activity, onInstalled)
+    }
+
+    fun startAcapelaInstallWithProgress(
+        context: Context,
+        activity: Activity?,
+        onInstalled: () -> Unit = {}
+    ) {
+        startInstallSpecWithProgress(
+            acapelaSpec,
             context,
             activity,
             onInstalled

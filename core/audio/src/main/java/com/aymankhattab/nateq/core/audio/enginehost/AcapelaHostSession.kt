@@ -17,7 +17,10 @@ import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaLicense
 import com.aymankhattab.nateq.core.audio.providers.AcapelaMetadataCodec
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleStorage
 import com.aymankhattab.nateq.core.audio.providers.AcapelaNativeElfProbe
+import com.google.android.play.core.splitcompat.SplitCompat
 import com.aymankhattab.nateq.core.audio.providers.AcapelaPackageResolver
 import com.aymankhattab.nateq.core.audio.providers.AcapelaParameters
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
@@ -458,6 +461,34 @@ internal class AcapelaHostSession(
                 )
             }
 
+            val moduleLib = if (nativeDirForTests == null && context != null) {
+                AcapelaModuleProvider.nativeLibFile(
+                    context,
+                    AcapelaNativeElfProbe.LIBRARY_FILE
+                )
+            } else {
+                null
+            }
+            if (moduleLib != null && libraryLoaderForTests == null) {
+                AcapelaModuleProvider.ensureSupportLibsLoaded(context, byPath)
+                val localAttempt = runCatching {
+                    byPath(moduleLib.absolutePath)
+                }
+                if (localAttempt.isFailure) {
+                    recordFailure(
+                        "System.load(${moduleLib.absolutePath})",
+                        localAttempt.exceptionOrNull()!!
+                    )
+                } else {
+                    return verdictAfterLoad()
+                }
+            }
+
+            if (context != null && libraryLoaderForTests == null) {
+                runCatching {
+                    SplitCompat.install(context.applicationContext ?: context)
+                }
+            }
             val nameAttempt = runCatching {
                 byName("ttsacattsandroidextended")
             }
@@ -505,7 +536,17 @@ internal class AcapelaHostSession(
             }
 
             val detail = buildString {
-                append("فشل تحميل libttsacattsandroidextended.so: ")
+                if (context != null && libraryLoaderForTests == null) {
+                    append(
+                        AcapelaModuleProvider.unavailableReasonAr(
+                            context,
+                            loadFailed = true
+                        )
+                    )
+                    append(": ")
+                } else {
+                    append("فشل تحميل libttsacattsandroidextended.so: ")
+                }
                 val joined = attempts.joinToString(" | ")
                 if (joined.isEmpty()) {
                     append("لا مسارات تحميل متاحة")
@@ -1258,12 +1299,15 @@ internal class AcapelaHostSession(
         // في حال كانت كافة الأصوات كلاسيكية غير مسجلة:
         // تحميل حصري لمكتبة acattsandroid فقط
         try {
-            System.loadLibrary("acattsandroid")
+            AcapelaModuleProvider.loadClassicLibrary(context)
         } catch (e: Throwable) {
             Log.e(TAG, "فشل تحميل libacattsandroid.so: ${e.message}")
             return HostResult.failure(
                 "NATIVE_LOAD_ERROR",
-                "تعذر تحميل مكتبة Acapela الكلاسيكية: ${e.message}"
+                AcapelaModuleProvider.unavailableReasonAr(
+                    context,
+                    loadFailed = true
+                )
             )
         }
 
@@ -1363,8 +1407,14 @@ internal class AcapelaHostSession(
 
     private fun loadRuntimeLicense(inst: acattsandroid): Int {
         val res = try {
-            context.assets.open("acapela/runtime.dat").use { stream ->
-                val dataIn = DataInputStream(stream)
+            val stream = AcapelaModuleProvider.assetFile(
+                context,
+                AcapelaModuleStorage.RUNTIME_ASSET_PATH
+            )?.inputStream() ?: context.assets.open(
+                AcapelaModuleStorage.RUNTIME_ASSET_PATH
+            )
+            stream.use { s ->
+                val dataIn = DataInputStream(s)
                 val uid = dataIn.readLong()
                 val pwd = dataIn.readLong()
                 val len = dataIn.readInt()

@@ -48,7 +48,11 @@ internal class AcapelaMetadataCodec(
                 val cl = AcapelaMetadataCodec::class.java.classLoader
                 val path1 = "assets/acapela/package-codec.dat"
                 val path2 = "acapela/package-codec.dat"
-                context?.assets?.open(path2)
+                AcapelaModuleProvider.assetFile(
+                    context,
+                    AcapelaModuleStorage.CODEC_ASSET_PATH
+                )?.inputStream()
+                    ?: context?.assets?.open(path2)
                     ?: cl?.getResourceAsStream(path1)
                     ?: cl?.getResourceAsStream(path2)
                     ?: throw IOException("package-codec.dat not found")

@@ -22,6 +22,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.lifecycle.lifecycleScope
 import com.aymankhattab.nateq.core.audio.engine.VoiceCatalog
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
+import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceRepository
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedProviders
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
@@ -386,6 +388,32 @@ internal class CategoryVoicePanelController(
                             fragment.activity
                         ) {
                             refreshVoiceSpinner(engine.packageName)
+                        }
+                    } else if (engine != null &&
+                        engine.packageName ==
+                        AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
+                        !AcapelaModuleProvider.isAvailable(
+                            fragment.requireContext()
+                        )
+                    ) {
+                        val ctx = fragment.requireContext()
+                        if (EmbeddedStorage.inventory(
+                                ctx,
+                                EmbeddedStorage.Engine.ACAPELA
+                            ).isCompleteVoicePresent
+                        ) {
+                            NeuralModulePromptHelper.promptOrInstallAcapela(
+                                ctx,
+                                fragment.activity
+                            ) {
+                                refreshVoiceSpinner(engine.packageName)
+                            }
+                        } else {
+                            ToastDebouncer.show(
+                                ctx,
+                                AcapelaModuleProvider.unavailableReasonAr(ctx),
+                                Toast.LENGTH_LONG
+                            )
                         }
                     } else if (engine != null &&
                         isEmbeddedEngine(engine.packageName)

@@ -9,6 +9,9 @@ import com.aymankhattab.nateq.feature.settings.R
 import android.widget.Toast
 import com.aymankhattab.nateq.core.audio.engine.EngineWithVoices
 import com.aymankhattab.nateq.core.audio.engine.UnavailableEngine
+import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
+import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
@@ -505,6 +508,18 @@ internal class LanguageConvertDialogController(
                 !VocalizerModuleProvider.isAvailable(context)
             ) {
                 NeuralModulePromptHelper.promptOrInstallVocalizer(
+                    context,
+                    context as? android.app.Activity
+                ) { onChanged() }
+            } else if (
+                enginePkg == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
+                !AcapelaModuleProvider.isAvailable(context) &&
+                EmbeddedStorage.inventory(
+                    context,
+                    EmbeddedStorage.Engine.ACAPELA
+                ).isCompleteVoicePresent
+            ) {
+                NeuralModulePromptHelper.promptOrInstallAcapela(
                     context,
                     context as? android.app.Activity
                 ) { onChanged() }

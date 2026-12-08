@@ -257,6 +257,9 @@ class VocalizerModuleTest {
 
     @Test
     fun embeddedHostService_returnsModuleNotInstalled_whenVocalizerAbsent() {
+        AcapelaModuleProvider.setTestStatusOverride(
+            AcapelaModuleStatus.Available
+        )
         val controller = Robolectric.buildService(
             EmbeddedEngineHostService::class.java
         ).create()
@@ -272,6 +275,8 @@ class VocalizerModuleTest {
             val res = HostProtocol.decodeResult(raw)
             assertEquals("MODULE_NOT_INSTALLED", res.code)
         } finally {
+            AcapelaModuleProvider.setTestStatusOverride(null)
+            AcapelaModuleProvider.resetCache()
             controller.destroy()
         }
     }
@@ -297,6 +302,9 @@ class VocalizerModuleTest {
             engines.contains(VocalizerEmbeddedVoiceProvider.PROVIDER_ID)
         )
 
+        AcapelaModuleProvider.setTestStatusOverride(
+            AcapelaModuleStatus.Available
+        )
         val controller = Robolectric.buildService(
             EmbeddedEngineHostService::class.java
         ).create()
@@ -316,6 +324,8 @@ class VocalizerModuleTest {
                 )
             )
         } finally {
+            AcapelaModuleProvider.setTestStatusOverride(null)
+            AcapelaModuleProvider.resetCache()
             controller.destroy()
         }
         EnginePicker.invalidateCache()

@@ -214,9 +214,10 @@ object EnginePicker {
                         context, EmbeddedStorage.Engine.MICROSOFT
                     ).isCompleteVoicePresent
             AcapelaEmbeddedVoiceProvider.PROVIDER_ID ->
-                EmbeddedStorage.inventory(
-                    context, EmbeddedStorage.Engine.ACAPELA
-                ).isCompleteVoicePresent
+                AcapelaModuleProvider.isAvailable(context) &&
+                    EmbeddedStorage.inventory(
+                        context, EmbeddedStorage.Engine.ACAPELA
+                    ).isCompleteVoicePresent
             else -> provider.isConfigured()
         }
         if (configured) {

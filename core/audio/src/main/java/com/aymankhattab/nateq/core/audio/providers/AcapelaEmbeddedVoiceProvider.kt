@@ -103,10 +103,28 @@ class AcapelaEmbeddedVoiceProvider(
     override fun isConfigured(): Boolean {
         if (customVoiceDir == null) {
             val snapshot = AcapelaVoiceRepository.getSnapshot()
-            if (!snapshot.isLoaded) {
-                AcapelaVoiceRepository.triggerBackgroundRefresh(context)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                if (!snapshot.isLoaded) {
+                    AcapelaVoiceRepository.triggerBackgroundRefresh(context)
+                    return false
+                }
+                return snapshot.isConfigured &&
+                    AcapelaModuleProvider.isAvailable(context)
             }
-            return snapshot.isConfigured
+            if (!AcapelaModuleProvider.isAvailable(context)) {
+                return false
+            }
+            return if (snapshot.isLoaded) {
+                snapshot.isConfigured
+            } else {
+                EmbeddedStorage.inventory(
+                    context,
+                    EmbeddedStorage.Engine.ACAPELA
+                ).isCompleteVoicePresent
+            }
+        }
+        if (!AcapelaModuleProvider.isAvailable(context)) {
+            return false
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return AcapelaVoiceRepository.getSnapshot().isConfigured

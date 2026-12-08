@@ -53,6 +53,7 @@ import com.aymankhattab.nateq.core.audio.providers.VoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftDownloader
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftModelCatalog
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
@@ -317,14 +318,15 @@ class NateqTtsService : TextToSpeechService() {
                 }
             }
         }
-        isAcapela -> collectAcapelaVoices(
-            EmbeddedStorage.allSearchDirs(
-                applicationContext,
-                EmbeddedStorage.Engine.ACAPELA
-            )
-        ).any {
-            it.languageKnown && LanguageCode.isEnglish(it.locale.language)
-        }
+        isAcapela -> AcapelaModuleProvider.isAvailable(applicationContext) &&
+            collectAcapelaVoices(
+                EmbeddedStorage.allSearchDirs(
+                    applicationContext,
+                    EmbeddedStorage.Engine.ACAPELA
+                )
+            ).any {
+                it.languageKnown && LanguageCode.isEnglish(it.locale.language)
+            }
         else -> true
     }
 

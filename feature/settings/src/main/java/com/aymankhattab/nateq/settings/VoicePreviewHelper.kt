@@ -26,6 +26,7 @@ import com.aymankhattab.nateq.core.audio.engine.VoiceResolutionPolicy
 import com.aymankhattab.nateq.core.audio.engine.quirks.EngineQuirks
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedProviders
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
@@ -738,22 +739,28 @@ internal class VoicePreviewHelper(private val context: Context) {
             } else {
                 HostProtocol.ENGINE_VOCALIZER
             }
-            val missingMsgRes = when {
+            val missingMsg = when {
                 canon == HostProtocol.ENGINE_MICROSOFT &&
                     !NeuralEngineProvider.isAvailable(context) ->
-                    com.aymankhattab.nateq.feature.settings.R.string
-                        .neural_module_not_installed_tap_to_download
+                    context.getString(
+                        com.aymankhattab.nateq.feature.settings.R.string
+                            .neural_module_not_installed_tap_to_download
+                    )
                 canon == HostProtocol.ENGINE_VOCALIZER &&
                     !VocalizerModuleProvider.isAvailable(context) ->
-                    com.aymankhattab.nateq.feature.settings.R.string
-                        .vocalizer_module_not_installed_tap_to_download
+                    context.getString(
+                        com.aymankhattab.nateq.feature.settings.R.string
+                            .vocalizer_module_not_installed_tap_to_download
+                    )
+                canon == HostProtocol.ENGINE_ACAPELA &&
+                    !AcapelaModuleProvider.isAvailable(context) ->
+                    AcapelaModuleProvider.unavailableReasonAr(context)
                 else -> null
             }
-            if (missingMsgRes != null) {
-                val msg = context.getString(missingMsgRes)
+            if (missingMsg != null) {
                 com.aymankhattab.nateq.util.ToastDebouncer.show(
                     context,
-                    msg,
+                    missingMsg,
                     Toast.LENGTH_LONG
                 )
                 onFinished()

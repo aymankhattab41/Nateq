@@ -226,6 +226,12 @@ class UpdateCheckerReleaseStateTest {
                 "browser_download_url": "https://example.com/vocalizer.apk"
               },
               {
+                "name": "acapela-engine-arm64-v8a.apk",
+                "state": "uploaded",
+                "size": 8000000,
+                "browser_download_url": "https://example.com/acapela.apk"
+              },
+              {
                 "name": "nateq-arm64-v8a.apk",
                 "state": "uploaded",
                 "size": 34000000,

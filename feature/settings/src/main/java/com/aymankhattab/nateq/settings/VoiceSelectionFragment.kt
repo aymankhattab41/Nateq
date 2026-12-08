@@ -67,6 +67,7 @@ import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceManifest
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import com.aymankhattab.nateq.core.audio.providers.VocalizerDownloader
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.engine.TtsDiagnosticsProvider
@@ -257,8 +258,8 @@ class VoiceSelectionFragment : Fragment(R.layout.fragment_voice_selection) {
     ) { uri ->
         try {
             if (uri != null) {
-                val resolver =
-                    context?.contentResolver ?: return@registerForActivityResult
+                val resolver = context?.contentResolver
+                    ?: return@registerForActivityResult
                 // التحقق من الامتداد: يُقبل ما ينتهي بـ `.json` فقط، وما
                 // لا اسمَ له (بعض المزوّدين) يُحمل على أنه JSON ويُخضعه
                 // لفشل التجزئة لاحقاً — فلا يدخل إلا ما يمكن قراءته.
@@ -358,8 +359,8 @@ class VoiceSelectionFragment : Fragment(R.layout.fragment_voice_selection) {
     ) { uri ->
         try {
             if (uri != null) {
-                val resolver =
-                    context?.contentResolver ?: return@registerForActivityResult
+                val resolver = context?.contentResolver
+                    ?: return@registerForActivityResult
                 // التصدير كاملاً على خيط IO عبر الفي إم (لا تجميد في Main)
                 vm.exportDict(uri, resolver)
             }
@@ -403,8 +404,8 @@ class VoiceSelectionFragment : Fragment(R.layout.fragment_voice_selection) {
     ) { uri ->
         try {
             if (uri != null) {
-                val resolver =
-                    context?.contentResolver ?: return@registerForActivityResult
+                val resolver = context?.contentResolver
+                    ?: return@registerForActivityResult
                 // التصدير كاملاً على خيط IO عبر الفي إم
                 vm.exportBackup(uri, resolver)
             }
@@ -422,8 +423,8 @@ class VoiceSelectionFragment : Fragment(R.layout.fragment_voice_selection) {
     ) { uri ->
         try {
             if (uri != null) {
-                val resolver =
-                    context?.contentResolver ?: return@registerForActivityResult
+                val resolver = context?.contentResolver
+                    ?: return@registerForActivityResult
                 // القراءة والتفكيك والاستعادة كلها على خيط IO عبر الفي إم
                 vm.restoreBackup(uri, resolver)
             }
@@ -527,6 +528,15 @@ class VoiceSelectionFragment : Fragment(R.layout.fragment_voice_selection) {
                             voicesNames
                         )
                         Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                        if (!AcapelaModuleProvider.isAvailable(ctx)) {
+                            NeuralModulePromptHelper.promptOrInstallAcapela(
+                                ctx,
+                                activity
+                            ) {
+                                refreshEmbeddedUiIfStorageChanged()
+                                refreshVoiceCatalogDiscovery()
+                            }
+                        }
                     } else {
                         val err = result.errorMessage ?: getString(
                             R.string.acapela_import_error,
@@ -603,7 +613,8 @@ class VoiceSelectionFragment : Fragment(R.layout.fragment_voice_selection) {
                             android.provider.ContactsContract.CommonDataKinds
                                 .Phone.DISPLAY_NAME
                         )
-                        val num = if (numIdx >= 0) c.getString(numIdx) else null
+                        val num =
+                            if (numIdx >= 0) c.getString(numIdx) else null
                         val name =
                             if (nameIdx >= 0) c.getString(nameIdx) else null
                         pendingContactPickerCallback?.invoke(name, num)

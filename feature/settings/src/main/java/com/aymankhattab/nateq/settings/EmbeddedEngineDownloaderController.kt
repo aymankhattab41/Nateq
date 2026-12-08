@@ -24,6 +24,7 @@ import com.aymankhattab.nateq.core.audio.providers.DownloadHttpHelper
 import com.aymankhattab.nateq.core.audio.providers.DownloadLog
 import com.aymankhattab.nateq.core.audio.providers.EmbeddedStorage
 import com.aymankhattab.nateq.core.audio.providers.AcapelaEmbeddedVoiceProvider
+import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceManifest
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceRepository
@@ -285,8 +286,14 @@ internal class EmbeddedEngineDownloaderController(
             !NeuralEngineProvider.isAvailable(container.context)
         val needVocalizerModule = activeEngine == "vocalizer" &&
             !VocalizerModuleProvider.isAvailable(container.context)
+        val needAcapelaModule = isAcapela &&
+            !AcapelaModuleProvider.isAvailable(container.context) &&
+            EmbeddedStorage.inventory(
+                container.context,
+                EmbeddedStorage.Engine.ACAPELA
+            ).isCompleteVoicePresent
         btnInstallModule?.visibility =
-            if (needNeuralModule || needVocalizerModule) {
+            if (needNeuralModule || needVocalizerModule || needAcapelaModule) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -307,6 +314,16 @@ internal class EmbeddedEngineDownloaderController(
             )
             btnInstallModule?.setOnClickListener {
                 NeuralModulePromptHelper.startVocalizerInstallWithProgress(
+                    container.context,
+                    fragment.activity
+                ) { refreshAfterModuleInstall() }
+            }
+        } else if (needAcapelaModule) {
+            btnInstallModule?.setText(
+                R.string.acapela_module_not_installed_tap_to_download
+            )
+            btnInstallModule?.setOnClickListener {
+                NeuralModulePromptHelper.startAcapelaInstallWithProgress(
                     container.context,
                     fragment.activity
                 ) { refreshAfterModuleInstall() }
@@ -434,6 +451,16 @@ internal class EmbeddedEngineDownloaderController(
         btnDelete.visibility = View.VISIBLE
 
         btnPreview.setOnClickListener {
+            if (!AcapelaModuleProvider.isAvailable(ctx)) {
+                NeuralModulePromptHelper.promptOrInstallAcapela(
+                    ctx,
+                    fragment.activity
+                ) {
+                    refreshAfterModuleInstall()
+                    btnPreview.performClick()
+                }
+                return@setOnClickListener
+            }
             val sample = if (LanguageCode.isArabic(voice.locale.language)) {
                 "أهلاً بك، هذه معاينة لصوت ${voice.voiceName} عبر محرك أكابيلا"
             } else {
@@ -1426,6 +1453,9 @@ internal class EmbeddedEngineDownloaderController(
             val vocMissingModule =
                 entry.id == VocalizerEmbeddedVoiceProvider.PROVIDER_ID &&
                     !VocalizerModuleProvider.isAvailable(ctx)
+            val acaMissingModule =
+                entry.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
+                    !AcapelaModuleProvider.isAvailable(ctx)
             val baseLabel = if (msMissingModule) {
                 ctx.getString(
                     R.string.neural_module_not_installed_tap_to_download
@@ -1434,6 +1464,8 @@ internal class EmbeddedEngineDownloaderController(
                 ctx.getString(
                     R.string.vocalizer_module_not_installed_tap_to_download
                 )
+            } else if (acaMissingModule) {
+                AcapelaModuleProvider.unavailableReasonAr(ctx)
             } else if (
                 entry.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
                 status?.state == EngineStatusRegistry.State.NOT_INSTALLED
@@ -1472,6 +1504,16 @@ internal class EmbeddedEngineDownloaderController(
                     ) { refreshAfterModuleInstall() }
                 } else if (vocMissingModule) {
                     NeuralModulePromptHelper.promptOrInstallVocalizer(
+                        ctx,
+                        fragment.activity
+                    ) { refreshAfterModuleInstall() }
+                } else if (acaMissingModule &&
+                    EmbeddedStorage.inventory(
+                        ctx,
+                        EmbeddedStorage.Engine.ACAPELA
+                    ).isCompleteVoicePresent
+                ) {
+                    NeuralModulePromptHelper.promptOrInstallAcapela(
                         ctx,
                         fragment.activity
                     ) { refreshAfterModuleInstall() }
@@ -1784,6 +1826,9 @@ internal class EmbeddedEngineDownloaderController(
 
         val rawError = when {
             entry.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
+                !AcapelaModuleProvider.isAvailable(ctx) ->
+                AcapelaModuleProvider.unavailableReasonAr(ctx)
+            entry.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
                 status?.state == EngineStatusRegistry.State.NOT_INSTALLED ->
                 ctx.getString(R.string.acapela_engine_details_ready_note)
             status?.lastError != null -> status.lastError
@@ -2035,6 +2080,9 @@ internal class EmbeddedEngineDownloaderController(
         val code = status?.code ?: ctx.getString(R.string.no_code)
 
         val rawError = when {
+            entry.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
+                !AcapelaModuleProvider.isAvailable(ctx) ->
+                AcapelaModuleProvider.unavailableReasonAr(ctx)
             entry.id == AcapelaEmbeddedVoiceProvider.PROVIDER_ID &&
                 status?.state == EngineStatusRegistry.State.NOT_INSTALLED ->
                 ctx.getString(R.string.acapela_engine_details_ready_note)
