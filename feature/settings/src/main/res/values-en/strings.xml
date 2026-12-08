@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.219 — Re-enabled verified .lic license file writing and [EngineLicense] logging before every Acapela nInit, and targeted Salma startup asset repair literally to files/Acapela/Salma with the 1047-byte reference ini
 1.6.218 — Fixed Acapela Salma voice loading crash by isolating poisoned host processes for restart, cleaning corrupt 61-byte ini and duplicate Salma trees, bundling startup asset repair, and passing Context for codec asset decoding
 1.6.217 — Cached TTS service settings at onCreate in an immutable SettingsSnapshot updated only on preference changes, removing disk checks and filter rebuilds from onSynthesizeText
 1.6.216 — Fixed split APK signature verification outside Play Store via JarFile entry certificate matching instead of getPackageArchiveInfo for neural, vocalizer, acapela, and ocr

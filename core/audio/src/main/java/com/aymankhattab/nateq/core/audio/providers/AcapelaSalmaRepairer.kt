@@ -15,16 +15,18 @@ import org.json.JSONObject
 
 /**
  * مُصلِح أصول صوت سلمى المدمجة عند بدء التطبيق (بند 2، 3، 4):
- * - يحذف شجرات سلمى المكررة تحت `files/Acapela/voice/acapela/` ويُبقي
- *   التي تحتوي على `salma_22k_lf.bvcu`.
+ * - يستهدف مجلد `files/Acapela/Salma` بالحرف بدل أي مسار متداخل.
+ * - ينقل ملفات النموذج الكبيرة الموجودة في مسار متداخل إلى `Salma` ويحذف
+ *   الشجرات المكررة تحت `files/Acapela/`.
  * - يحذف أي ملف `ar_sa_hd_salma_22k_lf.bvcu.ini` مكسور بحجم 61 بايت.
- * - يستبدل الأصول الصغيرة المفقودة أو المخالفة للحجم/SHA-256 من حزمة الإصلاح
- *   المضمّنة عبر `acapela/repair/salma/repair.json` (بلا bvcu و<=256KB)،
- *   ثم يتحقق بعد النسخ، ويمسح أي حكم سلبي مسجّل، ويعيد تشغيل `:engine_host`.
+ * - ينسخ الأصول الصغيرة (بما فيها `ini` المرجع بحجم 1047 بايت) من حزمة
+ *   الإصلاح المضمّنة (`<= 256KB`، دون `.bvcu`) ثم يتحقق من الحجم والبصمة
+ *   ويطبع سطر `إصلاح الأصول`.
  */
 object AcapelaSalmaRepairer {
 
     private const val TAG = "AcapelaSalmaRepairer"
+    internal const val TARGET_SALMA_DIR_NAME = "Salma"
     internal const val REPAIR_MANIFEST_ASSET =
         "acapela/repair/salma/repair.json"
     internal const val REPAIR_REPORT_FILE =
@@ -116,15 +118,14 @@ object AcapelaSalmaRepairer {
             EmbeddedStorage.Engine.ACAPELA
         )
         val acapelaVoiceRoot = File(baseDir, "voice/acapela")
-        val deletedDuplicates = deduplicateSalmaTrees(acapelaVoiceRoot, lines)
-        val voiceDir = findPrimarySalmaDir(
-            acapelaVoiceRoot = acapelaVoiceRoot,
-            baseDir = baseDir
-        )
-        if (voiceDir == null || !voiceDir.isDirectory) {
+        val targetSalmaDir = resolveCanonicalSalmaDir(baseDir)
+
+        if (!hasSalmaOnDisk(baseDir, targetSalmaDir)) {
             val summary = "إصلاح الأصول: نُسخ 0، سليم 0، فشل 0 " +
                 "(صوت سلمى غير مثبت)"
             lines.add(summary)
+            runCatching { Log.i(TAG, summary) }
+            runCatching { HostLog.i(HostProtocol.ENGINE_ACAPELA, summary) }
             persistReport(context, lines)
             return RepairResult(
                 foundSalma = false,
@@ -133,18 +134,34 @@ object AcapelaSalmaRepairer {
                 intactCount = 0,
                 failedCount = 0,
                 deletedBrokenIniPaths = emptyList(),
-                deletedDuplicateDirs = deletedDuplicates,
+                deletedDuplicateDirs = emptyList(),
                 restartedHost = false,
                 reportLines = lines,
                 summaryLine = summary
             )
         }
 
-        val parentDir = voiceDir.parentFile ?: voiceDir
+        if (!targetSalmaDir.exists()) {
+            targetSalmaDir.mkdirs()
+        }
+
         val deletedInis = cleanupBrokenSalmaIni(
-            roots = listOf(voiceDir, parentDir, acapelaVoiceRoot).distinct(),
+            roots = listOf(
+                baseDir,
+                targetSalmaDir,
+                acapelaVoiceRoot
+            ).distinct(),
             lines = lines
         )
+
+        val migrated = migrateNestedSalmaToTarget(
+            baseDir = baseDir,
+            targetSalmaDir = targetSalmaDir,
+            lines = lines
+        )
+        val deletedDuplicates = (
+            migrated + deduplicateSalmaTrees(acapelaVoiceRoot, lines)
+            ).distinct()
 
         val manifest = runCatching {
             openAsset(REPAIR_MANIFEST_ASSET).use { stream ->
@@ -153,14 +170,16 @@ object AcapelaSalmaRepairer {
         }.getOrElse { t ->
             val msg = "فشل قراءة بيان الإصلاح ($REPAIR_MANIFEST_ASSET): " +
                 "${t.javaClass.simpleName}"
-            Log.e(TAG, msg, t)
+            runCatching { Log.e(TAG, msg, t) }
             lines.add(msg)
             val summary = "إصلاح الأصول: نُسخ 0، سليم 0، فشل 1"
             lines.add(summary)
+            runCatching { Log.i(TAG, summary) }
+            runCatching { HostLog.i(HostProtocol.ENGINE_ACAPELA, summary) }
             persistReport(context, lines)
             return RepairResult(
                 foundSalma = true,
-                salmaVoiceDir = voiceDir,
+                salmaVoiceDir = targetSalmaDir,
                 copiedCount = 0,
                 intactCount = 0,
                 failedCount = 1,
@@ -171,6 +190,10 @@ object AcapelaSalmaRepairer {
                 summaryLine = summary
             )
         }
+
+        val voiceDir = targetSalmaDir
+        val parentDir = baseDir
+        lines.add("مجلد الهدف المعتمد: ${voiceDir.absolutePath}")
 
         var copiedCount = 0
         var intactCount = 0
@@ -184,7 +207,7 @@ object AcapelaSalmaRepairer {
                 failedCount++
                 val skipErr = "فشل الأمان: رفض نسخ ملف كبير/نموذج " +
                     "${entry.targetRelative} (${entry.size} بايت)"
-                Log.e(TAG, skipErr)
+                runCatching { Log.e(TAG, skipErr) }
                 lines.add(skipErr)
                 continue
             }
@@ -209,14 +232,18 @@ object AcapelaSalmaRepairer {
                 copiedCount++
                 val fixedLine = "أصلحت ${entry.targetRelative} " +
                     "(${entry.size} بايت)"
-                Log.i(TAG, fixedLine)
-                HostLog.i(HostProtocol.ENGINE_ACAPELA, fixedLine)
+                runCatching { Log.i(TAG, fixedLine) }
+                runCatching {
+                    HostLog.i(HostProtocol.ENGINE_ACAPELA, fixedLine)
+                }
                 lines.add(fixedLine)
             } else {
                 failedCount++
                 val errLine = "فشل إصلاح ${entry.targetRelative}: $copyError"
-                Log.e(TAG, errLine)
-                HostLog.e(HostProtocol.ENGINE_ACAPELA, errLine)
+                runCatching { Log.e(TAG, errLine) }
+                runCatching {
+                    HostLog.e(HostProtocol.ENGINE_ACAPELA, errLine)
+                }
                 lines.add(errLine)
             }
         }
@@ -234,10 +261,10 @@ object AcapelaSalmaRepairer {
             }
         }
         val summary = "إصلاح الأصول: نُسخ $copiedCount، سليم $intactCount، " +
-            "فشل $failedCount"
+            "فشل $failedCount -> ${voiceDir.absolutePath}"
         lines.add(summary)
-        Log.i(TAG, summary)
-        HostLog.i(HostProtocol.ENGINE_ACAPELA, summary)
+        runCatching { Log.i(TAG, summary) }
+        runCatching { HostLog.i(HostProtocol.ENGINE_ACAPELA, summary) }
         persistReport(context, lines)
 
         val modified = copiedCount > 0 ||
@@ -270,10 +297,12 @@ object AcapelaSalmaRepairer {
                     )
                 }
             }.getOrDefault(false)
-            Log.i(
-                TAG,
-                "إعادة فتح Acapela بعد الإصلاح: restartedHost=$restarted"
-            )
+            runCatching {
+                Log.i(
+                    TAG,
+                    "إعادة فتح Acapela بعد الإصلاح: restartedHost=$restarted"
+                )
+            }
         }
 
         return RepairResult(
@@ -290,6 +319,149 @@ object AcapelaSalmaRepairer {
         )
     }
 
+    /** مسار سلمى القياسي المباشر: `files/Acapela/Salma`. */
+    internal fun resolveCanonicalSalmaDir(baseDir: File): File {
+        val exact = File(baseDir, TARGET_SALMA_DIR_NAME)
+        if (exact.exists()) return exact
+        val caseMatch = baseDir.listFiles()?.firstOrNull { f ->
+            f.isDirectory && f.name.equals(
+                TARGET_SALMA_DIR_NAME,
+                ignoreCase = true
+            )
+        }
+        return caseMatch ?: exact
+    }
+
+    private fun hasSalmaOnDisk(baseDir: File, targetSalmaDir: File): Boolean {
+        if (targetSalmaDir.exists() && targetSalmaDir.isDirectory) return true
+        if (!baseDir.exists() || !baseDir.isDirectory) return false
+        return runCatching {
+            baseDir.walkTopDown().maxDepth(6).any { f ->
+                val name = f.name.lowercase(Locale.ROOT)
+                if (f.isDirectory) {
+                    name == "salma" || name == "salma22k_hq"
+                } else {
+                    name == SALMA_BVCU_NAME ||
+                        name == BROKEN_INI_NAME ||
+                        name == LEGACY_BROKEN_INI_NAME ||
+                        name == "ar_sa_hd_salma_22k_lf.bvcu.inf"
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * ترحيل ملفات سلمى الكبيرة (>256KB) وملفاتها الداعمة من أي مسار متداخل إلى
+     * `files/Acapela/Salma` ثم حذف المسار المتداخل المكرر.
+     */
+    internal fun migrateNestedSalmaToTarget(
+        baseDir: File,
+        targetSalmaDir: File,
+        lines: MutableList<String>? = null
+    ): List<String> {
+        val targetCanon = canonicalOf(targetSalmaDir)
+        val candidates = collectSalmaVoiceDirs(baseDir)
+            .filter { dir ->
+                val canon = canonicalOf(dir)
+                canon != targetCanon &&
+                    !targetCanon.startsWith(canon + File.separator) &&
+                    !canon.startsWith(targetCanon + File.separator)
+            }
+        if (candidates.isEmpty()) return emptyList()
+
+        val sorted = candidates.sortedWith(
+            compareByDescending<File> {
+                bvcuSizeInTree(it) >= MIN_REAL_BVCU_BYTES
+            }
+                .thenByDescending { bvcuSizeInTree(it) }
+                .thenByDescending { countFilesInTree(it) }
+                .thenBy { it.absolutePath }
+        )
+        val deleted = mutableListOf<String>()
+        for (nestedDir in sorted) {
+            relocateLargeAndHexFiles(nestedDir, targetSalmaDir, lines)
+            nestedDir.parentFile?.let { nestedParent ->
+                if (canonicalOf(nestedParent) != canonicalOf(baseDir)) {
+                    copyHexIfMissing(nestedParent, targetSalmaDir)
+                }
+            }
+            val nestedCanon = canonicalOf(nestedDir)
+            val removed = runCatching { nestedDir.deleteRecursively() }
+                .getOrDefault(false)
+            if (removed) {
+                deleted.add(nestedCanon)
+                val msg = "حُذف مسار سلمى المتداخل: $nestedCanon"
+                runCatching { Log.i(TAG, msg) }
+                runCatching { HostLog.i(HostProtocol.ENGINE_ACAPELA, msg) }
+                lines?.add(msg)
+            }
+        }
+        return deleted
+    }
+
+    private fun relocateLargeAndHexFiles(
+        sourceDir: File,
+        targetSalmaDir: File,
+        lines: MutableList<String>?
+    ) {
+        if (!sourceDir.isDirectory) return
+        runCatching {
+            sourceDir.walkTopDown().maxDepth(4).forEach { file ->
+                if (!file.isFile) return@forEach
+                val rel = file.relativeTo(sourceDir).path
+                    .replace(File.separatorChar, '/')
+                val lowName = file.name.lowercase(Locale.ROOT)
+                val isModel = lowName.endsWith(".bvcu") ||
+                    lowName.contains(".nuul") ||
+                    (lowName.endsWith(".dca") &&
+                        file.length() > MAX_BUNDLED_FILE_BYTES)
+                val isHex = AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                    .matches(file.name)
+                if (!isModel && !isHex) return@forEach
+
+                val targetRel = when {
+                    lowName.endsWith(".bvcu") || lowName.contains(".nuul") ->
+                        if (rel.startsWith("salma_lf/", true)) {
+                            rel
+                        } else {
+                            "salma_lf/${file.name}"
+                        }
+                    lowName.endsWith(".dca") ->
+                        if (rel.startsWith("NLP/", true)) {
+                            rel
+                        } else {
+                            "NLP/${file.name}"
+                        }
+                    else -> file.name
+                }
+                val dst = File(targetSalmaDir, targetRel)
+                val alreadyValid = dst.isFile && dst.length() == file.length()
+                if (!alreadyValid) {
+                    dst.parentFile?.mkdirs()
+                    if (!file.renameTo(dst)) {
+                        file.copyTo(dst, overwrite = true)
+                    }
+                    val moveMsg = "نُقل ${file.name} (${dst.length()} بايت) " +
+                        "إلى ${targetSalmaDir.name}/$targetRel"
+                    runCatching { Log.i(TAG, moveMsg) }
+                    lines?.add(moveMsg)
+                }
+            }
+        }
+    }
+
+    private fun copyHexIfMissing(sourceDir: File, targetSalmaDir: File) {
+        sourceDir.listFiles { f ->
+            f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                .matches(f.name) && f.length() > 0L
+        }?.forEach { hex ->
+            val dst = File(targetSalmaDir, hex.name)
+            if (!dst.isFile || dst.length() != hex.length()) {
+                runCatching { hex.copyTo(dst, overwrite = true) }
+            }
+        }
+    }
+
     /**
      * حذف أي ملف `ar_sa_hd_salma_22k_lf.bvcu.ini` حجمه 61 بايت داخل مجلد الصوت
      * (والمجلدات المحيطة لحزمة سلمى).
@@ -303,7 +475,7 @@ object AcapelaSalmaRepairer {
         for (root in roots) {
             if (!root.exists() || !root.isDirectory) continue
             runCatching {
-                root.walkTopDown().maxDepth(4).forEach { file ->
+                root.walkTopDown().maxDepth(5).forEach { file ->
                     if (!file.isFile) return@forEach
                     val nameMatch = file.name.equals(
                         BROKEN_INI_NAME,
@@ -314,14 +486,15 @@ object AcapelaSalmaRepairer {
                     )
                     if (!nameMatch) return@forEach
                     if (file.length() != BROKEN_INI_SIZE_BYTES) return@forEach
-                    val canon = runCatching { file.canonicalPath }
-                        .getOrDefault(file.absolutePath)
+                    val canon = canonicalOf(file)
                     if (!seen.add(canon)) return@forEach
                     if (file.delete()) {
                         deleted.add(canon)
                         val msg = "حُذف ملف ini المكسور (61 بايت): $canon"
-                        Log.i(TAG, msg)
-                        HostLog.i(HostProtocol.ENGINE_ACAPELA, msg)
+                        runCatching { Log.i(TAG, msg) }
+                        runCatching {
+                            HostLog.i(HostProtocol.ENGINE_ACAPELA, msg)
+                        }
                         lines?.add(msg)
                     }
                 }
@@ -331,9 +504,8 @@ object AcapelaSalmaRepairer {
     }
 
     /**
-     * إذا وُجد أكثر من مجلد صوت لسلمى تحت `files/Acapela/voice/acapela/`،
-     * يحتفظ بواحد فقط (الذي يضم `salma_22k_lf.bvcu` الأكبر / 27+ ميغابايت)
-     * ويحذف الشجرات المكررة الأخرى.
+     * إذا وُجد أكثر من مجلد صوت لسلمى، يحتفظ بواحد فقط (يُفضَّل `Salma` أو الذي
+     * يضم `salma_22k_lf.bvcu`) ويحذف الشجرات المكررة الأخرى.
      */
     fun deduplicateSalmaTrees(
         acapelaVoiceRoot: File,
@@ -350,6 +522,9 @@ object AcapelaSalmaRepairer {
                 bvcuSizeInTree(it) >= MIN_REAL_BVCU_BYTES
             }
                 .thenByDescending { bvcuSizeInTree(it) }
+                .thenByDescending {
+                    it.name.equals(TARGET_SALMA_DIR_NAME, ignoreCase = true)
+                }
                 .thenByDescending { hasValid1047Ini(it) }
                 .thenByDescending { countFilesInTree(it) }
                 .thenBy { it.absolutePath }
@@ -358,11 +533,13 @@ object AcapelaSalmaRepairer {
         val keeperCanon = canonicalOf(keeper)
         val deleted = mutableListOf<String>()
 
-        Log.i(
-            TAG,
-            "الإبقاء على مجلد سلمى الرئيسي: $keeperCanon " +
-                "(bvcu=${bvcuSizeInTree(keeper)} بايت)"
-        )
+        runCatching {
+            Log.i(
+                TAG,
+                "الإبقاء على مجلد سلمى الرئيسي: $keeperCanon " +
+                    "(bvcu=${bvcuSizeInTree(keeper)} بايت)"
+            )
+        }
 
         for (dup in sorted.drop(1)) {
             val dupCanon = canonicalOf(dup)
@@ -378,27 +555,27 @@ object AcapelaSalmaRepairer {
                 deleted.add(dupCanon)
                 val msg = "حُذف مجلد سلمى المكرر: $dupCanon " +
                     "(bvcu=$dupBvcu بايت)"
-                Log.i(TAG, msg)
-                HostLog.i(HostProtocol.ENGINE_ACAPELA, msg)
+                runCatching { Log.i(TAG, msg) }
+                runCatching { HostLog.i(HostProtocol.ENGINE_ACAPELA, msg) }
                 lines?.add(msg)
             }
         }
         return deleted
     }
 
-    internal fun collectSalmaVoiceDirs(acapelaVoiceRoot: File): List<File> {
-        if (!acapelaVoiceRoot.isDirectory) return emptyList()
+    internal fun collectSalmaVoiceDirs(searchRoot: File): List<File> {
+        if (!searchRoot.isDirectory) return emptyList()
         val rawDirs = linkedMapOf<String, File>()
         runCatching {
-            acapelaVoiceRoot.walkTopDown().maxDepth(4).forEach { dir ->
+            searchRoot.walkTopDown().maxDepth(6).forEach { dir ->
                 if (!dir.isDirectory) return@forEach
-                if (canonicalOf(dir) == canonicalOf(acapelaVoiceRoot)) {
+                if (canonicalOf(dir) == canonicalOf(searchRoot)) {
                     return@forEach
                 }
-                if (isSalmaVoicePackageDir(dir, acapelaVoiceRoot)) {
+                if (isSalmaVoicePackageDir(dir, searchRoot)) {
                     val normalized = normalizeSalmaPackageRoot(
                         dir,
-                        acapelaVoiceRoot
+                        searchRoot
                     )
                     rawDirs[canonicalOf(normalized)] = normalized
                 }
@@ -417,7 +594,7 @@ object AcapelaSalmaRepairer {
 
     private fun isSalmaVoicePackageDir(
         dir: File,
-        acapelaVoiceRoot: File
+        searchRoot: File
     ): Boolean {
         val children = dir.listFiles() ?: emptyArray()
         val hasSalmaMarkerFile = children.any { f ->
@@ -436,7 +613,7 @@ object AcapelaSalmaRepairer {
         if (low == "salma" || low == "salma22k_hq" || low == "salma_lf") {
             val isDirectLeaf = low == "salma_lf" &&
                 dir.parentFile?.let {
-                    canonicalOf(it) != canonicalOf(acapelaVoiceRoot)
+                    canonicalOf(it) != canonicalOf(searchRoot)
                 } == true
             if (!isDirectLeaf) return true
             return children.any { it.isFile }
@@ -446,12 +623,12 @@ object AcapelaSalmaRepairer {
 
     private fun normalizeSalmaPackageRoot(
         dir: File,
-        acapelaVoiceRoot: File
+        searchRoot: File
     ): File {
         if (dir.name.equals("salma_lf", ignoreCase = true)) {
             val parent = dir.parentFile
             if (parent != null &&
-                canonicalOf(parent) != canonicalOf(acapelaVoiceRoot)
+                canonicalOf(parent) != canonicalOf(searchRoot)
             ) {
                 return parent
             }
@@ -459,29 +636,10 @@ object AcapelaSalmaRepairer {
         return dir
     }
 
-    internal fun findPrimarySalmaDir(
-        acapelaVoiceRoot: File,
-        baseDir: File
-    ): File? {
-        val fromVoiceRoot = collectSalmaVoiceDirs(acapelaVoiceRoot)
-        val candidates = if (fromVoiceRoot.isNotEmpty()) {
-            fromVoiceRoot
-        } else {
-            collectSalmaVoiceDirs(baseDir)
-        }
-        if (candidates.isEmpty()) return null
-        return candidates.maxWithOrNull(
-            compareBy<File> { bvcuSizeInTree(it) >= MIN_REAL_BVCU_BYTES }
-                .thenBy { bvcuSizeInTree(it) }
-                .thenBy { hasValid1047Ini(it) }
-                .thenBy { countFilesInTree(it) }
-        )
-    }
-
     private fun bvcuSizeInTree(dir: File): Long {
         var best = 0L
         runCatching {
-            dir.walkTopDown().maxDepth(3).forEach { f ->
+            dir.walkTopDown().maxDepth(4).forEach { f ->
                 if (f.isFile && f.name.equals(SALMA_BVCU_NAME, true)) {
                     if (f.length() > best) best = f.length()
                 }
@@ -498,7 +656,7 @@ object AcapelaSalmaRepairer {
     private fun countFilesInTree(dir: File): Int {
         var count = 0
         runCatching {
-            dir.walkTopDown().maxDepth(3).forEach { if (it.isFile) count++ }
+            dir.walkTopDown().maxDepth(4).forEach { if (it.isFile) count++ }
         }
         return count
     }
@@ -508,18 +666,11 @@ object AcapelaSalmaRepairer {
         voiceDir: File,
         parentDir: File
     ): File {
-        val parentNameLow = parentDir.name.lowercase(Locale.ROOT)
-        val isGenericSharedParent = parentNameLow in setOf(
-            "acapela", "voice", "voices", "files", "data"
-        )
-        val rootDir = when (entry.scope) {
-            "voice" -> voiceDir
-            "parent" -> parentDir
-            "package_or_voice" ->
-                if (isGenericSharedParent) voiceDir else parentDir
-            else -> voiceDir
+        val relLow = entry.targetRelative.lowercase(Locale.ROOT)
+        if (entry.scope == "parent" && relLow.startsWith("userdicos/")) {
+            return File(parentDir, entry.targetRelative)
         }
-        return File(rootDir, entry.targetRelative)
+        return File(voiceDir, entry.targetRelative)
     }
 
     private fun isFileIntact(

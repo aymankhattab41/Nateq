@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.aymankhattab.nateq.core.audio.CategoryFailureTracker
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
+import com.aymankhattab.nateq.core.audio.enginehost.HostLog
 import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.common.VisibleEngines
 import com.aymankhattab.nateq.core.data.SettingsRepository
@@ -161,20 +162,170 @@ object AcapelaVoiceImporter {
         overwriteExisting: Boolean = false
     ): LicenseWriteOutcome {
         val vName = voiceLabel.ifBlank { voiceDir.name }
-        val licName = iniFile?.path?.takeIf { it.length > 3 }?.let {
-            File(it.dropLast(3) + "lic").name
-        } ?: iniFile?.let { "${it.name}.lic" } ?: "unknown.lic"
+        fun emitLog(out: LicenseWriteOutcome) {
+            val tag = if (out.writeOk) "ok" else "fail"
+            val msg = "[EngineLicense] voice=$vName path=${out.licName} " +
+                "exists=${out.existsAfter} size=${out.sizeAfter} " +
+                "fp8=${out.fp8} write=$tag reason=${out.reason}"
+            runCatching { Log.i("EngineLicense", msg) }
+            runCatching { HostLog.i(HostProtocol.ENGINE_ACAPELA, msg) }
+        }
+
+        if (iniFile == null) {
+            val out = LicenseWriteOutcome(
+                voiceLabel = vName,
+                destFile = null,
+                licName = "unknown.lic",
+                existsAfter = false,
+                sizeAfter = 0L,
+                fp8 = "-",
+                writeOk = false,
+                reason = "ini_file_missing"
+            )
+            recordLicenseOutcome(voiceDir, out)
+            emitLog(out)
+            return out
+        }
+        val iniPath = iniFile.path
+        if (iniPath.length <= 3) {
+            val out = LicenseWriteOutcome(
+                voiceLabel = vName,
+                destFile = null,
+                licName = "${iniFile.name}.lic",
+                existsAfter = false,
+                sizeAfter = 0L,
+                fp8 = "-",
+                writeOk = false,
+                reason = "invalid_ini_path_length"
+            )
+            recordLicenseOutcome(voiceDir, out)
+            emitLog(out)
+            return out
+        }
+
+        val dest = File(iniPath.dropLast(3) + "lic")
+        if (!overwriteExisting && dest.isFile && dest.length() > 0L) {
+            val keptBytes = runCatching { dest.readBytes() }.getOrNull()
+            if (keptBytes != null && keptBytes.isNotEmpty()) {
+                val keptFp = shortBytesFingerprint(keptBytes)
+                val out = LicenseWriteOutcome(
+                    voiceLabel = vName,
+                    destFile = dest,
+                    licName = dest.name,
+                    existsAfter = true,
+                    sizeAfter = keptBytes.size.toLong(),
+                    fp8 = keptFp,
+                    writeOk = true,
+                    reason = "preserved_existing"
+                )
+                recordLicenseOutcome(voiceDir, out)
+                emitLog(out)
+                return out
+            }
+        }
+
+        if (licenseFile == null || !licenseFile.isFile) {
+            val existingOk = dest.isFile && dest.length() > 0L
+            val existingSize = if (existingOk) dest.length() else 0L
+            val existingFp = if (existingOk) {
+                shortHexFingerprint(dest)
+            } else "-"
+            val out = LicenseWriteOutcome(
+                voiceLabel = vName,
+                destFile = if (existingOk) dest else null,
+                licName = dest.name,
+                existsAfter = existingOk,
+                sizeAfter = existingSize,
+                fp8 = existingFp,
+                writeOk = false,
+                reason = "source_0x_file_missing"
+            )
+            recordLicenseOutcome(voiceDir, out)
+            emitLog(out)
+            return out
+        }
+
+        val srcBytes = runCatching { licenseFile.readBytes() }
+        if (srcBytes.isFailure) {
+            val exMsg = srcBytes.exceptionOrNull()?.let {
+                "${it.javaClass.simpleName}: ${it.message ?: "read_error"}"
+            } ?: "source_read_error"
+            val out = LicenseWriteOutcome(
+                voiceLabel = vName,
+                destFile = null,
+                licName = dest.name,
+                existsAfter = dest.isFile,
+                sizeAfter = if (dest.isFile) dest.length() else 0L,
+                fp8 = if (dest.isFile) shortHexFingerprint(dest) else "-",
+                writeOk = false,
+                reason = exMsg
+            )
+            recordLicenseOutcome(voiceDir, out)
+            emitLog(out)
+            return out
+        }
+
+        val bytes = srcBytes.getOrThrow()
+        val srcFp = shortBytesFingerprint(bytes)
+        val srcSize = bytes.size.toLong()
+        var failureReason = "-"
+
+        val alreadyMatching = dest.isFile && dest.length() == srcSize &&
+            shortHexFingerprint(dest) == srcFp
+        if (!alreadyMatching) {
+            runCatching {
+                if (dest.exists() && dest.isFile) {
+                    val backupDir = File(voiceDir, "licenses-backup").apply {
+                        mkdirs()
+                    }
+                    val stamp = System.currentTimeMillis()
+                    val backupFile = File(backupDir, "${dest.name}.$stamp.bak")
+                    dest.copyTo(backupFile, overwrite = true)
+                }
+                dest.parentFile?.mkdirs()
+                dest.writeBytes(bytes)
+            }.onFailure { e ->
+                failureReason = "${e.javaClass.simpleName}: " +
+                    (e.message ?: "write_failed")
+                runCatching {
+                    Log.w(
+                        TAG,
+                        "فشل كتابة ملف رخصة ${dest.name}: $failureReason"
+                    )
+                }
+            }
+        }
+
+        val rereadBytes = if (dest.isFile) {
+            runCatching { dest.readBytes() }.getOrNull()
+        } else null
+        val existsAfter = dest.isFile && rereadBytes != null
+        val sizeAfter = rereadBytes?.size?.toLong() ?: 0L
+        val fpAfter = if (rereadBytes != null) {
+            shortBytesFingerprint(rereadBytes)
+        } else "-"
+        val verified = existsAfter && sizeAfter == srcSize && fpAfter == srcFp
+        if (!verified && failureReason == "-") {
+            failureReason = when {
+                !dest.isFile -> "dest_missing_after_write"
+                rereadBytes == null -> "dest_unreadable_after_write"
+                sizeAfter != srcSize ->
+                    "size_mismatch($sizeAfter!=$srcSize)"
+                else -> "fingerprint_mismatch"
+            }
+        }
         val out = LicenseWriteOutcome(
             voiceLabel = vName,
-            destFile = null,
-            licName = licName,
-            existsAfter = false,
-            sizeAfter = 0L,
-            fp8 = "-",
-            writeOk = false,
-            reason = "license_file_write_disabled"
+            destFile = if (existsAfter) dest else null,
+            licName = dest.name,
+            existsAfter = existsAfter,
+            sizeAfter = sizeAfter,
+            fp8 = if (existsAfter) fpAfter else srcFp,
+            writeOk = verified,
+            reason = if (verified) "-" else failureReason
         )
         recordLicenseOutcome(voiceDir, out)
+        emitLog(out)
         return out
     }
 

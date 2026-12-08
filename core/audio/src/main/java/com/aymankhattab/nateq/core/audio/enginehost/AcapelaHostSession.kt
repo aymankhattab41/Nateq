@@ -3850,8 +3850,33 @@ internal class AcapelaHostSession(
             null
         }
 
-        val licOutcome: AcapelaVoiceImporter.LicenseWriteOutcome? = null
+        val licOutcome: AcapelaVoiceImporter.LicenseWriteOutcome?
         try {
+            val licSourceHex = if (allowLicCreation) {
+                explicitHexForLic
+                    ?: resolvedPackage.metadataFile?.takeIf {
+                        AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                            .matches(it.name)
+                    }
+                    ?: AcapelaVoiceManifest.findHexRegistrationFile(
+                        trialDir,
+                        speaker
+                    )
+                    ?: resolvedPackage.supportFiles.firstOrNull {
+                        AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
+                            .matches(it.name)
+                    }
+            } else {
+                null
+            }
+            licOutcome = AcapelaVoiceImporter
+                .ensureEngineLicenseFileWithReport(
+                    voiceDir = trialDir,
+                    iniFile = resolvedPackage.iniFile,
+                    licenseFile = licSourceHex,
+                    voiceLabel = speaker,
+                    overwriteExisting = allowLicCreation
+                )
             val hexInDir = trialDir.listFiles { f ->
                 f.isFile && AcapelaVoiceManifest.HEX_REGISTRATION_REGEX
                     .matches(f.name) && f.length() > 0L
@@ -3870,10 +3895,12 @@ internal class AcapelaHostSession(
             val setLicInfo = "called=no(AcattsandroidService)"
             val iniPathInfo = resolvedPackage.iniFile?.absolutePath ?: "none"
             val iniSizeInfo = resolvedPackage.iniFile?.length() ?: 0L
+            val licInfo = "${licOutcome.licName}:${licOutcome.existsAfter}:" +
+                "${licOutcome.sizeAfter}:${licOutcome.fp8}"
             val inputsLog = "[nInitInputs] voice=$speaker path=$stagePath " +
                 "ini=${resolvedPackage.iniFile?.name ?: "none"} " +
                 "iniPath=$iniPathInfo iniSize=$iniSizeInfo " +
-                "hexCount=${hexInDir.size} " +
+                "lic=$licInfo hexCount=${hexInDir.size} " +
                 "hex=[$hexFpList] $setLicInfo " +
                 "paramLen=$paramLenNow paramFp=$paramFpNow"
             Log.i(TAG, inputsLog)

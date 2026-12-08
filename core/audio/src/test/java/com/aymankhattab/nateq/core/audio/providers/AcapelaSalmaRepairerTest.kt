@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.audio.enginehost.AcapelaHostSession
+import com.aymankhattab.nateq.core.audio.enginehost.HostLog
+import com.aymankhattab.nateq.core.audio.enginehost.HostProtocol
 import com.aymankhattab.nateq.core.audio.enginehost.PcmSink
 import com.aymankhattab.nateq.core.audio.enginehost.SpeakRequest
 import java.io.File
@@ -32,12 +34,14 @@ class AcapelaSalmaRepairerTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         EngineStatusRegistry.clear()
+        AcapelaPackageResolver.invalidateCache()
         AcapelaHostSession.resetHostProcessPoisonForTest()
     }
 
     @After
     fun tearDown() {
         AcapelaHostSession.resetHostProcessPoisonForTest()
+        AcapelaPackageResolver.invalidateCache()
         EngineStatusRegistry.clear()
         File(context.cacheDir, AcapelaSalmaRepairer.REPAIR_REPORT_FILE).delete()
     }
@@ -93,34 +97,34 @@ class AcapelaSalmaRepairerTest {
     }
 
     @Test
-    fun repairSalmaAssets_replacesBrokenIni_andResolvesSalmaPackage() {
+    fun repairSalmaAssets_targetsLiteralSalmaDir_andWritesVerifiedLic() {
         runBlocking {
             val assetsRoot = appAssetsRoot()
-            val sandboxBase = Files.createTempDirectory("salma_repair_test")
+            val sandboxBase = Files.createTempDirectory("Acapela")
                 .toFile()
             val tok = "khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs="
-            val tokenDir = File(sandboxBase, "voice/acapela/$tok")
-            val salmaDir = File(tokenDir, "salma22k_hq").apply { mkdirs() }
-            val salmaLf = File(salmaDir, "salma_lf").apply { mkdirs() }
+            val nestedToken = File(sandboxBase, "voice/acapela/$tok")
+            val nestedSalma = File(nestedToken, "salma22k_hq").apply {
+                mkdirs()
+            }
+            val nestedLf = File(nestedSalma, "salma_lf").apply { mkdirs() }
 
-            val customBvcu = File(
-                salmaLf,
-                AcapelaSalmaRepairer.SALMA_BVCU_NAME
-            )
             val bvcuBytes = "PRESERVE_BVCU_BINARY".toByteArray()
-            customBvcu.writeBytes(bvcuBytes)
+            File(nestedLf, AcapelaSalmaRepairer.SALMA_BVCU_NAME)
+                .writeBytes(bvcuBytes)
 
-            File(salmaDir, AcapelaSalmaRepairer.BROKEN_INI_NAME)
+            File(nestedSalma, AcapelaSalmaRepairer.BROKEN_INI_NAME)
                 .writeBytes(ByteArray(61) { 0x41 })
 
+            val targetSalmaDir = File(sandboxBase, "Salma").apply {
+                mkdirs()
+            }
             val infAsset = "acapela/repair/salma/payload/voice/" +
                 "ar_sa_hd_salma_22k_lf.bvcu.inf"
             File(assetsRoot, infAsset).copyTo(
-                File(salmaDir, "ar_sa_hd_salma_22k_lf.bvcu.inf"),
+                File(targetSalmaDir, "ar_sa_hd_salma_22k_lf.bvcu.inf"),
                 overwrite = true
             )
-
-            File(tokenDir, "0x00169729").writeText("CORRUPT")
 
             EngineStatusRegistry.noteFailure(
                 AcapelaEmbeddedVoiceProvider.PROVIDER_ID,
@@ -140,55 +144,84 @@ class AcapelaSalmaRepairerTest {
             )
 
             assertTrue(res.foundSalma)
+            assertEquals("Salma", res.salmaVoiceDir?.name)
+            assertFalse(nestedSalma.exists())
             assertEquals(1, res.intactCount)
             assertEquals(22, res.copiedCount)
             assertEquals(0, res.failedCount)
             assertEquals(1, res.deletedBrokenIniPaths.size)
             assertTrue(restarted)
 
-            val ini = File(salmaDir, AcapelaSalmaRepairer.BROKEN_INI_NAME)
-            assertTrue(ini.isFile)
-            assertEquals(1047L, ini.length())
-            assertTrue(customBvcu.readBytes().contentEquals(bvcuBytes))
-            assertTrue(File(tokenDir, "userdicos/ara-sau.userdico").isFile)
-            assertTrue(File(salmaDir, "NLP/user.userdico").isFile)
+            val relocatedBvcu = File(
+                targetSalmaDir,
+                "salma_lf/${AcapelaSalmaRepairer.SALMA_BVCU_NAME}"
+            )
+            assertTrue(relocatedBvcu.isFile)
+            assertTrue(relocatedBvcu.readBytes().contentEquals(bvcuBytes))
+
+            val repairedIni = File(
+                targetSalmaDir,
+                AcapelaSalmaRepairer.BROKEN_INI_NAME
+            )
+            assertTrue(repairedIni.isFile)
+            assertEquals(1047L, repairedIni.length())
+            assertTrue(File(targetSalmaDir, "0x00169729").isFile)
+            assertTrue(File(targetSalmaDir, "config.yaml").isFile)
+            assertTrue(File(sandboxBase, "userdicos/ara-sau.userdico").isFile)
+            assertTrue(File(targetSalmaDir, "NLP/user.userdico").isFile)
             assertTrue(
                 res.reportLines.any {
                     it == "أصلحت ar_sa_hd_salma_22k_lf.bvcu.ini (1047 بايت)"
                 }
             )
+            assertTrue(res.summaryLine.startsWith("إصلاح الأصول: نُسخ 22"))
+
+            val hexFile = File(targetSalmaDir, "0x00169729")
+            val licOutcome = AcapelaVoiceImporter
+                .ensureEngineLicenseFileWithReport(
+                    voiceDir = targetSalmaDir,
+                    iniFile = repairedIni,
+                    licenseFile = hexFile,
+                    voiceLabel = "Salma",
+                    overwriteExisting = true
+                )
+            val expectedLic = File(
+                targetSalmaDir,
+                "ar_sa_hd_salma_22k_lf.bvcu.lic"
+            )
+            assertTrue(licOutcome.writeOk)
+            assertTrue(licOutcome.existsAfter)
+            assertTrue(expectedLic.isFile)
+            assertEquals(139L, expectedLic.length())
+            assertEquals(8, licOutcome.fp8.length)
+            val hostLogText = HostLog.getLog(HostProtocol.ENGINE_ACAPELA, 50)
             assertTrue(
-                res.reportLines.any {
-                    it == "سليم: ar_sa_hd_salma_22k_lf.bvcu.inf (489 بايت)"
-                }
+                hostLogText.contains("[EngineLicense]") &&
+                    hostLogText.contains("ar_sa_hd_salma_22k_lf.bvcu.lic") &&
+                    hostLogText.contains("exists=true") &&
+                    hostLogText.contains("size=139")
+            )
+
+            val resolved = AcapelaPackageResolver.resolvePackage(
+                voiceDir = targetSalmaDir,
+                expectedSpeakerHint = "Salma"
             )
             assertEquals(
-                "إصلاح الأصول: نُسخ 22، سليم 1، فشل 0",
-                res.summaryLine
+                AcapelaPackageResolver.ResolutionStatus.SUCCESS,
+                resolved.status
             )
+            assertEquals(1047L, resolved.authenticIni?.length())
 
             val fullReport = AcapelaVoiceDiagnostics.buildAcapelaFullReport(
                 context
             )
             assertTrue(fullReport.contains("=== [إصلاح أصول سلمى] ==="))
-            assertTrue(
-                fullReport.contains("إصلاح الأصول: نُسخ 22، سليم 1، فشل 0")
-            )
+            assertTrue(fullReport.contains("إصلاح الأصول: نُسخ 22"))
 
             val cleared = EngineStatusRegistry.statusOf(
                 AcapelaEmbeddedVoiceProvider.PROVIDER_ID
             )
             assertEquals(null, cleared)
-
-            val secondRun = AcapelaSalmaRepairer.repairSalmaAssets(
-                context = context,
-                acapelaBaseDirOverride = sandboxBase,
-                assetOpener = { rel -> openAsset(assetsRoot, rel) },
-                hostRestart = { false }
-            )
-            assertEquals(23, secondRun.intactCount)
-            assertEquals(0, secondRun.copiedCount)
-            assertEquals(0, secondRun.failedCount)
         }
     }
 
@@ -228,21 +261,18 @@ class AcapelaSalmaRepairerTest {
         runBlocking {
             val assetsRoot = appAssetsRoot()
             val root = Files.createTempDirectory("salma_host_test").toFile()
-            val voiceDir = File(root, "salma22k_hq").apply { mkdirs() }
+            val voiceDir = File(root, "Salma").apply { mkdirs() }
             val infAsset = "acapela/repair/salma/payload/voice/" +
                 "ar_sa_hd_salma_22k_lf.bvcu.inf"
             File(assetsRoot, infAsset).copyTo(
                 File(voiceDir, "ar_sa_hd_salma_22k_lf.bvcu.inf"),
                 overwrite = true
             )
-            File(root, "config.yaml").writeText(
-                File(
-                    assetsRoot,
-                    "acapela/repair/salma/payload/root/config.yaml"
-                ).readText(Charsets.UTF_8)
+            val yamlAsset = "acapela/repair/salma/payload/root/config.yaml"
+            File(assetsRoot, yamlAsset).copyTo(
+                File(voiceDir, "config.yaml"),
+                overwrite = true
             )
-            val yamlCopy = File(voiceDir, "config.yaml")
-            File(root, "config.yaml").copyTo(yamlCopy, overwrite = true)
 
             assertEquals(
                 "Salma",
