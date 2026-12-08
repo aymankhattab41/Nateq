@@ -371,11 +371,28 @@ class EmbeddedEnginesDiagnosticsReportTest {
                     "exceptionClass: java.lang.IllegalStateException\n",
                     StandardCharsets.UTF_8
                 )
+                MicrosoftStagesLog.recordLibraryStatus(
+                    context,
+                    "libMicrosoft.CognitiveServices.Speech.core.so",
+                    "مطلوبة/محمّلة",
+                    "/data/lib/core.so",
+                    flushSummary = false
+                )
+                MicrosoftStagesLog.recordLibraryStatus(
+                    context,
+                    "libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+                    "اختيارية/فشلت: dlopen missing",
+                    "/data/lib/codec.so",
+                    flushSummary = true
+                )
                 for (i in 1..115) {
                     MicrosoftStagesLog.recordStage(context, "diag_stage_$i")
                 }
 
                 val extra = buildMicrosoftExtraDiagnostics(context)
+                assertTrue(extra.contains("LOADED_LIBS_ORDER:"))
+                assertTrue(extra.contains("مطلوبة/محمّلة"))
+                assertTrue(extra.contains("اختيارية/فشلت: dlopen missing"))
                 assertTrue(extra.contains("deadHostPid: 9876"))
                 assertTrue(
                     extra.contains("java.lang.IllegalStateException")

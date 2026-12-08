@@ -21,8 +21,14 @@ object MicrosoftStagesLog {
     internal const val FILE_NAME = "ms_stages.txt"
     private const val LOADED_LIBS_PREFIX = "LOADED_LIBS_ORDER:"
 
+    private data class NativeLibOrderEntry(
+        val libName: String,
+        val statusLabel: String,
+        val detail: String = ""
+    )
+
     private val fileLock = Any()
-    private val loadedLibraries = mutableListOf<Pair<String, String>>()
+    private val libLoadOrder = linkedMapOf<String, NativeLibOrderEntry>()
 
     @VisibleForTesting
     @Volatile
@@ -43,33 +49,80 @@ object MicrosoftStagesLog {
         onStageRecordedForTesting?.invoke(stage)
     }
 
-    /** تسجيل مكتبة محمّلة فعلاً بالترتيب مع مسارها الكامل داخل العملية. */
+    /** تسجيل حالة مكتبة بالترتيب (مطلوبة/اختيارية/محمّلة/فشلت/تم تخطيها). */
+    fun recordLibraryStatus(
+        context: Context,
+        libName: String,
+        statusLabel: String,
+        detail: String = "",
+        flushSummary: Boolean = false
+    ) {
+        synchronized(fileLock) {
+            val shortName = File(libName).name
+            libLoadOrder[shortName] = NativeLibOrderEntry(
+                libName = shortName,
+                statusLabel = statusLabel,
+                detail = detail
+            )
+        }
+        if (flushSummary) {
+            writeLoadedLibrariesSummaryLine(context)
+        }
+    }
+
+    /** تسجيل مكتبة محمّلة بالترتيب مع مسارها الكامل داخل العملية. */
     fun recordLoadedLibrary(
         context: Context,
         libName: String,
         fullPath: String
     ) {
-        synchronized(fileLock) {
-            val shortName = File(libName).name
-            if (loadedLibraries.none { it.first == shortName }) {
-                loadedLibraries.add(shortName to fullPath)
-            }
-        }
-        writeLoadedLibrariesSummaryLine(context)
+        recordLibraryStatus(
+            context = context,
+            libName = libName,
+            statusLabel = "مطلوبة/محمّلة",
+            detail = fullPath,
+            flushSummary = true
+        )
     }
 
-    /** كتابة سطر واحد بترتيب المكتبات المحمّلة ومساراتها. */
+    /** كتابة سطر واحد في نهاية الملف يوضّح ترتيب وحالة كل مكتبة. */
     fun writeLoadedLibrariesSummaryLine(context: Context) {
-        val snapshot = synchronized(fileLock) { loadedLibraries.toList() }
-        if (snapshot.isEmpty()) return
+        val line = buildLoadedLibrariesSummaryPayload() ?: return
         val app = context.applicationContext ?: context
-        val items = snapshot.joinToString(" -> ") { (name, path) ->
-            "$name ($path)"
-        }
         appendLineFlushed(
             app,
-            "${timestampNow()} | $LOADED_LIBS_PREFIX $items"
+            "${timestampNow()} | $LOADED_LIBS_PREFIX $line"
         )
+    }
+
+    private fun buildLoadedLibrariesSummaryPayload(): String? {
+        val snapshot = synchronized(fileLock) { libLoadOrder.values.toList() }
+        if (snapshot.isEmpty()) return null
+        return snapshot.mapIndexed { idx, entry ->
+            val extra = if (entry.detail.isNotBlank()) {
+                " | ${entry.detail}"
+            } else {
+                ""
+            }
+            "[${idx + 1}] ${entry.libName} (${entry.statusLabel}$extra)"
+        }.joinToString(" -> ")
+    }
+
+    /** قراءة أحدث سطر لترتيب التحميل لعرضه في شاشة تشخيص Microsoft Neural. */
+    fun readLatestLoadedLibsOrderLine(context: Context): String {
+        val file = stagesFile(context.applicationContext ?: context)
+        if (file.isFile && file.length() > 0L) {
+            val fromFile = synchronized(fileLock) {
+                runCatching {
+                    file.readLines(StandardCharsets.UTF_8)
+                        .lastOrNull { it.contains(LOADED_LIBS_PREFIX) }
+                        ?.trim()
+                }.getOrNull()
+            }
+            if (!fromFile.isNullOrBlank()) return fromFile
+        }
+        val inMem = buildLoadedLibrariesSummaryPayload() ?: return ""
+        return "$LOADED_LIBS_PREFIX $inMem"
     }
 
     private fun appendLineFlushed(context: Context, line: String) {
@@ -121,7 +174,7 @@ object MicrosoftStagesLog {
     internal fun resetForTesting(context: Context? = null) {
         synchronized(fileLock) {
             onStageRecordedForTesting = null
-            loadedLibraries.clear()
+            libLoadOrder.clear()
             val app = context?.applicationContext ?: context
             if (app != null) {
                 runCatching { stagesFile(app).delete() }

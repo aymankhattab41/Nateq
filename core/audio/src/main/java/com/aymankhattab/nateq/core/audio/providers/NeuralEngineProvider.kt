@@ -112,36 +112,41 @@ interface NeuralEngineProvider {
         private const val CONTEXT_HOLDER_CLASS =
             "com.microsoft.cognitiveservices.speech.util.ContextHolder"
 
+        private const val LIB_PREFIX = "libMicrosoft.CognitiveServices.Speech"
+
         /**
-         * ترتيب تحميل مكتبات وحدة neural-engine صراحةً بالمسار الكامل قبل أي
-         * نداء SDK (`onnxruntime` قبل `embedded.tts.runtime` دائماً).
+         * المكتبات الخمس المطلوبة بالترتيب الدقيق (`onnxruntime` قبل
+         * `embedded.tts.runtime` دائماً): فشل أي منها يُعد قاتلاً.
          */
-        internal val MICROSOFT_NATIVE_LIBS_ORDER = listOf(
+        internal val REQUIRED_MICROSOFT_NATIVE_LIBS = listOf(
             "libMicrosoft.CognitiveServices.Speech.core.so",
             "libMicrosoft.CognitiveServices.Speech.extension.onnxruntime.so",
             "libMicrosoft.CognitiveServices.Speech.extension." +
                 "embedded.tts.runtime.so",
             "libMicrosoft.CognitiveServices.Speech.extension." +
                 "embedded.tts.so",
-            "libMicrosoft.CognitiveServices.Speech.extension.codec.so",
-            "libMicrosoft.CognitiveServices.Speech.extension.silk_codec.so",
-            "libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
-            "libMicrosoft.CognitiveServices.Speech.extension.telemetry.so",
             "libMicrosoft.CognitiveServices.Speech.java.bindings.so"
         )
 
-        private val REQUIRED_MICROSOFT_NATIVE_LIBS = setOf(
-            "libMicrosoft.CognitiveServices.Speech.core.so",
-            "libMicrosoft.CognitiveServices.Speech.extension.onnxruntime.so",
-            "libMicrosoft.CognitiveServices.Speech.extension." +
-                "embedded.tts.runtime.so",
-            "libMicrosoft.CognitiveServices.Speech.extension." +
-                "embedded.tts.so",
+        /** المكتبات الاختيارية المعروفة بترتيبها الثابت (فشلها غير قاتل). */
+        private val KNOWN_OPTIONAL_MICROSOFT_LIBS = listOf(
             "libMicrosoft.CognitiveServices.Speech.extension.codec.so",
             "libMicrosoft.CognitiveServices.Speech.extension.silk_codec.so",
             "libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
-            "libMicrosoft.CognitiveServices.Speech.java.bindings.so"
+            "libMicrosoft.CognitiveServices.Speech.extension.telemetry.so"
         )
+
+        internal val MICROSOFT_NATIVE_LIBS_ORDER =
+            REQUIRED_MICROSOFT_NATIVE_LIBS + KNOWN_OPTIONAL_MICROSOFT_LIBS
+
+        private sealed class AttemptOutcome {
+            data object Skipped : AttemptOutcome()
+            data object Loaded : AttemptOutcome()
+            data class OptionalFailed(val rawError: String) : AttemptOutcome()
+            data class RequiredFailed(
+                val failure: NativeLibLoadResult.Failed
+            ) : AttemptOutcome()
+        }
 
         @VisibleForTesting
         @Volatile
@@ -162,6 +167,9 @@ interface NeuralEngineProvider {
         @Volatile
         private var moduleIdentityLogged: Boolean = false
 
+        private val attemptedLibsInProcess =
+            LinkedHashMap<String, AttemptOutcome>()
+
         @VisibleForTesting
         fun setTestStatusOverride(status: NeuralEngineStatus?) {
             testStatusOverride = status
@@ -172,6 +180,9 @@ interface NeuralEngineProvider {
             cachedStatus = null
             lastNativeLoadSucceeded = false
             moduleIdentityLogged = false
+            synchronized(this) {
+                attemptedLibsInProcess.clear()
+            }
         }
 
         override fun status(context: Context): NeuralEngineStatus {
@@ -353,7 +364,10 @@ interface NeuralEngineProvider {
 
         /**
          * تحميل مكتبات مايكروسوفت الأصلية صراحةً بالترتيب المحدد قبل أول نداء
-         * لأي صنف من `com.microsoft.cognitiveservices.speech`.
+         * لأي صنف من `com.microsoft.cognitiveservices.speech`:
+         * 1. الخمس المطلوبة: فشل أي منها يُفشل (`NATIVE_LIB_LOAD_FAILED`).
+         * 2. الاختيارية: كل مكتبة أخرى تبدأ بـ CognitiveServices.Speech؛
+         *    فشلها يُسجّل بسطر واحد وتُستكمل بقية المكتبات بلا إعادة محاولة.
          */
         @Synchronized
         internal fun loadMicrosoftNativeLibs(
@@ -366,16 +380,30 @@ interface NeuralEngineProvider {
             val loader = nativeLibraryLoaderForTesting
                 ?: { path: String -> System.load(path) }
 
-            for (libName in MICROSOFT_NATIVE_LIBS_ORDER) {
-                val moduleCandidate = File(moduleLibDir, libName)
-                val resolved = when {
-                    moduleCandidate.isFile -> moduleCandidate
-                    appNativeDir != null &&
-                        File(appNativeDir, libName).isFile ->
-                        File(appNativeDir, libName)
-                    else -> null
+            for (libName in REQUIRED_MICROSOFT_NATIVE_LIBS) {
+                val prev = attemptedLibsInProcess[libName]
+                if (prev != null) {
+                    if (prev is AttemptOutcome.RequiredFailed) {
+                        lastNativeLoadSucceeded = false
+                        MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(
+                            appCtx
+                        )
+                        return prev.failure
+                    }
+                    continue
                 }
+                val resolved = resolveNativeLibFile(
+                    moduleLibDir = moduleLibDir,
+                    appNativeDir = appNativeDir,
+                    libName = libName
+                )
                 if (resolved == null) {
+                    attemptedLibsInProcess[libName] = AttemptOutcome.Skipped
+                    MicrosoftStagesLog.recordLibraryStatus(
+                        appCtx,
+                        libName,
+                        "غير موجودة/تم تخطيها"
+                    )
                     MicrosoftStagesLog.recordStage(
                         appCtx,
                         "skipped System.load $libName " +
@@ -390,9 +418,11 @@ interface NeuralEngineProvider {
                 )
                 try {
                     loader(fullPath)
-                    MicrosoftStagesLog.recordLoadedLibrary(
+                    attemptedLibsInProcess[libName] = AttemptOutcome.Loaded
+                    MicrosoftStagesLog.recordLibraryStatus(
                         appCtx,
                         libName,
+                        "مطلوبة/محمّلة",
                         fullPath
                     )
                     MicrosoftStagesLog.recordStage(
@@ -402,27 +432,134 @@ interface NeuralEngineProvider {
                 } catch (t: Throwable) {
                     val rawError = t.message?.takeIf { it.isNotBlank() }
                         ?: t.toString()
+                    val failed = NativeLibLoadResult.Failed(
+                        libName = libName,
+                        fullPath = fullPath,
+                        rawError = rawError
+                    )
+                    attemptedLibsInProcess[libName] =
+                        AttemptOutcome.RequiredFailed(failed)
+                    MicrosoftStagesLog.recordLibraryStatus(
+                        appCtx,
+                        libName,
+                        "مطلوبة/فشلت: $rawError",
+                        fullPath
+                    )
                     MicrosoftStagesLog.recordStage(
                         appCtx,
                         "after System.load failed $libName path=$fullPath " +
                             "err=${t.javaClass.name}: $rawError"
                     )
-                    if (libName in REQUIRED_MICROSOFT_NATIVE_LIBS) {
-                        lastNativeLoadSucceeded = false
-                        MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(
-                            appCtx
-                        )
-                        return NativeLibLoadResult.Failed(
-                            libName = libName,
-                            fullPath = fullPath,
-                            rawError = rawError
-                        )
-                    }
+                    lastNativeLoadSucceeded = false
+                    MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(appCtx)
+                    return failed
                 }
             }
+
+            val optionalOrdered = collectOptionalMicrosoftLibs(
+                moduleLibDir = moduleLibDir,
+                appNativeDir = appNativeDir
+            )
+            for (libName in optionalOrdered) {
+                if (libName in attemptedLibsInProcess) continue
+                val resolved = resolveNativeLibFile(
+                    moduleLibDir = moduleLibDir,
+                    appNativeDir = appNativeDir,
+                    libName = libName
+                )
+                if (resolved == null) {
+                    attemptedLibsInProcess[libName] = AttemptOutcome.Skipped
+                    MicrosoftStagesLog.recordLibraryStatus(
+                        appCtx,
+                        libName,
+                        "غير موجودة/تم تخطيها"
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "skipped optional System.load $libName " +
+                            "(not present in ${moduleLibDir.absolutePath})"
+                    )
+                    continue
+                }
+                val fullPath = resolved.absolutePath
+                MicrosoftStagesLog.recordStage(
+                    appCtx,
+                    "before optional System.load $libName path=$fullPath"
+                )
+                try {
+                    loader(fullPath)
+                    attemptedLibsInProcess[libName] = AttemptOutcome.Loaded
+                    MicrosoftStagesLog.recordLibraryStatus(
+                        appCtx,
+                        libName,
+                        "اختيارية/محمّلة",
+                        fullPath
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "after optional System.load ok $libName path=$fullPath"
+                    )
+                } catch (t: Throwable) {
+                    val rawError = t.message?.takeIf { it.isNotBlank() }
+                        ?: t.toString()
+                    attemptedLibsInProcess[libName] =
+                        AttemptOutcome.OptionalFailed(rawError)
+                    MicrosoftStagesLog.recordLibraryStatus(
+                        appCtx,
+                        libName,
+                        "اختيارية/فشلت: $rawError",
+                        fullPath
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "optional System.load failed $libName dlopen=$rawError"
+                    )
+                }
+            }
+
             lastNativeLoadSucceeded = true
             MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(appCtx)
             return NativeLibLoadResult.Success
+        }
+
+        private fun resolveNativeLibFile(
+            moduleLibDir: File,
+            appNativeDir: File?,
+            libName: String
+        ): File? {
+            val moduleCandidate = File(moduleLibDir, libName)
+            if (moduleCandidate.isFile) return moduleCandidate
+            if (appNativeDir != null) {
+                val appCandidate = File(appNativeDir, libName)
+                if (appCandidate.isFile) return appCandidate
+            }
+            return null
+        }
+
+        private fun collectOptionalMicrosoftLibs(
+            moduleLibDir: File,
+            appNativeDir: File?
+        ): List<String> {
+            val ordered = linkedSetOf<String>()
+            val requiredSet = REQUIRED_MICROSOFT_NATIVE_LIBS.toSet()
+            for (known in KNOWN_OPTIONAL_MICROSOFT_LIBS) {
+                ordered.add(known)
+            }
+            val scanDirs = listOfNotNull(moduleLibDir, appNativeDir)
+            val discovered = scanDirs
+                .flatMap { dir ->
+                    dir.listFiles { f ->
+                        f.isFile &&
+                            f.name.startsWith(LIB_PREFIX) &&
+                            f.name.endsWith(".so") &&
+                            f.name !in requiredSet &&
+                            f.name !in ordered
+                    }?.map { it.name }.orEmpty()
+                }
+                .distinct()
+                .sorted()
+            ordered.addAll(discovered)
+            return ordered.toList()
         }
 
         private fun isPlaySplitInstalled(context: Context): Boolean {

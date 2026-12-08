@@ -99,7 +99,7 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
     }
 
     @Test
-    fun loadMicrosoftNativeLibs_loadsExactNineLibsInOrder_andSkipsMissing() {
+    fun loadMicrosoftNativeLibs_loadsFiveRequiredFirst_thenOptionalNonFatal() {
         val libDir = NeuralEngineStorage.nativeLibDir(context).apply {
             mkdirs()
         }
@@ -110,13 +110,14 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
                 "embedded.tts.runtime.so",
             "libMicrosoft.CognitiveServices.Speech.extension." +
                 "embedded.tts.so",
+            "libMicrosoft.CognitiveServices.Speech.java.bindings.so",
             "libMicrosoft.CognitiveServices.Speech.extension.codec.so",
             "libMicrosoft.CognitiveServices.Speech.extension.silk_codec.so",
             "libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
             "libMicrosoft.CognitiveServices.Speech.extension.telemetry.so",
-            "libMicrosoft.CognitiveServices.Speech.java.bindings.so"
+            "libMicrosoft.CognitiveServices.Speech.extension.zcustom.so"
         )
-        // تخطي silk_codec.so عمداً لاختبار التخطي والتسجيل عند الغياب
+        // تخطي silk_codec.so وإفشال codec.so اختيارياً مع وجود zcustom.so
         for (lib in expectedOrder) {
             if (!lib.endsWith("silk_codec.so")) {
                 File(libDir, lib).writeBytes(
@@ -126,23 +127,42 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
         }
 
         val attemptedPaths = mutableListOf<String>()
+        val optErr = "dlopen failed: optional symbol missing"
         NeuralEngineProvider.nativeLibraryLoaderForTesting = { fullPath ->
             attemptedPaths += fullPath
+            if (fullPath.endsWith("extension.codec.so")) {
+                throw UnsatisfiedLinkError(optErr)
+            }
         }
 
-        val res = NeuralEngineProvider.loadMicrosoftNativeLibs(context)
-        assertEquals(NativeLibLoadResult.Success, res)
+        val firstRes = NeuralEngineProvider.loadMicrosoftNativeLibs(context)
+        assertEquals(NativeLibLoadResult.Success, firstRes)
 
         val expectedLoaded = expectedOrder.filterNot {
             it.endsWith("silk_codec.so")
         }
         assertEquals(expectedLoaded, attemptedPaths.map { File(it).name })
 
+        // منع إعادة محاولة تحميل المكتبة نفسها في العملية
+        val callsBeforeRetry = attemptedPaths.size
+        val secondRes = NeuralEngineProvider.loadMicrosoftNativeLibs(context)
+        assertEquals(NativeLibLoadResult.Success, secondRes)
+        assertEquals(callsBeforeRetry, attemptedPaths.size)
+
         val stagesText = MicrosoftStagesLog.stagesFile(context)
             .readText(StandardCharsets.UTF_8)
-        assertTrue(stagesText.contains("skipped System.load"))
-        assertTrue(stagesText.contains("silk_codec.so"))
-        assertTrue(stagesText.contains("LOADED_LIBS_ORDER:"))
+        assertTrue(stagesText.contains("optional System.load failed"))
+        assertTrue(stagesText.contains(optErr))
+        val orderLine =
+            MicrosoftStagesLog.readLatestLoadedLibsOrderLine(context)
+        assertTrue(orderLine.contains("core.so (مطلوبة/محمّلة"))
+        assertTrue(
+            orderLine.contains("extension.codec.so (اختيارية/فشلت: $optErr")
+        )
+        assertTrue(
+            orderLine.contains("silk_codec.so (غير موجودة/تم تخطيها)")
+        )
+        assertTrue(orderLine.contains("extension.zcustom.so (اختيارية/محمّلة"))
     }
 
     @Test

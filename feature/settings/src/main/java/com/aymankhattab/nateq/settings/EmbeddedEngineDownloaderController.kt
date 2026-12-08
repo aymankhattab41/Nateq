@@ -2614,9 +2614,15 @@ internal object VocalizerAbiEligibility {
 
 internal fun buildMicrosoftExtraDiagnostics(ctx: Context): String {
     val sizeReport = MicrosoftModelCatalog.verifyInstalledVoiceSizesReport(ctx)
+    val loadOrderLine = MicrosoftStagesLog.readLatestLoadedLibsOrderLine(ctx)
     val allCrashReports = HostCrashDiagnostics.readAllHostCrashFilesText(ctx)
     val stagesTail = MicrosoftStagesLog.readTailLines(ctx, 100)
     return buildString {
+        if (loadOrderLine.isNotBlank()) {
+            appendLine("--- ترتيب تحميل مكتبات Microsoft ---")
+            appendLine(loadOrderLine)
+            appendLine()
+        }
         if (sizeReport.isNotBlank()) {
             appendLine(sizeReport)
             appendLine()
