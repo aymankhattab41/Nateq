@@ -198,25 +198,14 @@ dependencies {
     // مثبت ملف الأداء (بند 6#6): يطبّق BaseProfile عند التثبيت
     // ليستفيد ART من الترجمة قبل التشغيل لأسرع إقلاع وواجهة.
     implementation(libs.androidx.profileinstaller)
-    // تشفير مفاتيح الـ API (EncryptedSharedPreferences + Android Keystore).
-    // نُبقي على alpha06 لأنها آخر نسخة فيها API مشفّر يعمل عبر minSdk 24 دون
-    // ComponentFactory/تطبيق DenyList فك جذر؛ الأنساق الأحدث (stable المعلنة
-    // كـ 1.1.0 غير نازلة) تعتمد معيّنات مختلفة. التخزين عندنا مؤقت/محلي فقط
-    // ولا يجوز ترقية عشوائية تُقلب صيغة التخزين وتكسر مفاتيح المستخدمين.
-    implementation(libs.androidx.security.crypto)
-
-    // Gson للـ serialization في PronunciationDictionary (النسخ الاحتياطي للقاموس)
-    implementation(libs.gson)
 
     // كوروتينز لإدارة الطلبات غير المتزامنة بدون تجميد الخدمة
     implementation(libs.kotlinx.coroutines.android)
 
-    // حقن التبعيات (Hilt) + ViewModel لحوكمة الشاشات وتفكيك الفصيل الكبير
+    // حقن التبعيات (Hilt): الفئات الشاشات والـ ViewModel في :feature:settings
+    // والتشفير المشترك في :core:engine و:core:data وGson عبر :core:common.
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
-    implementation(libs.androidx.hilt.navigation.fragment)
-    implementation(libs.androidx.lifecycle.viewmodel.ktx)
-    implementation(libs.androidx.fragment.ktx)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.215 — Reduced DEX size by pruning unused dependencies, tightening ProGuard/R8 rules for Tink and announcements while explicitly keeping JNI, Hilt, and TextToSpeechService, and adding a 5 percent DEX growth guard
 1.6.214 — Stopped building and publishing the universal APK; releases now ship single-ABI packages only (arm64-v8a and armeabi-v7a)
 1.6.213 — Moved OCR libraries (tesseract, leptonica) and Arabic/English language data to an on-demand ocr dynamic feature module, cutting base APK size by ~6.7 MB
 1.6.212 — Moved Acapela native libs and assets into an on-demand acapela-engine module downloaded after voice import, cutting base APK size by ~8.2 MB
@@ -819,8 +820,8 @@
   • Added client invalidation on rebind after failure or timeout so a fresh engine bind replaces a stuck client, while keeping the Vocalizer failure alert standalone for its dedicated lifecycle.
   • Printed the client counters (active/created since boot/reused) in the diagnostic report, and fixed a remaining direct shutdown and a nullability warning in SystemVoiceProvider.
 1.6.196 — تشخيص ذاتي لمكتبة Acapela الأصلية وسلسلة تحميل بديلة وحسم سبب فشل nInit
- • Unified the country-code map in LocaleUtils, made visibleSet return null when filtering is off to match isVisible, and deduplicated VoiceIdContract blocks while rejecting a faked system voice id under an embedded engine even when it appears in knownVoices.
- • Closed the fail-open path in NetworkMetering by treating any uncertainty as metered, and replaced silent Toast drops with a single deferred queue that shows the latest dropped message.
+ • Unified LocaleUtils country map, visibleSet off behavior, and VoiceIdContract fake-voice checks.
+ • Closed fail-open paths in NetworkMetering and queued the latest dropped Toast.
  • Seeded the settings revision from max(stored
  • Rejected missing or empty SHA-256 with ChecksumMismatch
  • Removed the misleading APK checksum verdict and System

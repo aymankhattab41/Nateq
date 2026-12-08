@@ -35,27 +35,38 @@
 -keep public class com.aymankhattab.nateq.settings.CheckTtsDataActivity
 -keep public class com.aymankhattab.nateq.settings.GetSampleTextActivity
 -keep public class com.aymankhattab.nateq.settings.FirstRunSetupActivity
-# مكونات الإعلانات (انتقلت من receivers إلى :core:audio.announcement في 5ب)
+# مكونات الإعلانات والخدمات المدرجة في Manifest
 -keep public class com.aymankhattab.nateq.core.audio.announcement.AnnouncementBootReceiver
 -keep public class com.aymankhattab.nateq.core.audio.announcement.AnnouncementSchedulerService
--keep public class com.aymankhattab.nateq.core.audio.announcement.TimeAlarmReceiver
--keep public class com.aymankhattab.nateq.core.audio.announcement.SmsReadingReceiver
+-keep public class com.aymankhattab.nateq.core.audio.announcement.BatteryAnnouncementReceiver
 -keep public class com.aymankhattab.nateq.core.audio.announcement.CallerAnnouncementReceiver
+-keep public class com.aymankhattab.nateq.core.audio.announcement.CallerScreeningService
 -keep public class com.aymankhattab.nateq.core.audio.announcement.NateqNotificationListener
+-keep public class com.aymankhattab.nateq.core.audio.announcement.SmsReadingReceiver
+-keep public class com.aymankhattab.nateq.core.audio.announcement.TimeAlarmReceiver
+-keep public class com.aymankhattab.nateq.core.audio.enginehost.EmbeddedEngineHostService
+-keep class com.aymankhattab.nateq.core.audio.announcement.AnnouncementAppContext { *; }
 
-# المكونات المنشأة خارج حزمة receivers — مذكورة في Manifest (أداة/بلاطة/خدمة جدولة/إقلاع)
+# المكونات المنشأة خارج حزمة receivers — مذكورة في Manifest
 -keep public class com.aymankhattab.nateq.settings.AnnouncementTileService
 
-# خدمة المحرك TTS (مذكورة في Manifest) + الأنواع التي يطلبها النظام عبر TTS Service
-# (قواعد الأصناف المذكورة في الـ Manifest يضيفها AGP تلقائياً؛ هذه صراحة وقايةً مستقبلية)
+# خدمة المحرك TTS + واجهات TextToSpeechService وخدمة المضيف AIDL
+-keep public class * extends android.speech.tts.TextToSpeechService {
+    public void onCreate();
+    public void onDestroy();
+    protected int onIsLanguageAvailable(java.lang.String, java.lang.String, java.lang.String);
+    protected java.lang.String[] onGetLanguage();
+    protected int onLoadLanguage(java.lang.String, java.lang.String, java.lang.String);
+    protected void onStop();
+    protected void onSynthesizeText(android.speech.tts.SynthesisRequest, android.speech.tts.SynthesisCallback);
+    protected java.util.List onGetVoices();
+    protected int onIsValidVoiceName(java.lang.String);
+    protected int onLoadVoice(java.lang.String);
+    protected java.lang.String onGetDefaultVoiceNameFor(java.lang.String, java.lang.String, java.lang.String);
+}
 -keep class com.aymankhattab.nateq.core.audio.engine.NateqTtsService { *; }
-# ملاحظة (بند الأوامر د.2): أُزيلت القواعد السابقة الخاصة بأصناف إطار
-# android.speech.tts.* (TextToSpeechService/UtteranceProgressListener) لأنها
-# ليست في الـ dex قيد التشفير أصلاً — قواعد ·*` كانت بلا أثر في كل البناءات.
-
-# المستقبلات (receiver) التي تسجّلها بأسمائها في Manifest — الآن في :core:audio.
-# طبقة الإعلانات كاملة تُحفظ (المتحدث/الجدولة/المستقبلات) كما حُفظت receiver سابقاً
--keep class com.aymankhattab.nateq.core.audio.announcement.** { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.IEmbeddedEngineHost { *; }
+-keep class com.aymankhattab.nateq.core.audio.enginehost.IEmbeddedEngineHost$Stub { *; }
 
 # الوصول عبر انعكاس من أطراف المساعدة (AccessibilityService)
 -keep class * extends android.accessibilityservice.AccessibilityService { *; }
@@ -63,13 +74,18 @@
 # ============================================================
 #  مكتبات JNI: تصل لفئاتها وحقولها بالاسم — ممنوع التغيير أو الحذف
 # ============================================================
-# محرّك Vocalizer الأصلي (libNuanceVocalizer.so) يستدعي GetFieldID/
-# SetLongField بأسماء حقول مكتوبة في السجل (.rodata)، مثل
-# mNativeEnginePtr. أي إعادة تسمية أو حذف تجعل fid == null ويُسقط العملية.
+# محرّك Vocalizer الأصلي (libNuanceVocalizer.so)
 -keep class com.nuance.android.vocalizer.** { *; }
+# محرّك Acapela الأصلي (libttsacattsandroidextended.so وlibacattsandroid.so)
+-keep class com.acapelagroup.android.tts.** { *; }
+# حارس fdsan الأصلي (libnateqfdsan.so)
+-keep class com.aymankhattab.nateq.core.audio.enginehost.NativeFdsanGuard {
+    private native void disableFdsan();
+}
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
+-keep @androidx.annotation.Keep class * { *; }
 -keepclassmembers class * {
     @androidx.annotation.Keep *;
 }
@@ -97,16 +113,22 @@
 # Hilt يجمع المكوّنات (Components) عند الإقلاع عبر انعكاس على أسماء
 # الأصناف المولّدة (Dagger*_HiltComponents_*). إعادة التسمية تكسر الحقن
 # وتفشل الشاشات/الخدمات بلا رسالة واضحة.
--keep class dagger.hilt.** { *; }
+-keep @dagger.hilt.android.HiltAndroidApp class * { *; }
+-keep @dagger.hilt.android.AndroidEntryPoint class * { *; }
+-keep @dagger.hilt.android.lifecycle.HiltViewModel class * {
+    <init>(...);
+}
+-keep class * extends androidx.lifecycle.ViewModel {
+    <init>(...);
+}
 -keep class * extends dagger.hilt.internal.GeneratedComponent { *; }
 -keep class * extends dagger.hilt.internal.GeneratedComponentManager { *; }
-# أصناف Hilt_* المولّدة (Hilt_NateqTtsService, Hilt_SettingsActivity …)
-# هي ما يرثه كل صنف مزيّن بـ @AndroidEntryPoint؛ أسماءها تُحلّ انعكاسياً
 -keep class com.aymankhattab.nateq.Hilt_* { *; }
 -keep class com.aymankhattab.nateq.**.Hilt_* { *; }
-# أصناف Dagger المولّدة (Dagger*_HiltComponents_*): تُبنى عبر Hilt من كود
-# النشاط/الخدمة مباشرة؛ حفظها يضمن ثبات تسلسل بناية المكوّنات في كل إصدار
 -keep class com.aymankhattab.nateq.**Dagger*_HiltComponents_* { *; }
+-keep class com.aymankhattab.nateq.**_HiltModules* { *; }
+-keep class com.aymankhattab.nateq.**_GeneratedInjector { *; }
+-keep class com.aymankhattab.nateq.**_MembersInjector { *; }
 -keepclassmembers class * {
     @dagger.hilt.android.scopes.* <methods>;
 }
@@ -125,18 +147,12 @@
 # بند الأوامر د.2: أُزيلت «-keepattributes XmlAttribute» (سمة غير قياسية
 # عديمة الأثر لدى R8) — بقيت XmlAttribute قياسية في `XmlPullParser` وحدها.
 
-# مكتبة security-crypto (مفاتيح) قد تستخدم انعكاساً لا يدعمه R8
--keep class com.google.android.gms.security.** { *; }
-
-# androidx.security.crypto (EncryptedSharedPreferences/MasterKey): واجهة الـ API
-# نفسها + كل ما يعتمد عليه MasterKey.holder (حاويات/فورمات Keystore) — تحفظ
-# كما هي حتى لا ينكسر فك تشفير التفضيلات/القاموس في أول تشغيل release على جهاز
--keep class androidx.security.crypto.** { *; }
-
-# Tink (تشغّل EncryptedSharedPreferences/Keystore): يتعامل مع تنسيقات مفاتيح
-# ومواد مشفّرة عبر انعكاس/تسلسل يسقط مع R8 — إبقاؤه كما هو ضروري لئلا يفقد
-# LORD قدرته على فك تشفير تفضيلاته بعد أي تحديث
--keep class com.google.crypto.tink.** { *; }
+# Tink / security-crypto: نستغني عن حفظ حزمة Tink كاملة (كانت تحفظ 2.13MB من
+# مفاتيح jwt/signature/hybrid غير المستخدمة) ونكتفي بقاعدة ProtobufLite اللازمة
+# لفك تسلسل EncryptedSharedPreferences وMasterKey بأمان تحت R8 full mode.
+-keepclassmembers class * extends com.google.crypto.tink.shaded.protobuf.GeneratedMessageLite {
+    <fields>;
+}
 -dontwarn com.google.crypto.tink.**
 -dontwarn org.conscrypt.**
 
@@ -214,6 +230,14 @@
 -keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceManifest { *; }
 -keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceRepository { *; }
 -keep class com.aymankhattab.nateq.core.audio.providers.MicrosoftVoiceRepository$* { *; }
+
+# ============================================================
+#  وحدة التعرف الضوئي عند الطلب (:ocr)
+# ============================================================
+-keep class com.aymankhattab.nateq.core.audio.accessibility.OcrRecognizer { *; }
+-keep class com.aymankhattab.nateq.ocr.** { *; }
+-keep class com.googlecode.tesseract.android.** { *; }
+-keep class com.googlecode.leptonica.android.** { *; }
 
 # ============================================================
 #  تشفير إضافي للسلاسل الحساسة (اختياري، عبر R8 string encryption)

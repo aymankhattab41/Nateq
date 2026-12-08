@@ -95,7 +95,7 @@ android {
 
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
-    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation(libs.androidx.appcompat)
     implementation(project(":core:common"))
     implementation(project(":core:engine"))
     implementation(project(":core:data"))
@@ -108,7 +108,6 @@ dependencies {
     // ContextCompat...) بدل الاعتماد الضمني المتسرب من :core:data — إغلاق
     // هشاشة البناء حين تُعدَّل تبعيات أي وحدة أخرى.
     implementation(libs.androidx.core.ktx)
-    implementation("androidx.documentfile:documentfile:1.0.1")
 
     // ع٤١-ب12: نُقلت تبعية tesseract4android (Tesseract وLeptonica) إلى وحدة
     // الميزة الديناميكية :ocr؛ هنا تبقى الواجهة الخفيفة OcrRecognizer فقط.

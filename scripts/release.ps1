@@ -342,6 +342,7 @@ if ($DryRun) {
     Write-Host '   - commit: app/build.gradle.kts فقط (رسالة عربية)'
     Write-Host "   - tag $targetTag ثم push origin master --tags"
     Write-Host "   - gh release create $targetTag --repo $ReleaseRepo (يرفع أرفاق المعماريتين فقط من دون universal)"
+    Write-Host "   - قياس حجم classes*.dex قبل الإصدار ($sinceTag) وبعده ومنع الإصدار إن زاد عن 5%"
     Write-Host "   - قائمة الملفات التي سيتم رفعها (10 ملفات — بلا universal):"
     @(
         'nateq-arm64-v8a.apk',
@@ -407,6 +408,62 @@ try {
     $acapelaApkDir = Join-Path $repoRoot 'acapela-engine\build\outputs\apk\release'
     $ocrApkDir = Join-Path $repoRoot 'ocr\build\outputs\apk\release'
     $stagedDir = Join-Path $repoRoot 'app\build\outputs\apk\release_staged'
+
+    function Get-ApkDexSizeBytes {
+        param([Parameter(Mandatory = $true)][string]$ApkPath)
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($ApkPath)
+        try {
+            $sum = ($zip.Entries |
+                Where-Object { $_.FullName -match '^classes\d*\.dex$' } |
+                Measure-Object -Property Length -Sum).Sum
+            if ($null -eq $sum) { return [long]0 }
+            return [long]$sum
+        } finally {
+            $zip.Dispose()
+        }
+    }
+
+    # قياس حجم dex قبل الإصدار: من الإصدار السابق ($sinceTag) على GitHub مع احتياطي محلي قبل التنظيف.
+    [long]$beforeDexBytes = 0
+    $beforeDexLabel = $sinceTag
+    $localBaselineApk = Join-Path $stagedDir 'nateq-arm64-v8a.apk'
+    if (-not (Test-Path -LiteralPath $localBaselineApk)) {
+        $localBaselineApk = Join-Path $apkDir 'nateq-arm64-v8a.apk'
+    }
+    $localFallbackBytes = if (Test-Path -LiteralPath $localBaselineApk) {
+        Get-ApkDexSizeBytes -ApkPath $localBaselineApk
+    } else {
+        [long]0
+    }
+    if (-not [string]::IsNullOrWhiteSpace($sinceTag) -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+        $baselineCacheDir = Join-Path ([System.IO.Path]::GetTempPath()) "nateq_dex_baseline_$sinceTag"
+        $baselineApk = Join-Path $baselineCacheDir 'nateq-arm64-v8a.apk'
+        if (-not (Test-Path -LiteralPath $baselineApk)) {
+            if (-not (Test-Path -LiteralPath $baselineCacheDir)) {
+                New-Item -ItemType Directory -Path $baselineCacheDir -Force | Out-Null
+            }
+            $prevEfBaseline = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & gh release download $sinceTag --repo $ReleaseRepo --pattern 'nateq-arm64-v8a.apk' --output $baselineApk --clobber 2>$null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $baselineApk)) {
+                    Remove-Item -LiteralPath $baselineApk -Force -ErrorAction SilentlyContinue
+                    & gh release download $sinceTag --repo $ReleaseRepo --pattern 'nateq.apk' --output $baselineApk --clobber 2>$null
+                }
+            } finally {
+                $ErrorActionPreference = $prevEfBaseline
+            }
+        }
+        if (Test-Path -LiteralPath $baselineApk) {
+            $beforeDexBytes = Get-ApkDexSizeBytes -ApkPath $baselineApk
+        }
+    }
+    if ($beforeDexBytes -le 0 -and $localFallbackBytes -gt 0) {
+        $beforeDexBytes = $localFallbackBytes
+        $beforeDexLabel = 'البناء المحلي السابق'
+    }
+
     if (Test-Path -LiteralPath $stagedDir) {
         Remove-Item -LiteralPath $stagedDir -Recurse -Force
     }
@@ -496,6 +553,22 @@ $forbiddenUniversal = Get-ChildItem -LiteralPath $apkDir -Filter '*.apk' -ErrorA
 if ($forbiddenUniversal) {
     $names = ($forbiddenUniversal | ForEach-Object { $_.Name }) -join ', '
     throw "فشل الحارس: وُجدت حزمة universal/شاملة في مجلد outputs ($names) — أُوقف الإصدار."
+}
+
+# حارس حجم dex: طباعة حجم classes*.dex قبل الإصدار وبعده ومنع النشر إن زاد بأكثر من 5%.
+$afterDexBytes = Get-ApkDexSizeBytes -ApkPath (Join-Path $stagedDir 'nateq-arm64-v8a.apk')
+$afterDexMb = [math]::Round($afterDexBytes / 1MB, 2)
+if ($beforeDexBytes -gt 0) {
+    $beforeDexMb = [math]::Round($beforeDexBytes / 1MB, 2)
+    $dexDiffBytes = $afterDexBytes - $beforeDexBytes
+    $dexPct = [math]::Round(($dexDiffBytes / [double]$beforeDexBytes) * 100.0, 2)
+    Write-Host "=> حجم dex قبل الإصدار ($beforeDexLabel): $beforeDexBytes بايت ($beforeDexMb MB)"
+    Write-Host "=> حجم dex بعد الإصدار ($targetVersion): $afterDexBytes بايت ($afterDexMb MB) | التغيّر: $dexPct%"
+    if ($afterDexBytes -gt [long][math]::Floor($beforeDexBytes * 1.05)) {
+        throw "فشل الحارس: زاد حجم dex بأكثر من 5% (قبل: $beforeDexBytes بايت، بعد: $afterDexBytes بايت، الزيادة: ${dexPct}%) — أُوقف الإصدار."
+    }
+} else {
+    Write-Host "=> حجم dex بعد الإصدار ($targetVersion): $afterDexBytes بايت ($afterDexMb MB) (لا مرجع سابق للمقارنة)."
 }
 
 # ناتج البناء حزمتا المعماريتين فقط (arm64-v8a و armeabi-v7a) من دون الحزمة الشاملة.
