@@ -22,6 +22,17 @@ import kotlinx.coroutines.withContext
  */
 object AcapelaVoiceManifest {
 
+    @Volatile
+    private var appContext: Context? = null
+
+    /** تسجيل سياق التطبيق لاستخدامه في قراءة الأصول عند تحليل param. */
+    fun registerContext(context: Context?) {
+        val app = context?.applicationContext ?: context
+        if (app != null) {
+            appContext = app
+        }
+    }
+
     /** معدل العينات الافتراضي لأصوات Acapela الأصلية. */
     const val DEFAULT_SAMPLE_RATE = 22050
 
@@ -1994,7 +2005,8 @@ object AcapelaVoiceManifest {
     fun resolveRegistration(
         dir: File,
         rawReg: String? = null,
-        rawParam: String? = null
+        rawParam: String? = null,
+        context: Context? = null
     ): String {
         diagLog("[تشخيص التسجيل] بدء فحص التسجيل لمجلد: ${dir.name}")
         logCandidatePaths(dir)
@@ -2075,8 +2087,10 @@ object AcapelaVoiceManifest {
                 "[فحص param] محاولة فك تشفير param " +
                     "(طول=${paramCandidate.length})"
             )
+            val resolvedContext = context ?: appContext
             val decoded = runCatching {
-                AcapelaMetadataCodec.fromAssets().decode(paramCandidate)
+                AcapelaMetadataCodec.fromAssets(resolvedContext)
+                    .decode(paramCandidate)
             }.getOrNull()
             if (!decoded.isNullOrBlank()) {
                 val parts = decoded.split(',')

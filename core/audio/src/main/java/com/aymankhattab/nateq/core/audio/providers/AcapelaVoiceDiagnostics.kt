@@ -1942,6 +1942,13 @@ object AcapelaVoiceDiagnostics {
         sb.appendLine(
             "- اسم ini: ${effectiveIni?.name ?: "غير محدد"}"
         )
+        val normalizedIni = effectiveIni?.let { normalizeToUser0(it) }
+        val iniPathTxt = normalizedIni?.absolutePath ?: "غير محدد"
+        val iniSizeVal = effectiveIni?.length() ?: 0L
+        sb.appendLine(
+            "- مسار ini المختار: ${redactSensitiveLine(iniPathTxt)} | " +
+                "حجم=$iniSizeVal بايت"
+        )
         val licPath = licFile?.absolutePath ?: "غير محدد"
         val licState = if (licExists) "نعم" else "لا"
         val writeReason = when {
@@ -2241,12 +2248,19 @@ object AcapelaVoiceDiagnostics {
         val yamlPath = configYaml?.absolutePath ?: "غير معروف"
         val regVal = when {
             voiceDir != null ->
-                AcapelaVoiceManifest.resolveRegistration(voiceDir)
+                AcapelaVoiceManifest.resolveRegistration(
+                    voiceDir,
+                    context = context
+                )
             rootDir != null ->
-                AcapelaVoiceManifest.resolveRegistration(rootDir)
+                AcapelaVoiceManifest.resolveRegistration(
+                    rootDir,
+                    context = context
+                )
             foundYaml != null ->
                 AcapelaVoiceManifest.resolveRegistration(
-                    foundYaml.first.parentFile ?: foundYaml.first
+                    foundYaml.first.parentFile ?: foundYaml.first,
+                    context = context
                 )
             else -> ""
         }
@@ -4375,22 +4389,30 @@ object AcapelaVoiceDiagnostics {
             }.trimEnd()
         }
 
+        val repairSection = AcapelaSalmaRepairer.readSavedReport(context)
+        val combinedReport = if (repairSection.isNotBlank()) {
+            "$baseReport\n\n=== [إصلاح أصول سلمى] ===\n" +
+                redactSensitiveText(repairSection).trimEnd()
+        } else {
+            baseReport
+        }
+
+        val realFailHeader = "=== آخر محاولة نطق حقيقية فاشلة ==="
+        val historicalHeader = "=== [سجل تاريخي منفصل لمحاولات سابقة] ==="
         return if (failureText.isNotBlank()) {
-            if (!baseReport.contains("=== آخر محاولة نطق حقيقية فاشلة ===") &&
-                !baseReport.contains(
-                    "=== [سجل تاريخي منفصل لمحاولات سابقة] ==="
-                )
+            if (!combinedReport.contains(realFailHeader) &&
+                !combinedReport.contains(historicalHeader)
             ) {
-                baseReport + "\n\n" +
+                combinedReport + "\n\n" +
                     "=== [سجل تاريخي منفصل لمحاولات سابقة] ===\n" +
                     "(ملاحظة: هذا السجل لمحاولة قديمة سابقة " +
                     "ولا يمثل نتيجة التجربة الحالية أعلاه)\n" +
                     redactSensitiveText(failureText).trimEnd()
             } else {
-                baseReport
+                combinedReport
             }
         } else {
-            baseReport
+            combinedReport
         }
     }
 

@@ -1512,6 +1512,14 @@ object AcapelaPackageResolver {
 
         val authenticIni = chosenEvaluation?.file
         val iniDependencyBase = chosenEvaluation?.dependencyBase
+        if (authenticIni != null) {
+            val iniSize = runCatching { authenticIni.length() }.getOrDefault(0L)
+            val iniMsg = "[AcapelaIni] تم اختيار: " +
+                "الاسم=${authenticIni.name} | " +
+                "المسار=${authenticIni.absolutePath} | " +
+                "الحجم=$iniSize بايت"
+            runCatching { android.util.Log.i("AcapelaResolver", iniMsg) }
+        }
 
         val nativeEngineSearchRoot = determineNativeSearchRoot(
             packageRoot = packageContainerRoot,

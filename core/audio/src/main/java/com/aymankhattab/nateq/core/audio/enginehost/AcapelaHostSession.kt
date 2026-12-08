@@ -23,6 +23,7 @@ import com.aymankhattab.nateq.core.audio.providers.AcapelaNativeElfProbe
 import com.google.android.play.core.splitcompat.SplitCompat
 import com.aymankhattab.nateq.core.audio.providers.AcapelaPackageResolver
 import com.aymankhattab.nateq.core.audio.providers.AcapelaParameters
+import com.aymankhattab.nateq.core.audio.providers.AcapelaSalmaRepairer
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceImporter
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceManifest
@@ -131,6 +132,55 @@ internal class AcapelaHostSession(
 
         @Volatile
         private var warmVoiceSpeaker: String? = null
+
+        @Volatile
+        internal var hostProcessPoisonedByVoiceFailure: Boolean = false
+            private set
+
+        @Volatile
+        internal var hostProcessPoisonReason: String? = null
+            private set
+
+        internal fun markHostProcessPoisoned(reason: String) {
+            hostProcessPoisonReason = reason
+            hostProcessPoisonedByVoiceFailure = true
+        }
+
+        @VisibleForTesting
+        internal fun resetHostProcessPoisonForTest() {
+            hostProcessPoisonedByVoiceFailure = false
+            hostProcessPoisonReason = null
+        }
+
+        /** قراءة قيمة `speaker=` مباشرة من ملف `.inf` للتشخيص. */
+        internal fun readInfSpeakerLine(
+            dir: File?,
+            iniFile: File? = null
+        ): String? {
+            if (dir == null || !dir.isDirectory) return null
+            val iniStem = iniFile?.nameWithoutExtension
+                ?.substringBefore('.')?.lowercase(Locale.ROOT)
+            val candidates = dir.listFiles { f ->
+                f.isFile && f.extension.equals("inf", ignoreCase = true) &&
+                    f.length() in 1L..(512L * 1024L)
+            }?.sortedWith(
+                compareByDescending<File> {
+                    iniStem != null && it.name.lowercase(Locale.ROOT)
+                        .contains(iniStem)
+                }.thenBy { it.name }
+            ).orEmpty()
+            val regex = Regex(
+                """(?im)^\s*speaker\s*[:=]\s*"?([^"\r\n]+)"?\s*$"""
+            )
+            for (inf in candidates) {
+                val txt = runCatching {
+                    inf.readText(StandardCharsets.ISO_8859_1)
+                }.getOrNull() ?: continue
+                val found = regex.find(txt)?.groupValues?.getOrNull(1)?.trim()
+                if (!found.isNullOrBlank()) return found
+            }
+            return null
+        }
 
         fun isWarmVoiceReady(speaker: String): Boolean {
             val warm = warmVoiceSpeaker ?: return false
@@ -1738,8 +1788,10 @@ internal class AcapelaHostSession(
                 return extended
             }
 
+            AcapelaVoiceManifest.registerContext(context)
             val resolvedReg = AcapelaVoiceManifest.resolveRegistration(
-                voice.dir
+                voice.dir,
+                context = context
             )
             if (AcapelaVoiceManifest.isRegistrationMetadata(resolvedReg)) {
                 val registeredVoice = voice.copy(registration = resolvedReg)
@@ -2917,6 +2969,17 @@ internal class AcapelaHostSession(
         sink: PcmSink,
         cancelled: AtomicBoolean
     ): HostResult? {
+        AcapelaVoiceManifest.registerContext(context)
+        if (hostProcessPoisonedByVoiceFailure) {
+            val poisonDetail = hostProcessPoisonReason ?: "فشل تحميل سابق"
+            val msg = "عملية مضيف Acapela مسمومة بعد فشل nSetCurrentVoice " +
+                "($poisonDetail)؛ يلزم إعادة تشغيل المضيف قبل أي محاولة"
+            Log.e(TAG, msg)
+            return HostResult.failure(
+                "HOST_PROCESS_POISONED_RESTART_REQUIRED",
+                msg
+            )
+        }
         // لا يُفحص أي شيء قبل التأكد من تحميل المكتبة الممتدة ورموزها.
         val load = ensureExtendedLibraryLoaded(context)
         if (!load.ok) {
@@ -3555,6 +3618,24 @@ internal class AcapelaHostSession(
         allowLicCreation: Boolean = true,
         pathTrailingSlash: Boolean = true
     ): VoiceLoadTrialResult {
+        if (hostProcessPoisonedByVoiceFailure) {
+            val poisonMsg = "ممنوع إنشاء AcattsandroidService جديدة أو " +
+                "تجربة variant آخر بعد فشل nSetCurrentVoice في نفس العملية: " +
+                (hostProcessPoisonReason ?: "")
+            Log.e(TAG, poisonMsg)
+            return failedTrialBeforeInit(
+                label = label,
+                runId = runId,
+                startedAtMs = startedAtMs,
+                path = directoryArgument(
+                    resolvedPackage.voiceDir,
+                    trailingSlash = pathTrailingSlash
+                ),
+                report = poisonMsg,
+                failureCode = "HOST_PROCESS_POISONED_RESTART_REQUIRED",
+                failureMessage = poisonMsg
+            )
+        }
         // الفحص الأول قبل إنشاء أي خدمة أصلية أو استدعاء nInit.
         val load = ensureExtendedLibraryLoaded(context)
         if (!load.ok) {
@@ -3787,8 +3868,11 @@ internal class AcapelaHostSession(
                 resolvedPackage.rawParam
             )
             val setLicInfo = "called=no(AcattsandroidService)"
+            val iniPathInfo = resolvedPackage.iniFile?.absolutePath ?: "none"
+            val iniSizeInfo = resolvedPackage.iniFile?.length() ?: 0L
             val inputsLog = "[nInitInputs] voice=$speaker path=$stagePath " +
                 "ini=${resolvedPackage.iniFile?.name ?: "none"} " +
+                "iniPath=$iniPathInfo iniSize=$iniSizeInfo " +
                 "hexCount=${hexInDir.size} " +
                 "hex=[$hexFpList] $setLicInfo " +
                 "paramLen=$paramLenNow paramFp=$paramFpNow"
@@ -3967,13 +4051,30 @@ internal class AcapelaHostSession(
                 srv.nloadLanguage(iso3.language, iso3.country, "")
             }.getOrElse { -99 }
             lastTrialLoadLangCode = loadLangRes
+            val infSpeakerVal = readInfSpeakerLine(
+                trialDir,
+                resolvedPackage.iniFile
+            )
             voiceInvoked = true
             voiceRes = srv.nSetCurrentVoice(speaker)
             lastTrialVoiceCode = voiceRes
+            val voiceCallMsg = "[AcapelaVoiceCall] " +
+                "nSetCurrentVoice(speaker = \"$speaker\") => $voiceRes | " +
+                "speaker= في inf: \"${infSpeakerVal ?: "غير محدد"}\""
+            Log.i(TAG, voiceCallMsg)
+            HostLog.i(HostProtocol.ENGINE_ACAPELA, voiceCallMsg)
             if (voiceRes == 0) {
                 managed.markVoiceLoaded()
             } else {
-                managed.markPoisoned("فشل nSetCurrentVoice: كود=$voiceRes")
+                val poisonReason = "فشل nSetCurrentVoice: كود=$voiceRes " +
+                    "(مُرسَل=\"$speaker\" | inf=\"${infSpeakerVal ?: "-"}\")"
+                managed.markPoisoned(poisonReason)
+                markHostProcessPoisoned(poisonReason)
+                managed.safeRelease()
+                if (extendedService === srv) extendedService = null
+                if (activeManagedService === managed) {
+                    activeManagedService = null
+                }
             }
         }
 
@@ -4440,10 +4541,15 @@ internal class AcapelaHostSession(
         } else {
             sb.appendLine("  - nSetLanguage: لم يُستدعَ")
         }
+        val infSpeakerForDetails = readInfSpeakerLine(
+            trialDir,
+            resolvedPackage.iniFile
+        )
         if (voiceInvoked) {
             sb.appendLine(
                 "  - nSetCurrentVoice(speaker = \"$speaker\") => " +
-                    "كود: $voiceRes"
+                    "كود: $voiceRes | speaker= في .inf: " +
+                    "\"${infSpeakerForDetails ?: "غير محدد"}\""
             )
         } else {
             sb.appendLine(
@@ -4778,6 +4884,24 @@ internal class AcapelaHostSession(
 
             // الهوية المطلوبة من اسم الصوت/المجلد، بلا افتراض مسار بديل.
             val expectedSpeaker = voice.rawSpeaker ?: voice.voiceName
+            if (expectedSpeaker.contains("salma", ignoreCase = true) ||
+                voice.dir.name.contains("salma", ignoreCase = true)
+            ) {
+                AcapelaSalmaRepairer.cleanupBrokenSalmaIni(
+                    roots = listOf(
+                        voice.dir,
+                        voice.dir.parentFile ?: voice.dir
+                    ).distinct()
+                )
+                val acapelaVoiceRoot = File(
+                    EmbeddedStorage.baseDir(
+                        context,
+                        EmbeddedStorage.Engine.ACAPELA
+                    ),
+                    "voice/acapela"
+                )
+                AcapelaSalmaRepairer.deduplicateSalmaTrees(acapelaVoiceRoot)
+            }
             val preInvoke = buildString {
                 appendLine("=== ما قبل الاستدعاء ===")
                 appendLine("جذر/مجلد الصوت: ${voice.dir.absolutePath}")
@@ -5056,8 +5180,10 @@ internal class AcapelaHostSession(
                 regSourcePath = metadataSource?.name
                 regSourceDecision = "package_metadata"
             } else if (hexFile != null) {
-                val hexReg = AcapelaVoiceManifest
-                    .resolveRegistration(verifiedDir)
+                val hexReg = AcapelaVoiceManifest.resolveRegistration(
+                    verifiedDir,
+                    context = context
+                )
                 if (AcapelaVoiceManifest.isRegistrationMetadata(hexReg)) {
                     regToUse = hexReg
                     regSourceType = "hex_registration_file"
@@ -5436,11 +5562,21 @@ internal class AcapelaHostSession(
                 if (!inv) "غير مقيس" else (v?.toString() ?: "غير مقيس")
             val pcmBytesCount = effectiveTrial.pcmBytes ?: 0L
             val t = effectiveTrial
+            val summaryInfSpeaker = readInfSpeakerLine(
+                resolvedVerifiedPackage.voiceDir,
+                resolvedVerifiedPackage.iniFile
+            )
+            val summaryIniFile = resolvedVerifiedPackage.iniFile
             val summary = buildString {
                 appendLine("=== [نتائج تجربة Acapela] ===")
                 appendLine("runId: $runId")
                 appendLine("البداية: $startedText")
                 appendLine("المسار: ${t.method}")
+                appendLine(
+                    "ini المختار: ${summaryIniFile?.name ?: "غير محدد"} | " +
+                        "مسار=${summaryIniFile?.absolutePath ?: "غير محدد"} " +
+                        "| حجم=${summaryIniFile?.length() ?: 0L} بايت"
+                )
                 appendLine("nInit: ${fmtInv(t.initInvoked, t.initCode)}")
                 appendLine(
                     "nSetVoiceMode: " +
@@ -5451,7 +5587,9 @@ internal class AcapelaHostSession(
                 )
                 appendLine(
                     "nSetCurrentVoice: " +
-                        fmtInv(t.voiceInvoked, t.voiceCode)
+                        fmtInv(t.voiceInvoked, t.voiceCode) +
+                        " (مُرسَل=\"$expectedSpeaker\" | " +
+                        "inf=\"${summaryInfSpeaker ?: "غير محدد"}\")"
                 )
                 appendLine("nSpeak: ${fmtInv(t.speakInvoked, t.speakCode)}")
                 val cbText = when {

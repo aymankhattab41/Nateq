@@ -1,0 +1,16 @@
+acapela:
+- !!org.nobody.multitts.tts.speaker.Speaker
+  avatar: null
+  code: ara-SAU-Salma
+  desc: null
+  extendUI: null
+  gender: 0
+  locale: ar-SA
+  name: Salma-Old
+  note: null
+  param: ara-SAU-Salma, aljlbtahmd296@gmail.com,510d684315b6d1b7
+  pitch: 1.0
+  sampleRate: 22050
+  speed: 1.0
+  type: 0
+  volume: 1.0

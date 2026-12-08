@@ -15,6 +15,8 @@ import com.aymankhattab.nateq.core.audio.announcement.AnnouncementAppContext
 import com.aymankhattab.nateq.core.audio.announcement.EventLoudnessPolicy
 import com.aymankhattab.nateq.core.audio.announcement.TimeAnnouncementManager
 import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
+import com.aymankhattab.nateq.core.audio.providers.AcapelaSalmaRepairer
+import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceManifest
 import com.aymankhattab.nateq.core.audio.providers.EnginePicker
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleRecovery
 import com.aymankhattab.nateq.core.common.AppDispatchers
@@ -73,11 +75,24 @@ class NateqApplication : Application(), AnnouncementAppContext {
         com.aymankhattab.nateq.core.audio.CrashGuard
             .installUncaughtExceptionHandler(this)
 
-        // تجهيز استباقي للأصوات المحددة على IO عند بدء التطبيق
+        AcapelaVoiceManifest.registerContext(this)
+
+        // إصلاح أصول سلمى المضمّنة ثم تجهيز استباقي للأصوات على IO عند البدء
         // يقتصر على العمليات غير المعزولة (لا يبدأ من :engine_host)
         val procName = ProcessUtils.currentProcessName(this)
         if (!procName.endsWith(":engine_host")) {
-            VoiceReadinessCoordinator.prepareActiveVoices(this)
+            appScope.launch {
+                runCatching {
+                    AcapelaSalmaRepairer.repairAtStartup(
+                        this@NateqApplication
+                    )
+                }.onFailure { t ->
+                    Log.e("NATEQ_APP", "تعذر إصلاح أصول سلمى عند البدء", t)
+                }
+                VoiceReadinessCoordinator.prepareActiveVoices(
+                    this@NateqApplication
+                )
+            }
         }
 
         // ===== التحقق من سلامة التطبيق

@@ -1,0 +1,236 @@
+{
+    "version":  1,
+    "voiceId":  "salma",
+    "referenceIniSize":  1047,
+    "maxBundledFileBytes":  262144,
+    "entries":  [
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/parent/0x00169729",
+                        "scope":  "parent",
+                        "targetRelative":  "0x00169729",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/0x00169729",
+                        "size":  139,
+                        "sha256":  "b5252dbae55a46fb5363b8cf4d67b28c914790ed84081f4e3330deb6eb5310a8"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/ar_sa_hd_salma_22k_lf.bvcu.inf",
+                        "scope":  "voice",
+                        "targetRelative":  "ar_sa_hd_salma_22k_lf.bvcu.inf",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/ar_sa_hd_salma_22k_lf.bvcu.inf",
+                        "size":  489,
+                        "sha256":  "ed056022ec5e71e787c4b92e91c3bef19e0725466dc06b2b43f18f7942a67108"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/ar_sa_hd_salma_22k_lf.bvcu.ini",
+                        "scope":  "voice",
+                        "targetRelative":  "ar_sa_hd_salma_22k_lf.bvcu.ini",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/ar_sa_hd_salma_22k_lf.bvcu.ini",
+                        "size":  1047,
+                        "sha256":  "c5f0e1aa204768b0c8aeb23f3e2cf17538ca7331dd620fb8dff20fa55744cd66"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa.bnx",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa.bnx",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa.bnx",
+                        "size":  16907,
+                        "sha256":  "1f11d407907e254015fcd1235a65a32aec08ce0d568812a25909df1a952d9ee4"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa.ldi",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa.ldi",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa.ldi",
+                        "size":  14617,
+                        "sha256":  "c5d8a1ade5f86f001fbf8d2d0f4289e601d390a3a4589868ba35900e09117955"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa.oso",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa.oso",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa.oso",
+                        "size":  23089,
+                        "sha256":  "4ee836a2c1ae4a62305ba73cb4e68b44a0b843abe942e7e036dff7141bcab91b"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa.trz",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa.trz",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa.trz",
+                        "size":  104143,
+                        "sha256":  "abaeb6117f476af6e8ad5c84e744f0ea492fd4a7414bb1a75ee832bb4334c25f"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_cp.cma",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_cp.cma",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_cp.cma",
+                        "size":  605,
+                        "sha256":  "bb16869378f8152d7d3cb5b08005005cb889c13f86bd0bf31f082c7bd48ae432"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_hd.bnx",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_hd.bnx",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_hd.bnx",
+                        "size":  17023,
+                        "sha256":  "799b3dd72e11b1503d2c422090d867d68d597237677b519494c38a71bc5c06cb"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_iv.trz.gra",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_iv.trz.gra",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_iv.trz.gra",
+                        "size":  2781,
+                        "sha256":  "b8060b7d5e7e8b8b5471663f6b40353ea00040a5f00a4a9b4ab377bc2f4c2edd"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_oov.trz.gra",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_oov.trz.gra",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_oov.trz.gra",
+                        "size":  8739,
+                        "sha256":  "218fa6a863c65dada25b919662a81f40d6e71ec90a4c7df1236adadd15c17e14"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_smiley.ldi",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_smiley.ldi",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_smiley.ldi",
+                        "size":  4546,
+                        "sha256":  "50d95fa22115e77a596097f4f4152271c608a4da313385d31010e99cfb47d185"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_unplugged.bnx",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_unplugged.bnx",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_unplugged.bnx",
+                        "size":  4563,
+                        "sha256":  "c788e2ae699950707e450365ef08fb86a586bfd964a0f239d9b5990d46fadb8a"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_unplugged.ldi",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_unplugged.ldi",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_unplugged.ldi",
+                        "size":  14169,
+                        "sha256":  "9b6c6332b59e2c5ec6412cea94670d683bc3478772f26bb2019c476719c510b6"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_utf8.cma",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_utf8.cma",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_utf8.cma",
+                        "size":  19977,
+                        "sha256":  "d51bd5e0e672292db387a6b70baa5c03b15bf80a4a9cfb858468bc5efb9e8ec7"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/ar_sa_utf8.dca",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/ar_sa_utf8.dca",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_utf8.dca",
+                        "size":  11501,
+                        "sha256":  "09a42b8e7448d51039b7443db80a4e836963494234b708149cefe6050bba22a6"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/NLP/user.userdico",
+                        "scope":  "voice",
+                        "targetRelative":  "NLP/user.userdico",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/user.userdico",
+                        "size":  81,
+                        "sha256":  "cc705cfcc9df29210d408c67d86295c35837a08c68e10d87f6f577e9d9cda9d7"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/salma_lf.txt",
+                        "scope":  "voice",
+                        "targetRelative":  "salma_lf.txt",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/salma_lf.txt",
+                        "size":  199,
+                        "sha256":  "f0f4dc1f18c04b96fd20a00a45060432399a2f35b16db262556eb8232ecc9a41"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/voice/version.txt",
+                        "scope":  "voice",
+                        "targetRelative":  "version.txt",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/version.txt",
+                        "size":  4,
+                        "sha256":  "5ad3a5738540131c55f9c7d97ddf64440c889ab683af7294dfb3d2558f111263"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/parent/userdicos/ara-sau.userdico",
+                        "scope":  "parent",
+                        "targetRelative":  "userdicos/ara-sau.userdico",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/userdicos/ara-sau.userdico",
+                        "size":  42748,
+                        "sha256":  "907ea7c56b3fb1e6e401b367d92aaefd5b0c7544acfaca9ff845151f4c66102a"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/parent/voicelist",
+                        "scope":  "parent",
+                        "targetRelative":  "voicelist",
+                        "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/voicelist",
+                        "size":  99,
+                        "sha256":  "f4fc21724a5792464cffd951ad8e8479430538ed4808abe24c3f55d16b56079c"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/root/config.yaml",
+                        "scope":  "package_or_voice",
+                        "targetRelative":  "config.yaml",
+                        "sourceRelative":  "config.yaml",
+                        "size":  314,
+                        "sha256":  "b955fb39b0f39ea7594d9c69df8790fdff751c7c25a936ddbcb3e2ade779b8ad"
+                    },
+                    {
+                        "assetPath":  "acapela/repair/salma/payload/root/engines.yaml",
+                        "scope":  "package_or_voice",
+                        "targetRelative":  "engines.yaml",
+                        "sourceRelative":  "engines.yaml",
+                        "size":  116,
+                        "sha256":  "b087bbfb626607612fa1b15c769f1275c3abc4f36f3421eef5ecd0125ad42cc7"
+                    }
+                ],
+    "missingInReference":  [
+                               {
+                                   "name":  "vocalist",
+                                   "note":  "not_present_in_Desktop_22_voicelist_used_instead"
+                               }
+                           ],
+    "skippedLargeFiles":  [
+                              {
+                                  "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa.dca",
+                                  "size":  3455285,
+                                  "sha256":  "43492f7e3c1018c7f46b5871eb0dd2d3027e281ea59012e934a1c28f725ca821",
+                                  "reason":  "exceeds_256kb"
+                              },
+                              {
+                                  "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_e_arq.dca",
+                                  "size":  2947221,
+                                  "sha256":  "f560a4950b185850f988ff464791dbc14d91aa8b4d9168d37c6bb96d281fd980",
+                                  "reason":  "exceeds_256kb"
+                              },
+                              {
+                                  "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_hde_arq.dca",
+                                  "size":  1538609,
+                                  "sha256":  "4abe134f87331455e2007bfe2a9feccf15150f17bb77771afea2255959218c49",
+                                  "reason":  "exceeds_256kb"
+                              },
+                              {
+                                  "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/NLP/ar_sa_unplugged.dca",
+                                  "size":  3455005,
+                                  "sha256":  "6e15add05d4f0afdcd58df12e6aa37cc98ebf1c44467ead561076ef96ac2ecd2",
+                                  "reason":  "exceeds_256kb"
+                              },
+                              {
+                                  "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/salma_lf/salma_22k_lf.bvcu",
+                                  "size":  29213971,
+                                  "sha256":  "76a84d553505c0857d84a19f7538248223cd86e066154575d6f19300dc26a5c0",
+                                  "reason":  "exceeds_256kb"
+                              },
+                              {
+                                  "sourceRelative":  "acapela/khvC6eORZN2c9j6NRp3MaqNjFU361ecmi1+Tb2GUObs=/salma22k_hq/salma_lf/salma_22k_lf.bvcu.nuul216vqfp",
+                                  "size":  1215248,
+                                  "sha256":  "7f532862931a540a0ef4b51651827cccf3a9eea6a5d0d1be3432b5f145ab263c",
+                                  "reason":  "exceeds_256kb"
+                              }
+                          ]
+}

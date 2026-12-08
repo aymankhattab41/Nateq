@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.218 — Fixed Acapela Salma voice loading crash by isolating poisoned host processes for restart, cleaning corrupt 61-byte ini and duplicate Salma trees, bundling startup asset repair, and passing Context for codec asset decoding
 1.6.217 — Cached TTS service settings at onCreate in an immutable SettingsSnapshot updated only on preference changes, removing disk checks and filter rebuilds from onSynthesizeText
 1.6.216 — Fixed split APK signature verification outside Play Store via JarFile entry certificate matching instead of getPackageArchiveInfo for neural, vocalizer, acapela, and ocr
 1.6.215 — Reduced DEX size by pruning unused dependencies, tightening ProGuard/R8 rules for Tink and announcements while explicitly keeping JNI, Hilt, and TextToSpeechService, and adding a 5 percent DEX growth guard
@@ -761,59 +762,16 @@
 1.6.211 — Removed missing Microsoft InternalContentProvider from base manifest to fix startup crash and initialized speech context in the split module path
 1.6.210 — Moved the Vocalizer native library and clm.xmf assets into an on-demand vocalizer-engine dynamic feature module with one-shot auto-recovery while preserving user voices, reducing base APK size by ~13.5 MB
 1.6.209 — Moved Microsoft Speech (onnxruntime, TTS runtime, and core) into an on-demand neural-engine dynamic feature module, cutting base APK size by over 38 MB
-1.6.208 — رجوع مسار تحميل Acapela إلى سلوك 10765 وإيقاف كتابة ملفات .lic نهائياً
-  • Disabled writing, reading, or modifying any .lic files during voice import and Acapela loading without deleting or moving any existing files.
-  • Restored build-10765 Acapela loading by passing the voice directory containing the original ini alongside its matching 0x file.
-1.6.207 — توجيه أصوات Acapela لكل لغة على حدة، ومنع السقوط الصامت، وقراءة الأرقام بسياق الجملة
-  • Removed silent Mehdi/Ryan and cross-language fallbacks in speech routing and AcapelaHostSession.resolveVoice; segments now use a matching-language Acapela voice or fall back explicitly to Android System TTS (LANG_NO_VOICE), with language validation (VOICE_LANGUAGE_UNKNOWN, VOICE_LANGUAGE_MISMATCH, VOICE_NOT_FOUND).
-  • Expanded AcapelaVoiceManifest language key parsing and filename/speaker detection (e.g. Leila -> ar-SA) while blocking unknown-locale voices from routing and warning in the UI.
-  • Changed default number-reading language to "auto" to follow surrounding sentence or request language (even inside English sentences), detected pure-ASCII Latin segments as "en" at any word count, and preserved hidden language tags (LANG_HIDDEN).
-  • Aligned default Acapela diagnostics with the preview synthesize path, cached a single SystemVoiceProvider to prevent NetworkCallback leaks, enforced host crash backoff (1s/2s/5s) without mid-speech restarts, preserved existing .lic files, ensured empty userdico creation, and logged [SpeechRouting] to diagnostics.
-1.6.206 — نقل التحديثات التلقائية والإصدارات إلى مستودع Nateq-Releases العام
-  • Switched the in-app automatic update checker to the public Nateq-Releases distribution repository.
-  • Updated the release script to publish releases, upload APKs, and verify SHA-256 hashes against Nateq-Releases while keeping source code and tags in Nateq.
-1.6.205 — استبعاد الترخيص كسبب، ومتغيرات المسار وvoice_mode في عملية مضيف جديدة، وتوجيهات الصوت ومفردات المكتبة
-  • Excluded licensing as root cause since all license matrix variants returned identical -25/-34 codes, and bypassed the license matrix on real speech paths.
-  • Ran a four-variant loading matrix per voice (trailing slash on/off with prep_hd or omitted nSetVoiceMode) each in a restarted :engine_host process, persisting any winning choice in load.choice.
-  • Added the Voice Directives section inspecting ini and inf entries with missing counts, and extracted up to 40 library vocabulary terms directly from libttsacattsandroidextended.so.
-  • Fixed failed voice counts (5 of 5), cleared MULTIPLE_CANDIDATES from WillSad final status, unified nInit/lic /data/user/0 paths, and formatted license.choice=none clearly.
-1.6.204 — مصفوفة تجربة الترخيص لكل صوت، وكتابة lic مضمونة، وWillSad بلا حجب
-  • Wrote &lt;voice&gt;.bvcu.lic before every nInit with post-write verification, [EngineLicense] readback log, and explicit failure reason on write error.
-  • Executed a four-variant loading matrix per voice (three 0x candidates then no license, safely backed up and restored) with [LicenseTrial] telemetry and saved license.choice.
-  • Prevented MULTIPLE_CANDIDATES from blocking WillSad, added cross-voice license comparison diagnostics, and decoded initError via babileErrorName.
-1.6.203 — كتابة ملف الترخيص بمسار lic الذي تطلبه المكتبة، وحسم مرشحي الترخيص بالتجربة، وتجهيز userdicos
-  • Created &lt;voice&gt;.bvcu.lic from the matched license file before every nInit, logging fingerprint and size while backing up any prior .lic in licenses-backup/ and leaving 0x originals untouched.
-  • Resolved multiple 0x license candidates by ordered trial instead of failing early, saving the accepted choice in license.choice and logging [LicenseTrial] telemetry per candidate.
-  • Prepared the userdicos/ directory for each voice by copying .userdico files without deleting originals, and added the Voice Loading Inputs section to diagnostics.
-1.6.202 — ثبات سرعة النطق في مسار الطوارئ وربط الإنجليزية بصوت إنجليزي مثبت
-  • Preserved user speech rate on the single-segment emergency path to match multi-segment behavior, with [EmergencyRate] telemetry.
-  • Auto-repaired uninstalled language voices to the first installed voice for that language with persistence, and prevented English segments from falling back to an Arabic voice.
-  • Added per-language diagnostic report lines showing engine, saved voice, installation status, and post-repair voice.
-1.6.201 — مواءمة تخطيط الحزمة مع مسارات ini، وحسم ملف الترخيص، وعزل فشل الصوت، وتصحيح العدّ والحجب
-  • Rebuilt ini directory trees (e.g. NLP/) and verified strict dependencies before native init to prevent VOICE_LOAD_FAILED.
-  • Stored the matched 0x license and SHA-256 per voice ranked by fingerprint, config.yaml, then ini.
-  • Scoped voice failure isolation strictly per voice instead of poisoning the whole Acapela service, resetting the session between diagnostic probes, and recording independent native return codes per voice.
-  • Printed OK on synthesis success rather than UNKNOWN, reserving UNKNOWN strictly for failures without a code.
-  • Derived expected package file counts from actual format manifests so expectedCount is never less than presentCount.
-  • Narrowed native log redaction to pattern-matched secrets (registration keys, device fingerprints, encoded license blobs) while keeping paths, function names, and error codes visible.
-1.6.200 — مطابقة سرعة النطق لإعداد المستخدم، وحلّ تبعيات ini، وتشخيص VOICE_LOAD_FAILED، وحسم تعدد ملفات الترخيص
-  • Unified segment speech-rate planning via SpeechRatePolicy with no role or text-length multiplier unless dynamic speed is enabled, logged rateUser/ratePlanned/rateSent/factor/source, and measured real PCM sample rates (min/max/diff).
-  • Enforced a single voice per utterance when multi-voice reader is off, and logged reason and source for any mid-utterance voice switch.
-  • Resolved ini dependencies (such as NLP and mehdi_ns) from nativeEngineSearchRoot and shared parent directories first, logging the first searched path.
-  • Logged nInit/nSpeak/nloadLanguage/nSetCurrentVoice codes, library path, last 40 logfile.txt lines on failure, and pre-checked .bvcu/.nuul files.
-  • Matched each 0x license candidate against three keys (config.yaml, ini speaker, and content fingerprint), adopting a unique match or reporting failing keys per file.
-  • Aligned the engine card voice count with actually discovered voices and stopped attributing UNSUPPORTED_FORMAT to generic container roots.
-  • Bound saved-voice verification to actual engine voice lists and unified Tarik High/High Quality matching to prevent false unavailable warnings.
-1.6.199 — حكم صادق للمكتبة الأصلية وتعداد أصوات Acapela وسبب IDENTITY_MISMATCH وإصلاح مقاييس المشغل
-  • Judged native-library loading by real evidence, with load attempts and verdict in the no-voices branch.
-  • Enumerated Acapela voices from its actual bvcu catalog, excluding voice/userdicos while keeping failed voices visible.
-  • Shown relative file names and hidden absolute paths, license values and registration data in reports.
-  • Explained IDENTITY_MISMATCH in full with the failing check name and unified the config.yaml check across catalog and importer.
-  • Attributed AudioTrack write/head markers to the request id and capped displayed timing at total duration.
-  • Normalized eng/en before voice language comparisons in announcement and system-provider paths.
-  • Blocked substitute voice writes unless absence is proven by the full engine inventory, logging list size and match keys.
-  • Made the standalone-client line conditional on an actual independent failure-alert client creation.
-  • Logged host exit code and last 20 sanitized stderr lines on HOST_EOF, then retried once with a fresh session.
+1.6.208 — Restored build-10765 Acapela loading behavior and stopped writing .lic files.
+1.6.207 — Enabled per-language Acapela routing, automatic number-language matching, and eliminated silent Mehdi/Ryan fallbacks.
+1.6.206 — Switched automatic app updates and release publishing to the public Nateq-Releases repository.
+1.6.205 — Excluded licensing via matrix testing, ran path/voice_mode trials in restarted host processes, and added Voice Directives diagnostics.
+1.6.204 — Added four-variant license matrix testing, guaranteed .lic write checks, and unblocked WillSad.
+1.6.203 — Prepared per-voice userdicos, ordered 0x candidate resolution, and Voice Loading Inputs diagnostics.
+1.6.202 — Preserved user speech rate in emergency path and auto-repaired missing English/Arabic voice preferences.
+1.6.201 — Aligned ini directory layout (NLP/) and strict dependencies while isolating voice failures per voice.
+1.6.200 — Unified SpeechRatePolicy clamping, PCM sample-rate measurement, ini dependency lookup, and VOICE_LOAD_FAILED logging.
+1.6.199 — Added authentic native library verdicts, bvcu voice catalog discovery, IDENTITY_MISMATCH reasons, and AudioTrack metrics.
 1.6.198 — إخراج قراءة القرص من أقفال القاموس واختبارات حارسة لمراجعة الإعدادات وملف .bak
   • Moved dictionary file fingerprinting and Aho-Corasick matcher construction outside the state lock, with CAS publishing and a test guard against disk access under the lock.
   • Added guards for settings revision after a simulated process restart and for reading .bak only on corrupt XML under the shared lock.

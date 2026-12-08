@@ -349,43 +349,74 @@ object EngineHostClient {
             }
         }
 
-        activeSpeaks.incrementAndGet()
-        return try {
-            var result = callHost(
-                context,
-                id,
-                bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS,
-                body = speak
-            ).toHostResult()
-
-            // بند ٩: انتهاء الأنبوب بلا إطار نهاية يعني غالباً أن المضيف
-            // انهار أثناء التخليق. سجّل رمز الخروج وآخر ٢٠ سطر stderr
-            // (منقّاة) ثم أعد المحاولة **مرة واحدة** بجلسة مضيف جديدة؛
-            // إعادة البناء وحدها كافية عند انهيارٍ عابر، وإلا يعود الرمز
-            // كما هو بعد المحاولة الثانية بلا حلقات لا نهائية.
-            if (!result.ok && result.code == "HOST_EOF") {
-                val exitInfo = HostCrashDiagnostics.collectExitInfo(context)
-                val stderr = HostCrashDiagnostics.collectStderr(
-                    context,
-                    exitInfo.trace
-                )
-                HostLog.e(
-                    id,
-                    HostCrashDiagnostics.hostEofBrief(exitInfo, stderr)
-                )
-                initializedEngines.remove(id)
-                connection(context, id).invalidate()
-                result = callHost(
+        suspend fun invokeSpeakCycle(): HostResult {
+            activeSpeaks.incrementAndGet()
+            return try {
+                var result = callHost(
                     context,
                     id,
                     bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS,
                     body = speak
                 ).toHostResult()
+
+                // بند 9: انتهاء الأنبوب بلا إطار نهاية يعني غالباً أن المضيف
+                // انهار أثناء التخليق. سجّل رمز الخروج وآخر ٢٠ سطر stderr
+                // (منقّاة) ثم أعد المحاولة **مرة واحدة** بجلسة مضيف جديدة؛
+                // إعادة البناء وحدها كافية عند انهيارٍ عابر، وإلا يعود الرمز
+                // كما هو بعد المحاولة الثانية بلا حلقات لا نهائية.
+                if (!result.ok && result.code == "HOST_EOF") {
+                    val exitInfo = HostCrashDiagnostics.collectExitInfo(
+                        context
+                    )
+                    val stderr = HostCrashDiagnostics.collectStderr(
+                        context,
+                        exitInfo.trace
+                    )
+                    HostLog.e(
+                        id,
+                        HostCrashDiagnostics.hostEofBrief(exitInfo, stderr)
+                    )
+                    initializedEngines.remove(id)
+                    connection(context, id).invalidate()
+                    result = callHost(
+                        context,
+                        id,
+                        bindTimeoutMs = HostConnection.SPEECH_BIND_TIMEOUT_MS,
+                        body = speak
+                    ).toHostResult()
+                }
+                result
+            } finally {
+                activeSpeaks.decrementAndGet()
             }
-            result
-        } finally {
-            activeSpeaks.decrementAndGet()
         }
+
+        var result = invokeSpeakCycle()
+        if (!result.ok &&
+            id == HostProtocol.ENGINE_ACAPELA &&
+            result.code == "HOST_PROCESS_POISONED_RESTART_REQUIRED"
+        ) {
+            Log.w(
+                TAG,
+                "مضيف Acapela مسموم من محاولة سابقة؛ " +
+                    "إعادة تشغيل المضيف ثم إعادة المحاولة مرة واحدة"
+            )
+            restartHostProcess(context, id)
+            result = invokeSpeakCycle()
+        }
+        if (!result.ok &&
+            id == HostProtocol.ENGINE_ACAPELA &&
+            (result.code == "VOICE_LOAD_FAILED" ||
+                result.code == "HOST_PROCESS_POISONED_RESTART_REQUIRED")
+        ) {
+            Log.i(
+                TAG,
+                "إعادة تشغيل مضيف Acapela بعد فشل تحميل الصوت " +
+                    "(${result.code}) لعزل الحالة ومنع استخدام خدمة مسمومة"
+            )
+            restartHostProcess(context, id)
+        }
+        return result
     }
 
     /**

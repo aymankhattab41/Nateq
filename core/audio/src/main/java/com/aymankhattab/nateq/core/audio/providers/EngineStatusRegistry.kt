@@ -292,6 +292,26 @@ object EngineStatusRegistry {
         }
     }
 
+    /** مسح أي حكم سلبي سابق لمحرك محدد (بعد إصلاح الأصول أو إعادة التهيئة). */
+    fun clearEngineFailure(context: Context, engineId: String) {
+        val filesDir = context.filesDir
+        setFilesDir(filesDir)
+        val norm = normalizeId(engineId)
+        statuses.remove(norm)
+        val prefix = "$norm:"
+        voiceStatuses.keys.filter { it.startsWith(prefix) }.forEach { k ->
+            voiceStatuses.remove(k)
+        }
+        runCatching { File(filesDir, "engine_status_$norm.json").delete() }
+        runCatching {
+            File(
+                filesDir,
+                "engine_status_${engineId.lowercase()}.json"
+            ).delete()
+        }
+        EmbeddedStorage.bumpVersion(context)
+    }
+
     /**
      * يسجّل فشلاً برمز مُعلَن من المضيف — يحوّل الرمز إلى الحالة
      * الحاكمة ([stateForCode]) ويحفظ السبب للعرض. الرمز أو السبب
