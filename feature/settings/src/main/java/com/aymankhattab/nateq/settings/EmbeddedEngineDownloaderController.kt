@@ -2178,8 +2178,11 @@ internal class EmbeddedEngineDownloaderController(
                 if (tree.isNotBlank()) {
                     append("\n\n--- تشخيص ملفات Acapela ---\n$tree")
                 }
+                val loadedLine =
+                    AcapelaModuleProvider.formatLoadedLibrariesLine(ctx)
                 val nuulName = AcapelaVoiceDiagnostics.SALMA_NUUL_FILE_NAME
-                append("\n\n--- فحص $nuulName ---\n")
+                append("\n\n$loadedLine")
+                append("\n--- فحص $nuulName ---\n")
                 append(nuulReport)
                 if (crashLast.isNotBlank()) {
                     append("\n\n$crashLast")

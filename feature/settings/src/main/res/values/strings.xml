@@ -762,6 +762,7 @@
     <string name="read_later_back">رجوع</string>
     <string name="read_later_item_actions_title">إجراءات النص</string>
     <string name="changelog_text">
+1.6.223 — منع تحميل libalclog.so نهائياً من AcapelaModuleProvider لمنع انهيار SIGABRT داخل :engine_host مع الإبقاء عليها في الوحدة، وتحميل libc++_shared وlibttsacattsandroidextended وlibacattsandroid فقط مع عرض ترتيب المكتبات المحمّلة فعلاً في شاشة التشخيص
 1.6.222 — التقاط انهيار مضيف :engine_host من عملية التطبيق دون adb بقراءة logcat للـ pid الميت وحفظ أول سطر Fatal signal أو Abort message وأول 15 سطر backtrace في files/Acapela/crash_last.txt وشاشة تشخيص Acapela، وطباعة حجم salma_22k_lf.bvcu.nuul216vqfp الحقيقي مقابل 1,215,248 بايت دون حذفه، مع إبقاء كتابة ملفات .lic معطّلة
 1.6.221 — تحويل onSynthesizeText إلى الإرسال الفوري غير الحاجز (أقل من 50ms) عبر طابور LinkedBlockingQueue متسلسل على خيط عامل مخصّص مع مهلة قصوى 10 ثوانٍ للجملة الواحدة تنتهي بخطأ ERROR_SYNTHESIS بدل التعليق
 1.6.220 — إلغاء إعادة الربط الشاملة لاكتشاف المحركات ومدّ صلاحية الكتالوج إلى 24 ساعة مع الربط بمحرك واحد عند الحاجة فقط، وإعادة نتائج onGetVoices وonIsLanguageAvailable من الكاش مباشرة مع طباعة زمن التنفيذ وتحديث محرك النطق الجديد فور تثبيته دون إعادة تشغيل

@@ -2,6 +2,7 @@ package com.aymankhattab.nateq.core.audio.providers
 
 import android.app.Activity
 import android.content.Context
+import android.os.Process
 import androidx.annotation.VisibleForTesting
 import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
@@ -92,6 +93,97 @@ interface AcapelaModuleProvider {
     companion object : AcapelaModuleProvider {
         const val MODULE_NAME = "acapela_engine"
         const val MODULE_SPLIT_ALT = "acapela-engine"
+        private const val LOADED_LIBS_ORDER_FILE =
+            "acapela_loaded_libs_order.txt"
+
+        private val allowedLoadLibNames = setOf(
+            AcapelaModuleStorage.LIB_CXX,
+            AcapelaModuleStorage.LIB_EXTENDED,
+            AcapelaModuleStorage.LIB_CLASSIC
+        )
+        private val loadedLibsInOrder = mutableListOf<String>()
+
+        @Volatile
+        private var persistedResetDone = false
+
+        @Synchronized
+        internal fun recordLoadedLibrary(
+            libName: String,
+            context: Context? = null
+        ) {
+            val shortName = File(libName).name
+            if (shortName !in allowedLoadLibNames) return
+            if (loadedLibsInOrder.isEmpty()) {
+                persistedResetDone = false
+            }
+            if (!loadedLibsInOrder.contains(shortName)) {
+                loadedLibsInOrder.add(shortName)
+            }
+            val appCtx = context?.applicationContext ?: context
+            if (appCtx != null) {
+                runCatching {
+                    val outFile = File(
+                        appCtx.cacheDir,
+                        LOADED_LIBS_ORDER_FILE
+                    )
+                    if (!persistedResetDone) {
+                        persistedResetDone = true
+                    }
+                    val joined = loadedLibsInOrder.joinToString(" -> ")
+                    outFile.writeText(
+                        "${Process.myPid()}|$joined\n",
+                        Charsets.UTF_8
+                    )
+                }
+            }
+        }
+
+        @Synchronized
+        fun loadedLibrariesInOrder(context: Context? = null): List<String> {
+            if (loadedLibsInOrder.isNotEmpty()) {
+                return loadedLibsInOrder.toList()
+            }
+            val appCtx = context?.applicationContext
+                ?: context
+                ?: return emptyList()
+            val file = File(appCtx.cacheDir, LOADED_LIBS_ORDER_FILE)
+            if (!file.isFile || file.length() <= 0L) return emptyList()
+            val raw = runCatching {
+                file.readText(Charsets.UTF_8).trim()
+            }.getOrNull().orEmpty()
+            val payload = raw.substringAfter('|', raw).trim()
+            if (payload.isBlank()) return emptyList()
+            return payload.split(" -> ")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        }
+
+        fun hasPersistedLoadedLibraries(context: Context): Boolean {
+            val appCtx = context.applicationContext ?: context
+            val file = File(appCtx.cacheDir, LOADED_LIBS_ORDER_FILE)
+            return file.isFile && file.length() > 0L
+        }
+
+        fun formatLoadedLibrariesLine(context: Context? = null): String {
+            val libs = loadedLibrariesInOrder(context)
+            val value = if (libs.isEmpty()) {
+                "(لم تُحمَّل مكتبات بعد)"
+            } else {
+                libs.joinToString(" -> ")
+            }
+            return "المكتبات المحمّلة فعلاً بالترتيب: $value"
+        }
+
+        @VisibleForTesting
+        @Synchronized
+        internal fun resetLoadedLibrariesForTesting(context: Context? = null) {
+            loadedLibsInOrder.clear()
+            persistedResetDone = false
+            val appCtx = context?.applicationContext ?: context ?: return
+            runCatching {
+                File(appCtx.cacheDir, LOADED_LIBS_ORDER_FILE).delete()
+            }
+        }
 
         @Volatile
         private var cachedStatus: AcapelaModuleStatus? = null
@@ -136,20 +228,21 @@ interface AcapelaModuleProvider {
         }
 
         /**
-         * يحمّل تبعيات المكتبة الممتدة (`libc++_shared.so` ثم `libalclog.so`)
-         * من مجلد الوحدة عند تثبيتها خارج المتجر.
+         * يحمّل `libc++_shared.so` فقط من مجلد الوحدة عند تثبيتها
+         * خارج المتجر. لا يُحمّل `libalclog.so` نهائياً.
          */
         fun ensureSupportLibsLoaded(
             context: Context?,
             loadByPath: (String) -> Unit
         ) {
             if (context == null) return
-            for (dep in listOf(
-                AcapelaModuleStorage.LIB_CXX,
-                AcapelaModuleStorage.LIB_LOG
-            )) {
-                val f = nativeLibFile(context, dep) ?: continue
-                runCatching { loadByPath(f.absolutePath) }
+            val cxxFile = nativeLibFile(context, AcapelaModuleStorage.LIB_CXX)
+                ?: return
+            val loaded = runCatching {
+                loadByPath(cxxFile.absolutePath)
+            }.isSuccess
+            if (loaded) {
+                recordLoadedLibrary(AcapelaModuleStorage.LIB_CXX, context)
             }
         }
 
@@ -164,11 +257,13 @@ interface AcapelaModuleProvider {
             )
             if (localClassic != null) {
                 System.load(localClassic.absolutePath)
+                recordLoadedLibrary(AcapelaModuleStorage.LIB_CLASSIC, context)
                 return
             }
             val appCtx = context.applicationContext ?: context
             runCatching { SplitCompat.install(appCtx) }
             System.loadLibrary("acattsandroid")
+            recordLoadedLibrary(AcapelaModuleStorage.LIB_CLASSIC, appCtx)
         }
 
         /**

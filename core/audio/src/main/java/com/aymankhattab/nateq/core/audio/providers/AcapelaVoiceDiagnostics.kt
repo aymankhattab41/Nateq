@@ -3489,6 +3489,9 @@ object AcapelaVoiceDiagnostics {
         )
         val load = AcapelaHostSession.ensureExtendedLibraryLoaded(context)
         sb.appendLine(
+            "- " + AcapelaModuleProvider.formatLoadedLibrariesLine(context)
+        )
+        sb.appendLine(
             "- نتيجة ensureExtendedLibraryLoaded: " +
                 "${if (load.ok) "نجاح" else "فشل"} [${load.code}] — " +
                 load.detail
@@ -4476,8 +4479,16 @@ object AcapelaVoiceDiagnostics {
                 ),
                 "Salma"
             ).exists()
+        val hasPersistedLibs =
+            AcapelaModuleProvider.hasPersistedLoadedLibraries(context)
         val withNuulAndCrash = buildString {
             append(combinedReport)
+            if (hasPersistedLibs) {
+                val libsLine =
+                    AcapelaModuleProvider.formatLoadedLibrariesLine(context)
+                append("\n\n")
+                append(libsLine)
+            }
             if (hasNuulOrSalma) {
                 append("\n\n=== [حجم $SALMA_NUUL_FILE_NAME] ===\n")
                 append(formatSalmaNuulFileSizeReport(context))

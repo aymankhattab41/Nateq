@@ -530,6 +530,10 @@ internal class AcapelaHostSession(
                         localAttempt.exceptionOrNull()!!
                     )
                 } else {
+                    AcapelaModuleProvider.recordLoadedLibrary(
+                        AcapelaModuleStorage.LIB_EXTENDED,
+                        context
+                    )
                     return verdictAfterLoad()
                 }
             }
@@ -548,6 +552,10 @@ internal class AcapelaHostSession(
                     nameAttempt.exceptionOrNull()!!
                 )
             } else {
+                AcapelaModuleProvider.recordLoadedLibrary(
+                    AcapelaModuleStorage.LIB_EXTENDED,
+                    context
+                )
                 return verdictAfterLoad()
             }
 
@@ -564,6 +572,10 @@ internal class AcapelaHostSession(
                         pathAttempt.exceptionOrNull()!!
                     )
                 } else {
+                    AcapelaModuleProvider.recordLoadedLibrary(
+                        AcapelaModuleStorage.LIB_EXTENDED,
+                        context
+                    )
                     return verdictAfterLoad()
                 }
             }
@@ -581,6 +593,10 @@ internal class AcapelaHostSession(
                         smallAttempt.exceptionOrNull()!!
                     )
                 } else {
+                    AcapelaModuleProvider.recordLoadedLibrary(
+                        AcapelaModuleStorage.LIB_CLASSIC,
+                        context
+                    )
                     return verdictAfterLoad()
                 }
             }

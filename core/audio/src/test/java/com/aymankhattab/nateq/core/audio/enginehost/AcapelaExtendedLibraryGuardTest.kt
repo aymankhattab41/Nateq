@@ -26,6 +26,8 @@ class AcapelaExtendedLibraryGuardTest {
     @After
     fun tearDown() {
         AcapelaHostSession.installLibraryLoaderForTests(null)
+        com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
+            .resetLoadedLibrariesForTesting()
     }
 
     @Test
