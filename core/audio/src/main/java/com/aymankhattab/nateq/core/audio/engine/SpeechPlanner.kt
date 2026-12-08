@@ -344,7 +344,8 @@ object SpeechPlanner {
         defaultRate: Float = 1.0f,
         defaultPitch: Float = 1.0f,
         defaultVolume: Float = 1.0f,
-        segmenter: LanguageSegmenter? = null
+        segmenter: LanguageSegmenter? = null,
+        diagnosticsEnabled: Boolean? = null
     ): List<SpeechPlanItem> {
         if (rawText.isEmpty()) return emptyList()
 
@@ -374,7 +375,7 @@ object SpeechPlanner {
         }
 
         val activeSegmenter = segmenter ?: sharedSegmenter
-        val diagnostics = runCatching {
+        val diagnostics = diagnosticsEnabled ?: runCatching {
             settings?.isLanguageDiagnosticsEnabled() ?: false
         }.getOrDefault(false)
         val multiVoiceEnabled = runCatching {

@@ -12,12 +12,14 @@ object VisibleEngines {
     private var allowedEngines: Set<String> = emptySet()
 
     fun update(filterEnabled: Boolean, engines: Set<String>?) {
-        enabled = filterEnabled
-        allowedEngines = engines
+        val next = engines
             ?.map { it.trim() }
             ?.filter { it.isNotBlank() }
             ?.toSet()
             .orEmpty()
+        if (enabled == filterEnabled && allowedEngines == next) return
+        enabled = filterEnabled
+        allowedEngines = next
     }
 
     fun setFilter(filterEnabled: Boolean, engines: Set<String>?) {

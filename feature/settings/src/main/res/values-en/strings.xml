@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.217 — Cached TTS service settings at onCreate in an immutable SettingsSnapshot updated only on preference changes, removing disk checks and filter rebuilds from onSynthesizeText
 1.6.216 — Fixed split APK signature verification outside Play Store via JarFile entry certificate matching instead of getPackageArchiveInfo for neural, vocalizer, acapela, and ocr
 1.6.215 — Reduced DEX size by pruning unused dependencies, tightening ProGuard/R8 rules for Tink and announcements while explicitly keeping JNI, Hilt, and TextToSpeechService, and adding a 5 percent DEX growth guard
 1.6.214 — Stopped building and publishing the universal APK; releases now ship single-ABI packages only (arm64-v8a and armeabi-v7a)
@@ -789,8 +790,8 @@
   • Auto-repaired uninstalled language voices to the first installed voice for that language with persistence, and prevented English segments from falling back to an Arabic voice.
   • Added per-language diagnostic report lines showing engine, saved voice, installation status, and post-repair voice.
 1.6.201 — مواءمة تخطيط الحزمة مع مسارات ini، وحسم ملف الترخيص، وعزل فشل الصوت، وتصحيح العدّ والحجب
-  • Rebuilt ini-declared voice directory trees (e.g. NLP/ and voice subdirs) at import and preflight instead of flattening, verifying every strict ini dependency before native init and avoiding VOICE_LOAD_FAILED on unresolved layouts.
-  • Stored only the matched verified 0x license file and its SHA-256 content fingerprint per voice instead of copying shared key pools, prioritizing content fingerprint first, config.yaml second, and ini name third with per-file key diagnostics.
+  • Rebuilt ini directory trees (e.g. NLP/) and verified strict dependencies before native init to prevent VOICE_LOAD_FAILED.
+  • Stored the matched 0x license and SHA-256 per voice ranked by fingerprint, config.yaml, then ini.
   • Scoped voice failure isolation strictly per voice instead of poisoning the whole Acapela service, resetting the session between diagnostic probes, and recording independent native return codes per voice.
   • Printed OK on synthesis success rather than UNKNOWN, reserving UNKNOWN strictly for failures without a code.
   • Derived expected package file counts from actual format manifests so expectedCount is never less than presentCount.

@@ -80,6 +80,21 @@ internal class SnapshotPrefs(
     /** مفاتيح طرأت عليها كتابة وتنتظر تحديث مرآة الإقلاع. */
     private val mirrorKeys = ConcurrentHashMap.newKeySet<String>()
 
+    /** مستمعو تغيّر التفضيلات في الذاكرة (محلياً وعبر IPC). */
+    private val listeners =
+        java.util.concurrent.CopyOnWriteArraySet<
+            SharedPreferences.OnSharedPreferenceChangeListener
+        >()
+
+    private fun notifyListeners(changedKeys: Collection<String?>) {
+        if (changedKeys.isEmpty() || listeners.isEmpty()) return
+        changedKeys.distinct().forEach { key ->
+            listeners.forEach { listener ->
+                runCatching { listener.onSharedPreferenceChanged(this, key) }
+            }
+        }
+    }
+
     fun drainMirrorKeys(): Set<String> = synchronized(this) {
         val drained = mirrorKeys.toSet()
         mirrorKeys.clear()
@@ -101,6 +116,7 @@ internal class SnapshotPrefs(
                 return@OnSharedPreferenceChangeListener
             }
             snapshot = snapshotOf(delegate.all)
+            notifyListeners(listOf(key))
         }
 
     init {
@@ -130,7 +146,13 @@ internal class SnapshotPrefs(
             revision = newRevision
         }
         if (pendingLocalWrites.isEmpty()) {
-            snapshot = snapshotOf(values)
+            val prev = snapshot
+            val next = snapshotOf(values)
+            snapshot = next
+            val diff = (prev.keys + next.keys).filter { k ->
+                prev[k] != next[k]
+            }
+            notifyListeners(diff)
             return
         }
         val currentStamp = stampProvider()
@@ -144,7 +166,11 @@ internal class SnapshotPrefs(
                 else -> merged[key] = pending.value
             }
         }
-        snapshot = snapshotOf(merged)
+        val prev = snapshot
+        val next = snapshotOf(merged)
+        snapshot = next
+        val diff = (prev.keys + next.keys).filter { k -> prev[k] != next[k] }
+        notifyListeners(diff)
     }
 
     /**
@@ -163,7 +189,11 @@ internal class SnapshotPrefs(
             )
         }
         pendingLocalWrites.clear()
-        snapshot = snapshotOf(newDelegate.all)
+        val prev = snapshot
+        val next = snapshotOf(newDelegate.all)
+        snapshot = next
+        val diff = (prev.keys + next.keys).filter { k -> prev[k] != next[k] }
+        notifyListeners(diff)
     }
 
     /**
@@ -175,24 +205,32 @@ internal class SnapshotPrefs(
         removals: List<String>,
         puts: Map<String, Any?>
     ) {
+        val changedKeys = LinkedHashSet<String?>()
         synchronized(this) {
             if (clearFirst) {
                 snapshot.keys.toList().forEach { mirrorKeys.add(it) }
                 snapshot.clear()
+                changedKeys.add(null)
             }
             removals.forEach { key ->
+                val hadKey = snapshot.containsKey(key)
                 snapshot.remove(key)
                 mirrorKeys.add(key)
+                if (hadKey) changedKeys.add(key)
             }
             puts.forEach { (key, value) ->
+                val old = snapshot[key]
                 if (value == null) {
                     snapshot.remove(key)
+                    if (old != null) changedKeys.add(key)
                 } else {
                     snapshot[key] = value
+                    if (old != value) changedKeys.add(key)
                 }
                 mirrorKeys.add(key)
             }
         }
+        notifyListeners(changedKeys)
     }
 
     /** تطبيق التغييرات الجزئية القادمة من العملية الأخرى. */
@@ -201,22 +239,28 @@ internal class SnapshotPrefs(
         cleared: Boolean,
         newRevision: Long
     ) {
+        val changedKeys = LinkedHashSet<String?>()
         synchronized(this) {
             if (newRevision < revision) return
             revision = newRevision
             if (cleared) {
                 snapshot.keys.toList().forEach { mirrorKeys.add(it) }
                 snapshot.clear()
+                changedKeys.add(null)
             }
             changes.forEach { (key, value) ->
+                val old = snapshot[key]
                 if (value == null) {
                     snapshot.remove(key)
+                    if (old != null) changedKeys.add(key)
                 } else {
                     snapshot[key] = value
+                    if (old != value) changedKeys.add(key)
                 }
                 mirrorKeys.add(key)
             }
         }
+        notifyListeners(changedKeys)
     }
 
     override fun getAll(): MutableMap<String, *> = HashMap(snapshot)
@@ -262,11 +306,15 @@ internal class SnapshotPrefs(
 
     override fun registerOnSharedPreferenceChangeListener(
         listener: SharedPreferences.OnSharedPreferenceChangeListener
-    ) = delegate.registerOnSharedPreferenceChangeListener(listener)
+    ) {
+        listeners.add(listener)
+    }
 
     override fun unregisterOnSharedPreferenceChangeListener(
         listener: SharedPreferences.OnSharedPreferenceChangeListener
-    ) = delegate.unregisterOnSharedPreferenceChangeListener(listener)
+    ) {
+        listeners.remove(listener)
+    }
 
     /** محرر يجمّع تعديلاته ثم يطبقها معاملة موحدة. */
     private inner class SnapshotEditor : SharedPreferences.Editor {

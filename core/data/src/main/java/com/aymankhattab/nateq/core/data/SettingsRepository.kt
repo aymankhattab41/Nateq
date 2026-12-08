@@ -28,7 +28,7 @@ import com.aymankhattab.nateq.util.VoiceIdContract
  * في أول تشغيل: يرحّل الإعدادات من الملف المشفر القديم (nateq_secure_settings)
  * إلى الملف الجديد إذا كان الملف الجديد فارغاً.
  */
-class SettingsRepository(context: Context) :
+open class SettingsRepository(context: Context) :
     SynthesisConfig,
     VoicePrefsProvider,
     LanguagePrefs,
@@ -378,6 +378,15 @@ class SettingsRepository(context: Context) :
         const val KEY_FILTER_LANGUAGES_SET = "filter_languages_set"
         const val KEY_FILTER_ENGINES_ENABLED = "filter_engines_enabled"
         const val KEY_FILTER_ENGINES_SET = "filter_engines_set"
+
+        private val LANGUAGE_FILTER_KEYS = setOf(
+            KEY_FILTER_LANGUAGES_ENABLED,
+            KEY_FILTER_LANGUAGES_SET
+        )
+        private val ENGINE_FILTER_KEYS = setOf(
+            KEY_FILTER_ENGINES_ENABLED,
+            KEY_FILTER_ENGINES_SET
+        )
         const val KEY_DICTIONARY_STANDALONE_MAX_LENGTH =
             "dictionary_standalone_max_length"
         const val KEY_DICTIONARY_CASE_INSENSITIVE =
@@ -490,14 +499,6 @@ class SettingsRepository(context: Context) :
     private var bootMirrorHandler: Handler? = null
     private val bootMirrorRunnable = Runnable {
         updateBootMirrorIfNeeded()
-        VisibleLanguages.update(
-            isLanguageFilterEnabled(),
-            getLanguageFilterSet()
-        )
-        VisibleEngines.update(
-            isEngineFilterEnabled(),
-            getEngineFilterSet()
-        )
     }
 
     /** سياق التطبيق العام لضمان عدم احتجاز سياق النشاط في المراقبين. */
@@ -801,7 +802,45 @@ class SettingsRepository(context: Context) :
     private val memoryCallerNames =
         java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    fun reload(force: Boolean = false) {
+    open fun registerOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    open fun unregisterOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    private fun updateVisibleFiltersIfRelevant(
+        changedKeys: Collection<String>?,
+        cleared: Boolean = false
+    ) {
+        val updateLang = cleared || changedKeys == null ||
+            changedKeys.any { it in LANGUAGE_FILTER_KEYS }
+        val updateEngine = cleared || changedKeys == null ||
+            changedKeys.any { it in ENGINE_FILTER_KEYS }
+        if (updateLang) {
+            runCatching {
+                VisibleLanguages.update(
+                    isLanguageFilterEnabled(),
+                    getLanguageFilterSet()
+                )
+            }
+        }
+        if (updateEngine) {
+            runCatching {
+                VisibleEngines.update(
+                    isEngineFilterEnabled(),
+                    getEngineFilterSet()
+                )
+            }
+        }
+    }
+
+    open fun reload(force: Boolean = false) {
         if (localWriteSeq.get() != flushedSeq.get()) return
         if (!force && !prefsFileChanged()) return
 
@@ -816,16 +855,7 @@ class SettingsRepository(context: Context) :
         ) {
             prefs.applyChangesFromIpc(changes, cleared, newRevision)
             refreshPrefsStamp()
-            runCatching {
-                VisibleLanguages.update(
-                    isLanguageFilterEnabled(),
-                    getLanguageFilterSet()
-                )
-                VisibleEngines.update(
-                    isEngineFilterEnabled(),
-                    getEngineFilterSet()
-                )
-            }
+            updateVisibleFiltersIfRelevant(changes.keys, cleared)
             return
         }
 
@@ -844,25 +874,20 @@ class SettingsRepository(context: Context) :
         if (fresh.isEmpty() && prefs.all.isNotEmpty()) {
             return
         }
-        if (prefs.all.minus(KEY_MIGRATED) == fresh.minus(KEY_MIGRATED)) {
+        val prevSnapshot = prefs.all
+        if (prevSnapshot.minus(KEY_MIGRATED) == fresh.minus(KEY_MIGRATED)) {
             refreshPrefsStamp()
             return
         }
         if (prefsFileStamp() != stampAtEntry) return
         if (localWriteSeq.get() != flushedSeq.get()) return
 
+        val diffKeys = (prevSnapshot.keys + fresh.keys).filter { k ->
+            prevSnapshot[k] != fresh[k]
+        }
         prefs.replaceSnapshot(fresh)
         refreshPrefsStamp()
-        runCatching {
-            VisibleLanguages.update(
-                isLanguageFilterEnabled(),
-                getLanguageFilterSet()
-            )
-            VisibleEngines.update(
-                isEngineFilterEnabled(),
-                getEngineFilterSet()
-            )
-        }
+        updateVisibleFiltersIfRelevant(diffKeys)
     }
 
     /** ينتظر اكتمال أي إعادة تحميل معلّقة على [reloadExecutor] (أداة
@@ -885,16 +910,7 @@ class SettingsRepository(context: Context) :
             (prefs as? SnapshotPrefs)?.drainMirrorKeys()
         }.getOrNull()
         scheduleBootMirrorUpdate(mirrorKeys ?: emptyList())
-        runCatching {
-            VisibleLanguages.update(
-                isLanguageFilterEnabled(),
-                getLanguageFilterSet()
-            )
-            VisibleEngines.update(
-                isEngineFilterEnabled(),
-                getEngineFilterSet()
-            )
-        }
+        updateVisibleFiltersIfRelevant(mirrorKeys)
         runCatching {
             appContext.contentResolver.notifyChange(
                 SettingsChangeProvider.uri(), null
@@ -3922,7 +3938,7 @@ class SettingsRepository(context: Context) :
             .apply()
     }
 
-    fun getReadMoreAllowedPackages(): Set<String> {
+    open fun getReadMoreAllowedPackages(): Set<String> {
         val defaultSet = setOf(
             "com.whatsapp",
             "com.whatsapp.w4b",
@@ -4026,7 +4042,7 @@ class SettingsRepository(context: Context) :
             .apply()
     }
 
-    fun isFallbackVoiceSpokenAlertEnabled(): Boolean =
+    open fun isFallbackVoiceSpokenAlertEnabled(): Boolean =
         prefs.getBoolean(KEY_FALLBACK_VOICE_SPOKEN_ALERT, true)
 
     fun setFallbackVoiceSpokenAlertEnabled(enabled: Boolean) {

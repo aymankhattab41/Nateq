@@ -14,12 +14,14 @@ object VisibleLanguages {
     private var allowedLanguages: Set<String> = emptySet()
 
     fun update(filterEnabled: Boolean, languages: Set<String>?) {
-        enabled = filterEnabled
-        allowedLanguages = languages
+        val next = languages
             ?.map { normalize(it) }
             ?.filter { it.isNotBlank() }
             ?.toSet()
             .orEmpty()
+        if (enabled == filterEnabled && allowedLanguages == next) return
+        enabled = filterEnabled
+        allowedLanguages = next
     }
 
     fun setFilter(filterEnabled: Boolean, languages: Set<String>?) {

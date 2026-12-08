@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.media.AudioFormat
 import android.os.Build
 import android.os.SystemClock
@@ -122,6 +123,10 @@ class NateqTtsService : TextToSpeechService() {
 
     companion object {
         private const val TAG = "NATEQ_TTS"
+
+        @Volatile
+        internal var testSettingsFactory:
+            ((Context) -> SettingsRepository)? = null
 
         /** مدة صلاحية ذاكرة اكتشاف اللغات (ساعة، بند 16.3) — لا يُسبر كل محرك
          *  داخل الجلسة الطويلة إلا عند الحاجة؛ الاكتشاف يبقى مضموناً عند كل
@@ -286,6 +291,38 @@ class NateqTtsService : TextToSpeechService() {
 
 
     private lateinit var settings: SettingsRepository
+    @Volatile
+    private var settingsSnapshot: SettingsSnapshot = SettingsSnapshot()
+    @Volatile
+    private var snapshotInitialized = false
+
+    private val preferenceChangeListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            onSettingsPreferenceChanged(key)
+        }
+
+    private fun onSettingsPreferenceChanged(key: String?) {
+        if (!::settings.isInitialized) return
+        val next = SettingsSnapshot.from(settings)
+        settingsSnapshot = next
+        if (key == null || key in SettingsSnapshot.LANGUAGE_FILTER_KEYS) {
+            VisibleLanguages.update(
+                next.languageFilterEnabled,
+                next.languageFilterSet
+            )
+        }
+        if (key == null || key in SettingsSnapshot.ENGINE_FILTER_KEYS) {
+            VisibleEngines.update(
+                next.engineFilterEnabled,
+                next.engineFilterSet
+            )
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun currentSettingsSnapshotForTest(): SettingsSnapshot =
+        settingsSnapshot
+
     private lateinit var catalog: VoiceCatalog
     private lateinit var requestHandler: SynthesisRequestHandler
     private var systemVoiceProvider: SystemVoiceProvider? = null
@@ -604,7 +641,21 @@ class NateqTtsService : TextToSpeechService() {
     private var currentLanguage = arrayOf(LanguageCode.AR.tag, "", "")
 
     override fun onCreate() {
-        settings = SettingsRepository.create(applicationContext)
+        settings = testSettingsFactory?.invoke(applicationContext)
+            ?: SettingsRepository.create(applicationContext)
+        settingsSnapshot = SettingsSnapshot.from(settings)
+        snapshotInitialized = true
+        VisibleLanguages.update(
+            settingsSnapshot.languageFilterEnabled,
+            settingsSnapshot.languageFilterSet
+        )
+        VisibleEngines.update(
+            settingsSnapshot.engineFilterEnabled,
+            settingsSnapshot.engineFilterSet
+        )
+        settings.registerOnSharedPreferenceChangeListener(
+            preferenceChangeListener
+        )
         EngineHostClient.setContext(applicationContext)
         EngineHostClient.prewarmAllEmbeddedBindingsAsync(applicationContext)
         VoiceResolutionPolicy.init(applicationContext)
@@ -709,6 +760,13 @@ class NateqTtsService : TextToSpeechService() {
         // إلغاء كل العمليات اللاتزامنية المعلّقة للخدمة حتى لا تتسرب مع عمر
         // عملية المحرك، ثم إغلاق النطق الجاري إن وُجد.
         activeJob?.cancel()
+        if (::settings.isInitialized) {
+            runCatching {
+                settings.unregisterOnSharedPreferenceChangeListener(
+                    preferenceChangeListener
+                )
+            }
+        }
         runCatching {
             contentResolver.unregisterContentObserver(settingsChangeObserver)
         }
@@ -738,7 +796,11 @@ class NateqTtsService : TextToSpeechService() {
         EmbeddedProviders.shutdownAll()
         VoiceResolutionPolicy.shutdownSystemProvider()
         runCatching { sharedCallbackDispatcher.close() }
-        super.onDestroy()
+        try {
+            super.onDestroy()
+        } catch (t: Throwable) {
+            Log.w(TAG, "super.onDestroy() threw", t)
+        }
     }
 
     override fun onIsLanguageAvailable(
@@ -936,12 +998,24 @@ class NateqTtsService : TextToSpeechService() {
         if (interruptionSensors == null) {
             interruptionSensors = InterruptionSensors(
                 shakeEnabled = {
-                    runCatching { settings.isShakeToStopEnabled() }
-                        .getOrDefault(false)
+                    if (snapshotInitialized) {
+                        settingsSnapshot.shakeToStopEnabled
+                    } else if (::settings.isInitialized) {
+                        runCatching { settings.isShakeToStopEnabled() }
+                            .getOrDefault(false)
+                    } else {
+                        false
+                    }
                 },
                 proximityEnabled = {
-                    runCatching { settings.isProximitySilenceEnabled() }
-                        .getOrDefault(false)
+                    if (snapshotInitialized) {
+                        settingsSnapshot.proximitySilenceEnabled
+                    } else if (::settings.isInitialized) {
+                        runCatching { settings.isProximitySilenceEnabled() }
+                            .getOrDefault(false)
+                    } else {
+                        false
+                    }
                 },
                 onInterrupt = { interruptSynthesis() }
             )
@@ -1041,11 +1115,10 @@ class NateqTtsService : TextToSpeechService() {
         SpeechLock.setSpeaking(applicationContext, true)
 
         // رصد الإسكات الفوري أثناء التخليق فقط حفظاً للبطارية
-        val shake = runCatching { settings.isShakeToStopEnabled() }
-            .getOrDefault(false)
-        val proximity = runCatching { settings.isProximitySilenceEnabled() }
-            .getOrDefault(false)
-        if (shake || proximity) {
+        val snapAtEntry = settingsSnapshot
+        if (snapAtEntry.shakeToStopEnabled ||
+            snapAtEntry.proximitySilenceEnabled
+        ) {
             startInterruptionMonitoring()
         }
 
@@ -1115,44 +1188,19 @@ class NateqTtsService : TextToSpeechService() {
             val executionStart = SystemClock.uptimeMillis()
             queueWaitDurationMs.set(executionStart - queueEnqueuedUptime)
             try {
-                // إعادة تحميل الإعدادات من القرص لأن `:tts`
-                // process منفصل عن عملية الإعدادات
-                // (SettingsActivity)، وSharedPreferences لا
-                // يتشارك عبر العمليات. بدون reload() تبقى
-                // القيم القديمة محشوة في الذاكرة.
-                settings.reload()
-                val expansionLevel = runCatching {
-                    settings.getAudioExpansionLevel()
-                }.getOrDefault(AudioExpansionLevels.DEFAULT)
-                // **بند V2:** الصدى مفتاحٌ مستقلّ عن الاتساع (افتراضياً
-                // مُعطَّل)، فيُقرأ كلَّ تخليقٍ بعد إعادة تحميل الإعدادات.
-                audioEffectManager.setReverbEnabled(
-                    runCatching { settings.isAudioReverbEnabled() }
-                        .getOrDefault(false)
-                )
-                // **بند V3:** فئاتُ الإعلانات التي عُطّل فيها التأثير —
-                // وتبقى قراءةُ النص الطويل (الفئة العامة) خارجَها
-                // عمداً فلا تعطيلَ لها.
+                val snap = settingsSnapshot
+                val expansionLevel = snap.audioExpansionLevel
+                audioEffectManager.setReverbEnabled(snap.audioReverbEnabled)
                 audioEffectManager.setDisabledCategories(
-                    runCatching {
-                        settings.getAudioEffectsDisabledCategories()
-                    }.getOrDefault(emptySet())
+                    snap.audioEffectsDisabledCategories
                 )
                 // الفئة تُمرَّر من AnnouncementSpeaker في PARAM_CATEGORY،
                 // وغيابُها يعني النطق العام (بلا تعطيل خاص).
                 val effectCategory = request.params?.getString(
                     AudioEffectManager.PARAM_CATEGORY
                 ).orEmpty()
-                val appProfilesOn = runCatching {
-                    settings.isAccessibilityFeatureEnabled(
-                        FeatureFlags.FEATURE_APP_PROFILES
-                    )
-                }.getOrDefault(false)
-                val contactVoicesOn = runCatching {
-                    settings.isAccessibilityFeatureEnabled(
-                        FeatureFlags.FEATURE_CONTACT_VOICES
-                    )
-                }.getOrDefault(false)
+                val appProfilesOn = snap.appProfilesEnabled
+                val contactVoicesOn = snap.contactVoicesEnabled
 
                 val targetPkg = if (appProfilesOn) {
                     AccessibilityBridge.resolveForegroundPackage()
@@ -1217,17 +1265,19 @@ class NateqTtsService : TextToSpeechService() {
                 // ع٢٩-12: توسيع «قراءة المزيد» تلقائياً قبل المعالجة الدلالية
                 var processedText = rawText
                 val startPreprocess = SystemClock.uptimeMillis()
-                val readMoreEnabled = runCatching {
-                    FeatureFlags.isActive(
-                        FeatureFlags.FEATURE_READ_MORE_EXPAND,
-                        context = applicationContext,
-                        settings = settings
-                    )
-                }.getOrDefault(false)
                 val fgPkg = AccessibilityBridge.foregroundPackage()
                 val isPkgAllowed = fgPkg != null &&
-                    settings.getReadMoreAllowedPackages().contains(fgPkg)
-                if (readMoreEnabled && isPkgAllowed) {
+                    snap.readMoreAllowedPackages.contains(fgPkg)
+                val readMoreEnabled = snap.readMoreFeatureEnabled &&
+                    isPkgAllowed &&
+                    runCatching {
+                        FeatureFlags.isActive(
+                            FeatureFlags.FEATURE_READ_MORE_EXPAND,
+                            context = applicationContext,
+                            settings = settings
+                        )
+                    }.getOrDefault(false)
+                if (readMoreEnabled) {
                     // فحص محدود داخل الرسالة المفوكسة حتى لو بلا لاحقة
                     // اقتطاع مرئية، مع احترام ميزانية الوقت ومنع الحجب.
                     val expanded = AccessibilityBridge.expandReadMore(
@@ -1271,7 +1321,7 @@ class NateqTtsService : TextToSpeechService() {
                 processedText = semanticText
                 val endPreprocess = SystemClock.uptimeMillis()
                 preprocessDurationMs.set(endPreprocess - startPreprocess)
-                val diagnostics = settings.isLanguageDiagnosticsEnabled()
+                val diagnostics = snap.languageDiagnosticsEnabled
                 Log.d(
                     TAG,
                     "[DICT] Service before=${TextLogFingerprint.describe(
@@ -1298,17 +1348,11 @@ class NateqTtsService : TextToSpeechService() {
                 val reqRate = request.getSpeechRate().toFloat()
                 val readerRate = readerRateFromPercent(reqRate)
 
-                val secondaryLanguage = runCatching {
-                    settings.getSecondaryLanguage()
-                }.getOrDefault(LanguageCode.EN.tag)
-                val numberLanguage = runCatching {
-                    settings.getNumberReadingLanguage()
-                }.getOrDefault(LanguageCode.AR.tag)
-                val emojiEnabled = runCatching {
-                    settings.isEmojiPronunciationEnabled()
-                }.getOrDefault(false)
+                val secondaryLanguage = snap.secondaryLanguage
+                val numberLanguage = snap.numberReadingLanguage
+                val emojiEnabled = snap.emojiPronunciationEnabled
 
-                val followReader = settings.isFollowReaderRateEnabled()
+                val followReader = snap.followReaderRateEnabled
                 val defaultLordRate = if (followReader) {
                     1.0f
                 } else {
@@ -1331,7 +1375,8 @@ class NateqTtsService : TextToSpeechService() {
                     emojiPronunciationEnabled = emojiEnabled,
                     settings = settings,
                     defaultRate = effectiveDefaultRate,
-                    segmenter = segmenter
+                    segmenter = segmenter,
+                    diagnosticsEnabled = diagnostics
                 )
                 val segments = if (planItems.isEmpty()) {
                     listOf(Segment(semanticText, languageTag))
@@ -1597,27 +1642,15 @@ class NateqTtsService : TextToSpeechService() {
     /** قيمة مضاعف السرعة الحالية (1.0 عند التعطيل) — مضاعف عام يضرب
      *  السرعة النهائية في مساري القارئ (الأحادي والمختلط) فوق معامل LORD. */
     private fun currentSpeechBoost(): Float {
-        val enabled = runCatching { settings.isSpeechBoostEnabled() }
-            .getOrDefault(false)
-        return if (enabled) {
-            runCatching { settings.getSpeechBoostValue() }
-                .getOrDefault(1.0f)
-        } else {
-            1.0f
-        }
+        val snap = settingsSnapshot
+        return if (snap.speechBoostEnabled) snap.speechBoostValue else 1.0f
     }
 
     /** قيمة مضاعف الصوت الحالية (1.0 عند التعطيل) — مضاعف عام يضرب
      *  مستوى الصوت النهائي في مساري القارئ ثم يُقصّ على الكامل. */
     private fun currentVolumeBoost(): Float {
-        val enabled = runCatching { settings.isVolumeBoostEnabled() }
-            .getOrDefault(false)
-        return if (enabled) {
-            runCatching { settings.getVolumeBoostValue() }
-                .getOrDefault(1.0f)
-        } else {
-            1.0f
-        }
+        val snap = settingsSnapshot
+        return if (snap.volumeBoostEnabled) snap.volumeBoostValue else 1.0f
     }
 
     /** المسار الأحادي (نص بلغةٍ واحدة) — نفس التدفق التفصيلي السابق حرفياً:
@@ -1679,7 +1712,7 @@ class NateqTtsService : TextToSpeechService() {
         // بند ١١: عند اتباع سرعة القارئ المضاعف = 1.0 صراحةً، حتى لو
         // كانت سرعة LORD المحفوظة ≠ 1.0 — كان الفرع القديم يعيد ضربها
         // فتتضاعف سرعة القارئ بصمت. خارج التفعيل يُستخدم التفضيل المحفوظ.
-        val followReader = settings.isFollowReaderRateEnabled()
+        val followReader = settingsSnapshot.followReaderRateEnabled
         val nateqMultiplier: Float = if (followReader) {
             1.0f
         } else {
@@ -1688,9 +1721,7 @@ class NateqTtsService : TextToSpeechService() {
         val userRate = computeFinalSpeechRate(
             readerRate, nateqMultiplier, 1.0f
         )
-        val dynEnabled = runCatching {
-            settings.isDynamicSpeedEnabled()
-        }.getOrDefault(false)
+        val dynEnabled = settingsSnapshot.dynamicSpeedEnabled
         val dynFactor = if (dynEnabled) {
             SpeechPlanner.dynamicSpeedFactor(
                 SpeechPlanItem(
@@ -1849,9 +1880,7 @@ class NateqTtsService : TextToSpeechService() {
                 "المحرك='${finalEngine ?: "default"}', " +
                 "الصوت='${finalVoiceName ?: voice.id}'"
         )
-        if (runCatching {
-            settings.isLanguageDiagnosticsEnabled()
-        }.getOrDefault(false)) {
+        if (settingsSnapshot.languageDiagnosticsEnabled) {
             Log.d(
                 "NateqLang",
                 "[TTS-SINGLE] " +
@@ -2355,7 +2384,7 @@ class NateqTtsService : TextToSpeechService() {
                         ).show()
                     }
                 }
-                if (settings.isFallbackVoiceSpokenAlertEnabled() &&
+                if (settingsSnapshot.fallbackVoiceSpokenAlertEnabled &&
                     sessionFallbackAlertEmitted.compareAndSet(false, true)
                 ) {
                     runCatching {
@@ -2640,9 +2669,7 @@ class NateqTtsService : TextToSpeechService() {
         effectCategory: String = ""
     ): SegmentParams? {
         val segTag = segment.languageTag
-        val multiVoiceEnabled = runCatching {
-            settings.isMultiVoiceReaderEnabled()
-        }.getOrDefault(false)
+        val multiVoiceEnabled = settingsSnapshot.multiVoiceReaderEnabled
         val effectiveRole = if (!multiVoiceEnabled &&
             (segment.role == SpeechRole.DIALOGUE ||
                 segment.role == SpeechRole.NARRATION)
@@ -2686,7 +2713,7 @@ class NateqTtsService : TextToSpeechService() {
         val convertRate = convert?.convertRate?.takeIf { it != 1.0f }
         // بند ١١: نفس قاعدة المسار الأحادي — مضاعف LORD = 1.0 عند اتباع
         // سرعة القارئ بلا استثناء (كان segRate يُضرب فيُخالف الأحادي).
-        val followReader = settings.isFollowReaderRateEnabled()
+        val followReader = settingsSnapshot.followReaderRateEnabled
         val nateqMultiplier: Float = if (followReader) {
             1.0f
         } else {
@@ -2695,9 +2722,7 @@ class NateqTtsService : TextToSpeechService() {
         val userRate = computeFinalSpeechRate(
             readerRate, nateqMultiplier, 1.0f
         )
-        val dynEnabled = runCatching {
-            settings.isDynamicSpeedEnabled()
-        }.getOrDefault(false)
+        val dynEnabled = settingsSnapshot.dynamicSpeedEnabled
         val dynFactor = if (dynEnabled) {
             SpeechPlanner.dynamicSpeedFactor(
                 SpeechPlanItem(
@@ -3004,9 +3029,7 @@ class NateqTtsService : TextToSpeechService() {
             }
         }
 
-        if (runCatching {
-            settings.isLanguageDiagnosticsEnabled()
-        }.getOrDefault(false)) {
+        if (settingsSnapshot.languageDiagnosticsEnabled) {
             Log.d(
                 "NateqLang",
                 "[TTS-SEG] " +
@@ -3374,9 +3397,7 @@ class NateqTtsService : TextToSpeechService() {
         var lastSegmentEndUptime = -1L
         var prevSegVoice: String? = null
         var prevSegLang: String? = null
-        val multiVoiceOn = runCatching {
-            settings.isMultiVoiceReaderEnabled()
-        }.getOrDefault(false)
+        val multiVoiceOn = settingsSnapshot.multiVoiceReaderEnabled
         for (segment in segments) {
             SpeechLock.heartbeat(applicationContext)
             val segStart = SystemClock.uptimeMillis()
