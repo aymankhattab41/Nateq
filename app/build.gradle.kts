@@ -36,8 +36,8 @@ android {
         minSdk = 24
         // أندرويد 17 = API 37: أحدث نسخة مثبّتة محلياً وهدف التوافق الحالي
         targetSdk = 37
-        versionCode = 10812
-        versionName = "1.6.212"
+        versionCode = 10813
+        versionName = "1.6.213"
         // ع٤٢-1: دعم كامل لمعماريتَي 64-بت (arm64-v8a) و32-بت (armeabi-v7a).
         // استخدام ndk.abiFilters مع -PtargetAbi عند بناء كل معمارية
         // يتوافق مع Dynamic Feature Module (:neural_engine) وbundleRelease.
