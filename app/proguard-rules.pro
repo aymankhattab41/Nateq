@@ -19,8 +19,9 @@
 # فيكسّر التحويل الصريح (as) المستخدم في المستقبلات بـ ClassCastException
 # في نسخة release — بقاعدة النشر القائلة: لا قواعد R8 جائرة على حقن Hilt.
 
-# إعادة العناصر إلى حزمة مسطحة فلتردد أسماء أقصر وأقل دلالة (تحسين إعاقه الفهم)
--repackageclasses ''
+# أُزيلت `-repackageclasses ''` لمنع R8 من تسطيح أسماء الأصناف المساعدة
+# واللامبدا إلى حزمة الجذر عبر base.apk ووحدة neural-engine فتتصادم
+# بأسماء قصيرة متطابقة مثل qt0/xt0 عند التحميل الديناميكي.
 
 # ============================================================
 #  قواعد keep الضرورية (كي لا ينكسر التطبيق أو اتصالات النظام)
@@ -205,13 +206,22 @@
 #  وحدة المحرك العصبي عند الطلب (:neural-engine)
 # ============================================================
 -keep class com.aymankhattab.nateq.neural.** { *; }
+-keepclassmembers class com.aymankhattab.nateq.neural.** { <init>(...); }
+-keep class com.aymankhattab.nateq.neural.**$* { *; }
+-keepnames class com.aymankhattab.nateq.neural.**
 -keep class com.microsoft.cognitiveservices.** { *; }
 -dontwarn com.microsoft.cognitiveservices.**
 -dontwarn com.azure.**
 -keep class com.aymankhattab.nateq.core.audio.enginehost.HostEngineSession { *; }
+-keepclassmembers class com.aymankhattab.nateq.core.audio.enginehost.HostEngineSession { <init>(...); }
 -keep class com.aymankhattab.nateq.core.audio.enginehost.HostResult { *; }
+-keepclassmembers class com.aymankhattab.nateq.core.audio.enginehost.HostResult { <init>(...); }
 -keep class com.aymankhattab.nateq.core.audio.enginehost.SpeakRequest { *; }
+-keepclassmembers class com.aymankhattab.nateq.core.audio.enginehost.SpeakRequest { <init>(...); }
 -keep class com.aymankhattab.nateq.core.audio.enginehost.PcmSink { *; }
+-keepclassmembers class com.aymankhattab.nateq.core.audio.enginehost.PcmSink { <init>(...); }
+-keep class com.aymankhattab.nateq.core.audio.providers.NeuralEngineSessionFactory { *; }
+-keepclassmembers class com.aymankhattab.nateq.core.audio.providers.NeuralEngineSessionFactory { <init>(...); }
 -keep class com.aymankhattab.nateq.core.audio.enginehost.HostProtocol { *; }
 -keep class com.aymankhattab.nateq.core.audio.enginehost.HostLog { *; }
 -keep class com.aymankhattab.nateq.core.audio.enginehost.HostWarmStatusRegistry { *; }

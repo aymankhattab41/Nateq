@@ -28,8 +28,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
@@ -45,6 +48,7 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
         NeuralEngineProvider.setTestStatusOverride(null)
         NeuralEngineProvider.resetCache()
         NeuralEngineStorage.baseDir(context).deleteRecursively()
+        NeuralEngineStorage.optimizedDexDir(context).deleteRecursively()
         HostCrashDiagnostics.processNameOverrideForTesting =
             "com.aymankhattab.nateq"
         HostCrashDiagnostics.logcatReaderOverrideForTesting = null
@@ -64,6 +68,7 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
         NeuralEngineProvider.setTestStatusOverride(null)
         NeuralEngineProvider.resetCache()
         NeuralEngineStorage.baseDir(context).deleteRecursively()
+        NeuralEngineStorage.optimizedDexDir(context).deleteRecursively()
         HostCrashDiagnostics.processNameOverrideForTesting = null
         HostCrashDiagnostics.logcatReaderOverrideForTesting = null
         File(context.filesDir, "host_crash").deleteRecursively()
@@ -600,5 +605,136 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
         assertTrue(stagesText.contains("MicrosoftHostSessionSrc="))
         assertTrue(stagesText.contains("MicrosoftVoiceRepositorySrc="))
         assertTrue(stagesText.contains("moduleIdentity abi processAbi="))
+    }
+
+    @Test
+    fun moduleStamp_detectsStaleModuleAndCleansWithoutTouchingVoices() {
+        val abi = NeuralEngineStorage.processAbi()
+        val fakeApk = File(context.cacheDir, "fake-stamp-$abi.apk")
+        ZipOutputStream(FileOutputStream(fakeApk)).use { zip ->
+            for (lib in NeuralEngineProvider.REQUIRED_MICROSOFT_NATIVE_LIBS
+                .take(3)
+            ) {
+                zip.putNextEntry(ZipEntry("lib/$abi/$lib"))
+                zip.write(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+                zip.closeEntry()
+            }
+            zip.putNextEntry(ZipEntry("classes.dex"))
+            zip.write(byteArrayOf(1, 2, 3, 4))
+            zip.closeEntry()
+        }
+
+        val voiceFile = File(context.filesDir, "Microsoft/Abdullah/version.txt")
+            .apply {
+                parentFile?.mkdirs()
+                writeText("12345678901")
+            }
+
+        try {
+            NeuralEngineInstaller.installApkToStorage(context, fakeApk, abi)
+            val stampFile = DynamicModuleStorage.moduleStampFile(
+                context,
+                NeuralEngineStorage.SPEC
+            )
+            assertTrue(stampFile.isFile)
+            assertTrue(NeuralEngineStorage.hasCompleteLocalModule(context))
+            assertFalse(
+                NeuralEngineInstaller.verifyOrRefreshModuleAtStartup(
+                    context,
+                    autoRedownload = false
+                )
+            )
+
+            // محاكاة ختم قديم (versionCode مختلف) + وجود dex مؤقت
+            val dexDir = NeuralEngineStorage.optimizedDexDir(context)
+                .apply { mkdirs() }
+            File(dexDir, "cached.odex").writeText("old")
+            DynamicModuleStorage.writeModuleStampToDir(
+                targetDir = NeuralEngineStorage.baseDir(context),
+                versionCode = 99999L,
+                fileName = "module.apk",
+                sizeBytes = NeuralEngineStorage.moduleApk(context).length()
+            )
+
+            val refreshed =
+                NeuralEngineInstaller.verifyOrRefreshModuleAtStartup(
+                    context,
+                    autoRedownload = false
+                )
+            assertTrue(refreshed)
+            assertFalse(NeuralEngineStorage.moduleApk(context).exists())
+            assertFalse(stampFile.exists())
+            assertFalse(NeuralEngineStorage.nativeLibDir(context).exists())
+            assertFalse(dexDir.exists())
+            assertTrue(voiceFile.isFile)
+            assertEquals("12345678901", voiceFile.readText())
+            val stages = MicrosoftStagesLog.stagesFile(context)
+                .readText(StandardCharsets.UTF_8)
+            assertTrue(stages.contains("startup moduleStamp"))
+        } finally {
+            fakeApk.delete()
+        }
+    }
+
+    private class ProvenanceFakeSession(
+        private val onInitCalled: () -> Unit
+    ) : HostEngineSession {
+        @Suppress("unused")
+        class InnerHelper(val token: Int)
+
+        override fun init(dataDir: String): HostResult {
+            onInitCalled()
+            return HostResult(ok = true)
+        }
+
+        override suspend fun speak(
+            req: SpeakRequest,
+            sink: PcmSink,
+            cancelled: AtomicBoolean
+        ): HostResult = HostResult(ok = true)
+
+        override fun stop() = Unit
+        override fun shutdown() = Unit
+    }
+
+    @Test
+    fun hostServiceInit_logsPreInitProvenanceAndDeclaredClasses() {
+        val controller = Robolectric.buildService(
+            EmbeddedEngineHostService::class.java
+        ).create()
+        val service = controller.get()
+        try {
+            val sessionsField = EmbeddedEngineHostService::class.java
+                .getDeclaredField("sessions")
+            sessionsField.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val sessions = sessionsField.get(service)
+                as ConcurrentHashMap<String, HostEngineSession>
+            var stagesDuringInit = ""
+            sessions[HostProtocol.ENGINE_MICROSOFT] = ProvenanceFakeSession {
+                stagesDuringInit = MicrosoftStagesLog.stagesFile(context)
+                    .readText(StandardCharsets.UTF_8)
+            }
+
+            val binder = IEmbeddedEngineHost.Stub.asInterface(
+                service.onBind(null)
+            )
+            val raw = binder.init(
+                HostProtocol.ENGINE_MICROSOFT,
+                "/tmp/ms",
+                false
+            )
+            assertTrue(HostProtocol.decodeResult(raw).ok)
+            assertTrue(stagesDuringInit.contains("preInit provenance class="))
+            assertTrue(stagesDuringInit.contains("codeSource="))
+            assertTrue(stagesDuringInit.contains("classLoader="))
+            assertTrue(stagesDuringInit.contains("InnerHelper"))
+            assertTrue(
+                stagesDuringInit.contains("NeuralEngineSessionFactory=")
+            )
+            assertTrue(stagesDuringInit.contains("HostResult="))
+        } finally {
+            controller.destroy()
+        }
     }
 }

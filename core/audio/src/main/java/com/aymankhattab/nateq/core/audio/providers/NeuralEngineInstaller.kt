@@ -2,6 +2,7 @@ package com.aymankhattab.nateq.core.audio.providers
 
 import android.app.Activity
 import android.content.Context
+import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import java.io.File
 
 /**
@@ -69,5 +70,53 @@ object NeuralEngineInstaller {
         abi: String = NeuralEngineStorage.processAbi()
     ) {
         delegate.installApkToStorage(context, apkFile, abi)
+    }
+
+    /**
+     * البند 5 — التحقق عند كل تشغيل من `files/neural_engine/module_stamp.txt`:
+     * إن غاب الختم أو اختلف versionCode أو حجم module.apk عن المسجل، تُحذف
+     * `module.apk` والمجلدات المشتقة منها (مع إبقاء `files/Microsoft` دون مساس)
+     * ويُعاد تنزيل الوحدة من رابط الإصدار الحالي.
+     */
+    fun verifyOrRefreshModuleAtStartup(
+        context: Context,
+        autoRedownload: Boolean = true
+    ): Boolean {
+        val appCtx = context.applicationContext ?: context
+        NeuralEngineStorage.recordStampStatus(
+            appCtx,
+            prefix = "startup moduleStamp"
+        )
+        val apk = NeuralEngineStorage.moduleApk(appCtx)
+        val libDir = File(NeuralEngineStorage.baseDir(appCtx), "lib")
+        val optDir = NeuralEngineStorage.optimizedDexDir(appCtx)
+        val hasLocalArtifacts =
+            apk.exists() || libDir.exists() || optDir.exists()
+        if (!hasLocalArtifacts) return false
+
+        if (DynamicModuleStorage.isModuleStampValid(
+                appCtx,
+                NeuralEngineStorage.SPEC
+            )
+        ) {
+            return false
+        }
+
+        MicrosoftStagesLog.recordStage(
+            appCtx,
+            "startup moduleStamp invalid/missing -> cleaning derived dirs " +
+                "(preserving files/Microsoft)"
+        )
+        DynamicModuleStorage.deleteModuleApkAndDerivedDirs(
+            appCtx,
+            NeuralEngineStorage.SPEC
+        )
+        NeuralEngineProvider.resetCache()
+        EngineHostClient.onStorageChanged()
+        EnginePicker.invalidateAfterStorageChange(appCtx)
+        if (autoRedownload && !isInstalledFromPlayStore(appCtx)) {
+            startInstall(appCtx, null)
+        }
+        return true
     }
 }

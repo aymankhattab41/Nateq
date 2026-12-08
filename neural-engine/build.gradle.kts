@@ -8,6 +8,7 @@ android {
 
     defaultConfig {
         minSdk = 24
+        proguardFiles("proguard-rules.pro")
     }
 
     buildTypes {

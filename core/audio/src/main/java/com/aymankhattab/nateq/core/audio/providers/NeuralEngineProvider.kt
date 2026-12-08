@@ -66,7 +66,8 @@ object NeuralEngineStorage {
         requiredLibs = REQUIRED_LIBS,
         displayTitleAr = "وحدة المحرك العصبي",
         confirmRequestCode = 42071,
-        requireModuleApk = true
+        requireModuleApk = true,
+        writeModuleStamp = true
     )
 
     fun baseDir(context: Context): File =
@@ -88,8 +89,34 @@ object NeuralEngineStorage {
         abi: String = processAbi()
     ): File = DynamicModuleStorage.nativeLibDir(context, SPEC, abi)
 
-    fun hasCompleteLocalModule(context: Context): Boolean =
-        DynamicModuleStorage.hasCompleteLocalModule(context, SPEC)
+    fun hasCompleteLocalModule(context: Context): Boolean {
+        if (!DynamicModuleStorage.hasCompleteLocalModule(context, SPEC)) {
+            return false
+        }
+        if (DynamicModuleStorage.isModuleStampValid(context, SPEC)) {
+            return true
+        }
+        recordStampStatus(context, prefix = "hasCompleteLocalModule_invalid")
+        DynamicModuleStorage.deleteModuleApkAndDerivedDirs(context, SPEC)
+        return false
+    }
+
+    internal fun recordStampStatus(
+        context: Context,
+        prefix: String = "moduleStampCheck"
+    ) {
+        val appVer = DynamicModuleStorage.currentAppVersionCode(context)
+        val apk = moduleApk(context)
+        val stamp = DynamicModuleStorage.readModuleStamp(context, SPEC)
+        val stampSummary = stamp?.rawText?.replace("\n", "; ") ?: "(missing)"
+        val size = if (apk.isFile) apk.length() else -1L
+        val mod = if (apk.isFile) apk.lastModified() else -1L
+        MicrosoftStagesLog.recordStage(
+            context,
+            "$prefix appVersionCode=$appVer stamp=[$stampSummary] " +
+                "moduleApkSize=$size lastModified=$mod"
+        )
+    }
 }
 
 /**
@@ -209,6 +236,10 @@ interface NeuralEngineProvider {
             MicrosoftStagesLog.recordStage(
                 appCtx,
                 "before NeuralEngineProvider.createSession"
+            )
+            NeuralEngineStorage.recordStampStatus(
+                appCtx,
+                prefix = "createSession moduleStamp"
             )
             runCatching { SplitCompat.install(appCtx) }
 

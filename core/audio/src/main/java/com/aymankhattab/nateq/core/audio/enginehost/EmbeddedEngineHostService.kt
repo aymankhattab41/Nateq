@@ -2,6 +2,7 @@ package com.aymankhattab.nateq.core.audio.enginehost
 
 import android.app.Service
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
@@ -16,6 +17,7 @@ import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
 import com.aymankhattab.nateq.core.audio.providers.NativeLibLoadResult
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineSessionFactory
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import java.io.File
 import java.io.FileOutputStream
@@ -247,12 +249,96 @@ class EmbeddedEngineHostService : Service() {
         private fun initSessionAfterLibs(id: String, dir: String): HostResult {
             val session = sessionFor(id)
                 ?: return unavailableHostResult(id)
+            if (id == HostProtocol.ENGINE_MICROSOFT) {
+                logPreInitClassProvenance(
+                    context = this@EmbeddedEngineHostService,
+                    session = session
+                )
+            }
             HostProtocol.writeMarker(
                 filesDir,
                 id,
                 buildInitMarkerDetail(id, dir, "session.init")
             )
             return session.init(dir)
+        }
+
+        private fun logPreInitClassProvenance(
+            context: Context,
+            session: HostEngineSession
+        ) {
+            val cls = session.javaClass
+            val sessionSrc = cls.protectionDomain?.codeSource?.location
+                ?.toString() ?: "unknown"
+            val sessionLoader = cls.classLoader?.toString() ?: "null"
+            val sessionCtors = formatDeclaredConstructors(cls)
+            MicrosoftStagesLog.recordStage(
+                context,
+                "preInit provenance class=${cls.name} " +
+                    "codeSource=$sessionSrc classLoader=$sessionLoader " +
+                    "ctors=[$sessionCtors]"
+            )
+
+            val declaredList = cls.declaredClasses
+            MicrosoftStagesLog.recordStage(
+                context,
+                "preInit declaredClasses count=${declaredList.size}"
+            )
+            var anyDeclaredOutsideModule = false
+            for (declared in declaredList) {
+                val dSrc = declared.protectionDomain?.codeSource?.location
+                    ?.toString() ?: "unknown"
+                val dLoader = declared.classLoader?.toString() ?: "null"
+                val dCtors = formatDeclaredConstructors(declared)
+                if (dSrc.contains("base.apk")) {
+                    anyDeclaredOutsideModule = true
+                }
+                MicrosoftStagesLog.recordStage(
+                    context,
+                    "preInit declaredClass=${declared.name} " +
+                        "codeSource=$dSrc classLoader=$dLoader ctors=[$dCtors]"
+                )
+            }
+
+            val factorySrc = NeuralEngineSessionFactory::class.java
+                .protectionDomain?.codeSource?.location?.toString()
+                ?: "unknown"
+            val hostResultSrc = HostResult::class.java
+                .protectionDomain?.codeSource?.location?.toString()
+                ?: "unknown"
+            val sessionFromModuleApk = sessionSrc.contains("module.apk") &&
+                !sessionSrc.contains("base.apk")
+            val boundaryFromBaseApk = factorySrc.contains("base.apk") &&
+                hostResultSrc.contains("base.apk")
+            val inBaseLoader = runCatching {
+                Class.forName(
+                    "com.aymankhattab.nateq.neural.MicrosoftHostSession",
+                    false,
+                    EmbeddedEngineHostService::class.java.classLoader
+                )
+                true
+            }.getOrDefault(false)
+            MicrosoftStagesLog.recordStage(
+                context,
+                "preInit boundarySources " +
+                    "NeuralEngineSessionFactory=$factorySrc " +
+                    "HostResult=$hostResultSrc " +
+                    "sessionFromModuleApk=$sessionFromModuleApk " +
+                    "boundaryFromBaseApk=$boundaryFromBaseApk " +
+                    "anyDeclaredInBaseApk=$anyDeclaredOutsideModule " +
+                    "inBaseClassLoader=$inBaseLoader"
+            )
+        }
+
+        private fun formatDeclaredConstructors(cls: Class<*>): String {
+            return runCatching {
+                cls.declaredConstructors.joinToString("; ") { ctor ->
+                    val params = ctor.parameterTypes.joinToString(",") { p ->
+                        p.name
+                    }
+                    "${ctor.name}($params)"
+                }
+            }.getOrDefault("err")
         }
 
         private fun unavailableHostResult(id: String): HostResult = when {

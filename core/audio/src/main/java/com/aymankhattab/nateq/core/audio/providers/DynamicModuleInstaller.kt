@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import androidx.core.content.pm.PackageInfoCompat
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
 import com.aymankhattab.nateq.core.common.AppDispatchers
 import com.aymankhattab.nateq.core.data.UpdateChecker
@@ -33,6 +34,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
@@ -55,7 +60,16 @@ data class DynamicModuleSpec(
     val displayTitleAr: String,
     val confirmRequestCode: Int,
     val requireModuleApk: Boolean = true,
-    val tempSubDirName: String = "${storageDirName}_dl_tmp"
+    val tempSubDirName: String = "${storageDirName}_dl_tmp",
+    val writeModuleStamp: Boolean = false
+)
+
+data class ModuleStamp(
+    val versionCode: Long,
+    val fileName: String,
+    val sizeBytes: Long,
+    val downloadedAt: String,
+    val rawText: String
 )
 
 /**
@@ -63,6 +77,7 @@ data class DynamicModuleSpec(
  */
 object DynamicModuleStorage {
     const val MODULE_APK_NAME = "module.apk"
+    const val MODULE_STAMP_FILE_NAME = "module_stamp.txt"
 
     private fun appFilesRoot(context: Context): File =
         context.applicationContext?.filesDir ?: context.filesDir
@@ -84,6 +99,110 @@ object DynamicModuleStorage {
         val cache = context.applicationContext?.codeCacheDir
             ?: context.codeCacheDir
         return File(cache, dirName)
+    }
+
+    fun moduleStampFile(context: Context, spec: DynamicModuleSpec): File =
+        File(baseDir(context, spec), MODULE_STAMP_FILE_NAME)
+
+    fun currentAppVersionCode(context: Context): Long {
+        return runCatching {
+            val app = context.applicationContext ?: context
+            val info = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ) {
+                app.packageManager.getPackageInfo(
+                    app.packageName,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                app.packageManager.getPackageInfo(app.packageName, 0)
+            }
+            PackageInfoCompat.getLongVersionCode(info)
+        }.getOrDefault(-1L)
+    }
+
+    internal fun writeModuleStampToDir(
+        targetDir: File,
+        versionCode: Long,
+        fileName: String,
+        sizeBytes: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): File {
+        val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+            .format(Date(nowMs))
+        val text = buildString {
+            appendLine("versionCode=$versionCode")
+            appendLine("fileName=$fileName")
+            appendLine("sizeBytes=$sizeBytes")
+            appendLine("downloadedAt=$dateStr")
+            appendLine("downloadedAtMs=$nowMs")
+        }
+        targetDir.mkdirs()
+        val stampFile = File(targetDir, MODULE_STAMP_FILE_NAME)
+        stampFile.writeText(text, StandardCharsets.UTF_8)
+        return stampFile
+    }
+
+    fun readModuleStamp(
+        context: Context,
+        spec: DynamicModuleSpec
+    ): ModuleStamp? {
+        val f = moduleStampFile(context, spec)
+        if (!f.isFile || f.length() <= 0L) return null
+        val raw = runCatching {
+            f.readText(StandardCharsets.UTF_8).trim()
+        }.getOrNull() ?: return null
+        val map = mutableMapOf<String, String>()
+        raw.lines().forEach { line ->
+            val idx = line.indexOf('=')
+            if (idx > 0) {
+                map[line.substring(0, idx).trim()] =
+                    line.substring(idx + 1).trim()
+            }
+        }
+        val ver = map["versionCode"]?.toLongOrNull() ?: -1L
+        val name = map["fileName"].orEmpty()
+        val size = map["sizeBytes"]?.toLongOrNull() ?: -1L
+        val date = map["downloadedAt"].orEmpty()
+        if (ver < 0L || size <= 0L) return null
+        return ModuleStamp(
+            versionCode = ver,
+            fileName = name,
+            sizeBytes = size,
+            downloadedAt = date,
+            rawText = raw
+        )
+    }
+
+    fun isModuleStampValid(
+        context: Context,
+        spec: DynamicModuleSpec
+    ): Boolean {
+        val apk = moduleApk(context, spec)
+        if (!apk.isFile || apk.length() <= 0L) return false
+        val stamp = readModuleStamp(context, spec) ?: return false
+        val appVer = currentAppVersionCode(context)
+        if (appVer >= 0L && stamp.versionCode != appVer) return false
+        return stamp.sizeBytes == apk.length()
+    }
+
+    /**
+     * حذف `module.apk` والمجلدات المشتقة منه (dex المؤقت ومجلد المكتبات
+     * المستخرجة والختم) دون المساس بمجلدات الأصوات في `files/Microsoft`.
+     */
+    fun deleteModuleApkAndDerivedDirs(
+        context: Context,
+        spec: DynamicModuleSpec
+    ) {
+        runCatching { moduleApk(context, spec).delete() }
+        runCatching { moduleStampFile(context, spec).delete() }
+        runCatching { File(baseDir(context, spec), "lib").deleteRecursively() }
+        runCatching { stagingDir(context, spec).deleteRecursively() }
+        runCatching { backupDir(context, spec).deleteRecursively() }
+        optimizedDexDir(context, spec)?.let { dir ->
+            runCatching { dir.deleteRecursively() }
+        }
     }
 
     fun processAbi(): String =
@@ -683,6 +802,16 @@ class DynamicModuleInstaller(
             val stagedApk = File(staging, DynamicModuleStorage.MODULE_APK_NAME)
             apkFile.copyTo(stagedApk, overwrite = true)
             stagedApk.setReadOnly()
+            if (spec.writeModuleStamp) {
+                DynamicModuleStorage.writeModuleStampToDir(
+                    targetDir = staging,
+                    versionCode = DynamicModuleStorage.currentAppVersionCode(
+                        context
+                    ),
+                    fileName = apkFile.name,
+                    sizeBytes = stagedApk.length()
+                )
+            }
         }
 
         val targetDir = DynamicModuleStorage.baseDir(context, spec)

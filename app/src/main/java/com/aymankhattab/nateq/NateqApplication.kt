@@ -18,6 +18,7 @@ import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
 import com.aymankhattab.nateq.core.audio.providers.AcapelaSalmaRepairer
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceManifest
 import com.aymankhattab.nateq.core.audio.providers.EnginePicker
+import com.aymankhattab.nateq.core.audio.providers.NeuralEngineInstaller
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleRecovery
 import com.aymankhattab.nateq.core.common.AppDispatchers
 import com.aymankhattab.nateq.core.data.LegacySherpaMigrator
@@ -88,6 +89,13 @@ class NateqApplication : Application(), AnnouncementAppContext {
                     )
                 }.onFailure { t ->
                     Log.e("NATEQ_APP", "تعذر إصلاح أصول سلمى عند البدء", t)
+                }
+                runCatching {
+                    NeuralEngineInstaller.verifyOrRefreshModuleAtStartup(
+                        this@NateqApplication
+                    )
+                }.onFailure { t ->
+                    Log.e("NATEQ_APP", "تعذر فحص ختم وحدة مايكروسوفت", t)
                 }
                 VoiceReadinessCoordinator.prepareActiveVoices(
                     this@NateqApplication
