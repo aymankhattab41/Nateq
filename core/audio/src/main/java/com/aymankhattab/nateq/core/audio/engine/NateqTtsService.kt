@@ -128,10 +128,9 @@ class NateqTtsService : TextToSpeechService() {
         internal var testSettingsFactory:
             ((Context) -> SettingsRepository)? = null
 
-        /** مدة صلاحية ذاكرة اكتشاف اللغات (ساعة، بند 16.3) — لا يُسبر كل محرك
-         *  داخل الجلسة الطويلة إلا عند الحاجة؛ الاكتشاف يبقى مضموناً عند كل
-         *  إنشاء لعملية :tts التي تُقتل بين الجلسات غالباً. */
-        private const val DISCOVERY_TTL_MS = 60 * 60 * 1000L
+        /** مدة صلاحية الكتالوج المخزّن (24 ساعة، بند 8) — يُبطَل فقط عند بث
+         *  تثبيت/إزالة/استبدال محرك نطق، ولا يُعاد ربط المحركات الشامل. */
+        internal const val DISCOVERY_TTL_MS = 24 * 60 * 60 * 1000L
 
         /** بند 31: مهلة التهدئة لمنع إطلاق الاكتشاف
          *  المتكرر من نداءات النظام. */
@@ -507,25 +506,77 @@ class NateqTtsService : TextToSpeechService() {
     private val packageEventsReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val action = intent.action ?: return
-            if (action == Intent.ACTION_PACKAGE_ADDED ||
-                action == Intent.ACTION_PACKAGE_REMOVED ||
-                action == Intent.ACTION_PACKAGE_CHANGED
+            if (action != Intent.ACTION_PACKAGE_ADDED &&
+                action != Intent.ACTION_PACKAGE_REMOVED &&
+                action != Intent.ACTION_PACKAGE_REPLACED
             ) {
-                if (::catalog.isInitialized) {
-                    catalog.invalidateDiscovery()
-                    // إعادة اكتشافٍ خلفية فور تغيّر مكوِّن صناعي: اللغات
-                    // الجديدة تصير متاحةً في الاستعلام التالي بلا انتظار.
-                    if (action != Intent.ACTION_PACKAGE_CHANGED ||
-                        EnginePicker.installedEnginePackages(
-                            context
-                        ).isNotEmpty()
-                    ) {
-                        refreshDiscoveryIfNeeded()
+                return
+            }
+            val pkg = intent.data?.schemeSpecificPart
+                ?.takeIf { it.isNotBlank() }
+                ?: return
+            if (pkg == context.packageName) return
+            if (action == Intent.ACTION_PACKAGE_REMOVED &&
+                intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            ) {
+                return
+            }
+            val catalogRef = if (::catalog.isInitialized) catalog else null
+            val isTtsEngine = if (action == Intent.ACTION_PACKAGE_REMOVED) {
+                VoiceCatalog.isKnownOrCachedEnginePackage(
+                    context,
+                    pkg,
+                    catalogRef
+                ) || EnginePicker.containsKnownSystemEngine(pkg)
+            } else {
+                EnginePicker.isTtsEnginePackage(context, pkg) ||
+                    VoiceCatalog.isKnownOrCachedEnginePackage(
+                        context,
+                        pkg,
+                        catalogRef
+                    )
+            }
+            if (!isTtsEngine) return
+
+            EnginePicker.invalidateCache()
+            VoiceCatalog.invalidateEnginePackageCache(context, pkg, catalogRef)
+            val targetCatalog = catalogRef ?: return
+            targetCatalog.invalidateDiscovery()
+            if (action == Intent.ACTION_PACKAGE_ADDED ||
+                action == Intent.ACTION_PACKAGE_REPLACED
+            ) {
+                discoveryJob?.cancel()
+                discoveryJob = serviceScope.launch(AppDispatchers.io) {
+                    runCatching {
+                        VoiceCatalog.discoverSingleEngineAndUpdateCatalog(
+                            context = applicationContext,
+                            enginePackage = pkg,
+                            catalog = targetCatalog,
+                            forceRefresh = true
+                        )
                     }
                 }
             }
         }
     }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun handlePackageBroadcastForTesting(
+        context: Context,
+        intent: Intent
+    ) {
+        packageEventsReceiver.onReceive(context, intent)
+    }
+
+    @Volatile
+    internal var lastOnGetVoicesDurationNs: Long = 0L
+        private set
+
+    @Volatile
+    internal var onGetVoicesCallCount: Int = 0
+        private set
+
+    internal var onGetVoicesLogPrinter: ((String) -> Unit)? = null
 
     @Volatile private var interruptedBySensor = false
 
@@ -736,7 +787,7 @@ class NateqTtsService : TextToSpeechService() {
         val packageFilter = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
             addAction(Intent.ACTION_PACKAGE_REMOVED)
-            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
             addDataScheme("package")
         }
         ContextCompat.registerReceiver(
@@ -811,7 +862,13 @@ class NateqTtsService : TextToSpeechService() {
         Log.d(TAG,
             "onIsLanguageAvailable() lang=$lang" +
             " country=$country variant=$variant")
-        refreshDiscoveryIfNeeded()
+        if (!catalog.hasDiscoveredData()) {
+            VoiceCatalog.loadCachedDiscoverySync(
+                applicationContext,
+                catalog,
+                DISCOVERY_TTL_MS
+            )
+        }
         if (lang.isNullOrBlank()) return TextToSpeech.LANG_NOT_SUPPORTED
 
         val normLang = normalizeLanguageCode(lang)
@@ -837,6 +894,13 @@ class NateqTtsService : TextToSpeechService() {
         }
         return TextToSpeech.LANG_NOT_SUPPORTED
     }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun queryLanguageAvailabilityForTesting(
+        lang: String?,
+        country: String?,
+        variant: String?
+    ): Int = onIsLanguageAvailable(lang, country, variant)
 
     override fun onGetLanguage(): Array<String> {
         val curr = currentLanguage
@@ -903,17 +967,42 @@ class NateqTtsService : TextToSpeechService() {
     // =====================================================
 
     override fun onGetVoices(): MutableList<Voice> {
+        val startNs = System.nanoTime()
         Log.d(TAG, "onGetVoices() CALLED")
-        refreshDiscoveryIfNeeded()
+        if (!catalog.hasDiscoveredData()) {
+            VoiceCatalog.loadCachedDiscoverySync(
+                applicationContext,
+                catalog,
+                DISCOVERY_TTL_MS
+            )
+        }
         val voices = catalog.supportedVoices().filter { voice ->
             val lang = voice.locale?.language.orEmpty()
             VisibleLanguages.isVisible(lang) &&
                 catalog.isLanguageVisible(lang)
         }
+        val result = voices.toMutableList()
+        val elapsedNs = System.nanoTime() - startNs
+        lastOnGetVoicesDurationNs = elapsedNs
+        val callNum = ++onGetVoicesCallCount
+        val elapsedMs = elapsedNs / 1_000_000.0
+        val timingLine = String.format(
+            java.util.Locale.US,
+            "[onGetVoicesTiming] call=#%d durationMs=%.3f (%d ns) voices=%d",
+            callNum,
+            elapsedMs,
+            elapsedNs,
+            result.size
+        )
+        Log.i(TAG, timingLine)
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            println(timingLine)
+        }
+        onGetVoicesLogPrinter?.invoke(timingLine)
         Log.d(TAG,
-            "onGetVoices() returning ${voices.size} voices:" +
-            " ${voices.map { it.name }}")
-        return voices.toMutableList()
+            "onGetVoices() returning ${result.size} voices:" +
+            " ${result.map { it.name }}")
+        return result
     }
 
     override fun onIsValidVoiceName(voiceName: String?): Int {
@@ -3951,15 +4040,47 @@ class NateqTtsService : TextToSpeechService() {
     private suspend fun maybeRefreshDiscovery() {
         discoveryMutex.withLock {
             if (!catalog.needsRefresh(DISCOVERY_TTL_MS)) return
-            val discovered = runCatching {
-                VoiceCatalog.discoverAllLanguagesAcrossEngines(
-                    applicationContext
-                )
-            }.getOrDefault(emptyMap())
-            catalog.applyDiscovery(discovered)
-            Log.d(TAG,
-                "maybeRefreshDiscovery: ${discovered.size} لغة" +
-                " عبر كل المحركات المثبتة")
+            VoiceCatalog.loadCachedDiscoverySync(
+                applicationContext,
+                catalog,
+                DISCOVERY_TTL_MS
+            )
+            val configuredExternal = configuredEnginePackages()
+                .filterNot { eng ->
+                    eng in setOf(
+                        VocalizerEmbeddedVoiceProvider.PROVIDER_ID,
+                        MicrosoftEmbeddedVoiceProvider.PROVIDER_ID,
+                        AcapelaEmbeddedVoiceProvider.PROVIDER_ID
+                    ) || EnginePicker.isScreenReader(eng) ||
+                        VoiceCatalog.getCachedEngineVoices(eng) != null
+                }
+                .toSet()
+            val discovered = if (configuredExternal.isNotEmpty()) {
+                runCatching {
+                    VoiceCatalog.discoverAllLanguagesAcrossEngines(
+                        applicationContext,
+                        configuredExternal
+                    )
+                }.getOrDefault(DiscoveryResult(emptyMap()))
+            } else {
+                val hydrated = catalog.currentDiscoverySnapshot()
+                if (hydrated.isNotEmpty()) {
+                    DiscoveryResult(hydrated)
+                } else {
+                    runCatching {
+                        VoiceCatalog.discoverAllLanguagesAcrossEngines(
+                            applicationContext,
+                            emptySet()
+                        )
+                    }.getOrDefault(DiscoveryResult(emptyMap()))
+                }
+            }
+            catalog.applyDiscovery(discovered.languages)
+            Log.d(
+                TAG,
+                "maybeRefreshDiscovery: ${discovered.size} لغة " +
+                    "(probed=${configuredExternal.size})"
+            )
         }
     }
 

@@ -91,7 +91,16 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
         internal val engineProbeSemaphore =
             Semaphore(MAX_CONCURRENT_ENGINE_PROBES)
 
-        private const val ENGINE_VOICE_CACHE_TTL_MS = 10 * 60 * 1000L
+        internal const val DISCOVERY_CACHE_TTL_MS = 24 * 60 * 60 * 1000L
+
+        private const val ENGINE_VOICE_CACHE_TTL_MS = DISCOVERY_CACHE_TTL_MS
+
+        internal val totalExternalProbeCalls =
+            java.util.concurrent.atomic.AtomicInteger(0)
+
+        @androidx.annotation.VisibleForTesting
+        internal var testSingleEngineProber:
+            (suspend (Context, String) -> List<Voice>)? = null
 
         data class CachedVoiceEntry(
             val timestampMs: Long,
@@ -185,6 +194,154 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
             return null
         }
 
+        /**
+         * إبطال كاش محرك واحد وإزالة قائمة الحظر المؤقتة له فقط (عند تثبيت أو
+         * استبدال أو إزالة حزمة محرك نطق) دون لمس بقية المحركات.
+         */
+        fun invalidateEnginePackageCache(
+            context: Context,
+            enginePackage: String,
+            catalog: VoiceCatalog? = null
+        ) {
+            engineVoicesCache.remove(enginePackage)
+            engineBlacklist = engineBlacklist - enginePackage
+            runCatching {
+                context.getSharedPreferences(
+                    PREFS_VOICE_CACHE,
+                    Context.MODE_PRIVATE
+                ).edit()
+                    .remove(enginePackage)
+                    .remove("${enginePackage}_ts")
+                    .apply()
+            }
+            runCatching {
+                context.getSharedPreferences(
+                    PREFS_BLACKLIST,
+                    Context.MODE_PRIVATE
+                ).edit()
+                    .remove("${enginePackage}_reason")
+                    .remove("${enginePackage}_time")
+                    .apply()
+            }
+            catalog?.removeEnginePackage(enginePackage)
+        }
+
+        /**
+         * هل [enginePackage] معروف محلياً كمحرك نطق (في الكاش أو الكتالوج أو
+         * القرص)؟ يُستخدم مع `ACTION_PACKAGE_REMOVED` عند إزالة الحزمة.
+         */
+        fun isKnownOrCachedEnginePackage(
+            context: Context,
+            enginePackage: String?,
+            catalog: VoiceCatalog? = null
+        ): Boolean {
+            if (enginePackage.isNullOrBlank()) return false
+            if (catalog?.containsEnginePackage(enginePackage) == true) {
+                return true
+            }
+            if (engineVoicesCache.containsKey(enginePackage) ||
+                engineBlacklist.containsKey(enginePackage)
+            ) {
+                return true
+            }
+            return runCatching {
+                context.getSharedPreferences(
+                    PREFS_VOICE_CACHE,
+                    Context.MODE_PRIVATE
+                ).contains(enginePackage)
+            }.getOrDefault(false)
+        }
+
+        /**
+         * ربط TextToSpeech بمحرك واحد فقط عند الحاجة الفعلية (سؤال النظام عن
+         * محرك بعينه أو تثبيت/تحديث حزمة محرك نطق) وتحديث [catalog] بأصواته.
+         */
+        suspend fun discoverSingleEngineAndUpdateCatalog(
+            context: Context,
+            enginePackage: String,
+            catalog: VoiceCatalog,
+            forceRefresh: Boolean = true
+        ): List<Voice> {
+            if (isDiscoveryCancelled()) {
+                return getLastKnownEngineVoices(context, enginePackage)
+                    ?: emptyList()
+            }
+            if (forceRefresh) {
+                invalidateEnginePackageCache(context, enginePackage)
+            }
+            val voices = getVoicesForEngine(
+                context = context,
+                enginePackage = enginePackage,
+                forceRefresh = forceRefresh
+            )
+            val label = EnginePicker.allInstalledEngines(context)
+                .firstOrNull { it.packageName == enginePackage }
+                ?.label ?: enginePackage
+            catalog.mergeEngineDiscovery(enginePackage, label, voices)
+            return voices
+        }
+
+        /**
+         * تحميل الكتالوج المخزّن في الذاكرة والقرص والمحركات المدمجة (صلاحية
+         * 24 ساعة) دون أي ربط `TextToSpeech` خارجي — مناسب لـ onGetVoices و
+         * onIsLanguageAvailable وتهيئة الخدمة السريعة.
+         */
+        fun loadCachedDiscoverySync(
+            context: Context,
+            catalog: VoiceCatalog,
+            maxAgeMs: Long = DISCOVERY_CACHE_TTL_MS
+        ): Boolean {
+            val prefs = runCatching {
+                context.getSharedPreferences(
+                    PREFS_VOICE_CACHE,
+                    Context.MODE_PRIVATE
+                )
+            }.getOrNull() ?: return false
+            val cachedTs = prefs.getLong("discovery_catalog_ts", 0L)
+            val voicesByEngine = mutableMapOf<String, List<Voice>>()
+            val labels = mutableListOf<Pair<String, String>>()
+
+            val installed = runCatching {
+                EnginePicker.installedEngines(context)
+                    .filterNot { EnginePicker.isScreenReader(it.packageName) }
+            }.getOrDefault(emptyList())
+            for (eng in installed) {
+                labels += eng.packageName to eng.label
+                val cached = getCachedEngineVoices(eng.packageName)
+                    ?: loadEngineVoicesFromDisk(
+                        context,
+                        eng.packageName,
+                        maxAgeMs
+                    )
+                if (!cached.isNullOrEmpty()) {
+                    voicesByEngine[eng.packageName] = cached
+                }
+            }
+            if (voicesByEngine.isEmpty()) return false
+            val grouped = groupVoicesByLanguage(labels, voicesByEngine)
+            val effectiveTs = if (cachedTs > 0L) {
+                cachedTs
+            } else {
+                System.currentTimeMillis()
+            }
+            catalog.applyDiscovery(grouped, effectiveTs)
+            return true
+        }
+
+        /** تفريغ الكاش والعدادات بين الاختبارات. */
+        @androidx.annotation.VisibleForTesting
+        internal fun clearDiskVoiceCacheForTesting(context: Context) {
+            clearEngineVoicesCache()
+            testSingleEngineProber = null
+            totalExternalProbeCalls.set(0)
+            runCatching {
+                context.getSharedPreferences(
+                    PREFS_VOICE_CACHE,
+                    Context.MODE_PRIVATE
+                ).edit().clear().commit()
+            }
+        }
+
         private fun saveEngineVoicesToDisk(
             context: Context,
             enginePackage: String,
@@ -211,13 +368,15 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
                 prefs.edit()
                     .putString(enginePackage, arr.toString())
                     .putLong("${enginePackage}_ts", timestampMs)
+                    .putLong("discovery_catalog_ts", timestampMs)
                     .apply()
             }
         }
 
         private fun loadEngineVoicesFromDisk(
             context: Context,
-            enginePackage: String
+            enginePackage: String,
+            maxAgeMs: Long = Long.MAX_VALUE
         ): List<Voice>? {
             return runCatching {
                 val prefs = context.getSharedPreferences(
@@ -226,6 +385,11 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
                 val json = prefs.getString(enginePackage, null)
                     ?: return null
                 val ts = prefs.getLong("${enginePackage}_ts", 0L)
+                if (maxAgeMs < Long.MAX_VALUE &&
+                    (ts <= 0L || System.currentTimeMillis() - ts > maxAgeMs)
+                ) {
+                    return null
+                }
                 val arr = JSONArray(json)
                 val result = mutableListOf<Voice>()
                 for (i in 0 until arr.length()) {
@@ -377,6 +541,11 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
         ): List<Voice> {
             if (!forceRefresh) {
                 getCachedEngineVoices(enginePackage)?.let { return it }
+                loadEngineVoicesFromDisk(
+                    context,
+                    enginePackage,
+                    ENGINE_VOICE_CACHE_TTL_MS
+                )?.let { return it }
             }
             if (isBlacklisted(enginePackage, context)) return emptyList()
             if (enginePackage == VocalizerEmbeddedVoiceProvider.PROVIDER_ID) {
@@ -894,6 +1063,12 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
             if (simulatedTimeoutEngines.contains(enginePackage)) {
                 return null
             }
+            totalExternalProbeCalls.incrementAndGet()
+            testSingleEngineProber?.let { prober ->
+                return withTimeoutOrNull(timeoutMs) {
+                    runCatching { prober(context, enginePackage) }.getOrNull()
+                }
+            }
             return withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine<List<Voice>> { cont ->
                     var probe: TextToSpeech? = null
@@ -1113,12 +1288,70 @@ class VoiceCatalog(private val providers: List<VoiceProvider>) {
     @Volatile
     private var discoveredAtEpoch = 0L
 
+    /** هل يحمل الكتالوج بيانات اكتشاف مبنية حالياً؟ */
+    fun hasDiscoveredData(): Boolean = discoveredByLanguage != null
+
+    /** لقطة القراءة الحالية لخريطة الاكتشاف دون إطلاق ربط. */
+    internal fun currentDiscoverySnapshot():
+        Map<String, List<EngineWithVoices>> = discoveredByLanguage.orEmpty()
+
     /** يُحدّث ذاكرة الاكتشاف (يستدعيها المتصل بعد اكتشاف خلفي). */
-    fun applyDiscovery(map: Map<String, List<EngineWithVoices>>) {
+    fun applyDiscovery(
+        map: Map<String, List<EngineWithVoices>>,
+        discoveredAtMs: Long = System.currentTimeMillis()
+    ) {
         discoveredByLanguage = map
-        lastDiscoveryAtMs = System.currentTimeMillis()
+        lastDiscoveryAtMs = discoveredAtMs
         discoveredAtEpoch = storageEpoch.get()
     }
+
+    /** دمج أصوات محرك واحد في الكتالوج الحالي دون مساس ببقية المحركات. */
+    @Synchronized
+    internal fun mergeEngineDiscovery(
+        enginePackage: String,
+        engineLabel: String,
+        voices: List<Voice>
+    ) {
+        val current = discoveredByLanguage.orEmpty()
+        val mutable = linkedMapOf<String, MutableList<EngineWithVoices>>()
+        for ((lang, entries) in current) {
+            val kept = entries.filterNot { it.enginePackage == enginePackage }
+            if (kept.isNotEmpty()) {
+                mutable[lang] = kept.toMutableList()
+            }
+        }
+        if (voices.isNotEmpty()) {
+            val singleGrouped = groupVoicesByLanguage(
+                listOf(enginePackage to engineLabel),
+                mapOf(enginePackage to voices)
+            )
+            for ((lang, entries) in singleGrouped) {
+                val bucket = mutable.getOrPut(lang) { mutableListOf() }
+                bucket.addAll(entries)
+            }
+        }
+        applyDiscovery(mutable.mapValues { it.value.toList() })
+    }
+
+    /** إزالة محرك من الكتالوج (عند إزالة حزمة المحرك من النظام). */
+    @Synchronized
+    internal fun removeEnginePackage(enginePackage: String) {
+        val current = discoveredByLanguage ?: return
+        val updated = linkedMapOf<String, List<EngineWithVoices>>()
+        for ((lang, entries) in current) {
+            val kept = entries.filterNot { it.enginePackage == enginePackage }
+            if (kept.isNotEmpty()) {
+                updated[lang] = kept
+            }
+        }
+        applyDiscovery(updated)
+    }
+
+    /** هل يضم الكتالوج الحالي أصواتاً مسجلة للمحرك [enginePackage]؟ */
+    fun containsEnginePackage(enginePackage: String): Boolean =
+        discoveredByLanguage?.values?.any { list ->
+            list.any { it.enginePackage == enginePackage }
+        } == true
 
     /** هل الاكتشاف مُعدَم أو انتهت صلاحيته (بعد مرور ttlMs)؟
      *  أو تغيّر محتوى التخزين بعد بنائه (ع٢٩-9)؟ */

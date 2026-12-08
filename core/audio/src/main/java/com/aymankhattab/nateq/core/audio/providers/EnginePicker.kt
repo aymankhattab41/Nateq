@@ -80,6 +80,36 @@ object EnginePicker {
         return EngineRegistry.isScreenReader(packageName)
     }
 
+    /**
+     * التحقق السريع من كون [packageName] محرك نطق (`TTS_SERVICE`) مسجّلاً في
+     * النظام، دون إنشاء أو ربط أي مثيل [android.speech.tts.TextToSpeech].
+     */
+    fun isTtsEnginePackage(context: Context, packageName: String?): Boolean {
+        if (packageName.isNullOrBlank() ||
+            packageName == context.packageName
+        ) {
+            return false
+        }
+        if (containsKnownSystemEngine(packageName)) return true
+        val pm = context.packageManager
+        val intent = Intent("android.intent.action.TTS_SERVICE")
+            .setPackage(packageName)
+        return runCatching {
+            pm.queryIntentServices(
+                intent,
+                PackageManager.GET_META_DATA or PackageManager.MATCH_ALL
+            ).isNotEmpty()
+        }.getOrDefault(false)
+    }
+
+    /** هل [packageName] في كاش محركات النظام السابق (مفيد عند الإزالة)؟ */
+    fun containsKnownSystemEngine(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        return systemCache?.engines?.any {
+            it.packageName == packageName
+        } == true
+    }
+
     /** كل محركات TTS المثبتة في النظام (تُستعلم ديناميكياً) مع تسمياتها */
     fun allInstalledEngines(context: Context): List<InstalledEngine> {
         EngineStatusRegistry.setFilesDir(context.filesDir)
