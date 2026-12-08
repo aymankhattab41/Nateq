@@ -12,9 +12,14 @@ import androidx.annotation.VisibleForTesting
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
 import java.io.File
+import java.io.FileOutputStream
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
+import java.util.IdentityHashMap
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -32,6 +37,7 @@ object HostCrashDiagnostics {
     internal const val CRASH_LAST_FILE = "crash_last.txt"
     internal const val HOST_CRASH_DIR = "host_crash"
     internal const val MAX_BACKTRACE_LINES = 15
+    internal const val MAX_JAVA_STACK_LINES = 60
     internal const val MICROSOFT_STAGE_TAIL_LINES = 20
 
     @VisibleForTesting
@@ -97,6 +103,120 @@ object HostCrashDiagnostics {
         engineId: String
     ): String {
         return readFileTrimmed(hostCrashFileForEngine(context, engineId))
+    }
+
+    fun readAllHostCrashFilesText(context: Context): String {
+        val dir = File(context.filesDir, HOST_CRASH_DIR)
+        if (!dir.isDirectory) return ""
+        val files = dir.listFiles { f ->
+            f.isFile && f.name.endsWith(".txt", ignoreCase = true)
+        }?.sortedWith(
+            compareByDescending<File> { it.lastModified() }
+                .thenBy { it.name }
+        ).orEmpty()
+        if (files.isEmpty()) return ""
+        return buildString {
+            for (file in files) {
+                val body = readFileTrimmed(file)
+                if (body.isNotBlank()) {
+                    if (isNotEmpty()) appendLine()
+                    appendLine("=== files/$HOST_CRASH_DIR/${file.name} ===")
+                    appendLine(body)
+                }
+            }
+        }.trimEnd()
+    }
+
+    /**
+     * كتابة تقرير انهيار Java/Kotlin غير معالَج في `:engine_host` إلى
+     * `files/host_crash/host_java_<yyyyMMdd_HHmmss>.txt` مع flush و sync
+     * على واصف الملف لضمان عدم فقدانه قبل استدعاء المعالج السابق.
+     */
+    fun writeHostJavaCrashReport(
+        context: Context,
+        thread: Thread,
+        throwable: Throwable,
+        activeEngineId: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): File? {
+        val dir = File(context.filesDir, HOST_CRASH_DIR)
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+            .format(Date(nowMs))
+        val outFile = File(dir, "host_java_${stamp}.txt")
+        val content = buildHostJavaCrashText(
+            context = context,
+            thread = thread,
+            throwable = throwable,
+            activeEngineId = activeEngineId,
+            nowMs = nowMs
+        )
+        return runCatching {
+            dir.mkdirs()
+            FileOutputStream(outFile, false).use { fos ->
+                val writer = fos.bufferedWriter(StandardCharsets.UTF_8)
+                writer.write(content)
+                writer.write("\n")
+                writer.flush()
+                fos.flush()
+                fos.fd.sync()
+            }
+            outFile
+        }.onFailure { err ->
+            Log.e(TAG, "تعذر كتابة ${outFile.name}: ${err.message}")
+        }.getOrNull()
+    }
+
+    private fun buildHostJavaCrashText(
+        context: Context,
+        thread: Thread,
+        throwable: Throwable,
+        activeEngineId: String?,
+        nowMs: Long
+    ): String {
+        val causes = mutableListOf<String>()
+        val seen = Collections.newSetFromMap(
+            IdentityHashMap<Throwable, Boolean>()
+        )
+        var cur: Throwable? = throwable
+        var idx = 0
+        while (cur != null && seen.add(cur)) {
+            causes.add(
+                "  cause[$idx]: ${cur.javaClass.name}: ${cur.message}"
+            )
+            cur = cur.cause
+            idx++
+        }
+        val stackSw = StringWriter()
+        throwable.printStackTrace(PrintWriter(stackSw))
+        val stagesTail = runCatching {
+            MicrosoftStagesLog.readTailLines(
+                context,
+                MICROSOFT_STAGE_TAIL_LINES
+            )
+        }.getOrDefault("")
+        val engineLabel = activeEngineId?.takeIf { it.isNotBlank() } ?: "(none)"
+        return buildString {
+            appendLine(
+                "=== انهيار Java في مضيف المحرك [${formatTime(nowMs)}] ==="
+            )
+            appendLine("thread: ${thread.name} (id=${thread.id})")
+            appendLine("activeEngineId: $engineLabel")
+            appendLine("exceptionClass: ${throwable.javaClass.name}")
+            appendLine("exceptionMessage: ${throwable.message ?: "(null)"}")
+            appendLine("causeChain:")
+            causes.forEach { appendLine(it) }
+            appendLine("stackTrace:")
+            appendLine(stackSw.toString().trimEnd())
+            appendLine(
+                "--- آخر $MICROSOFT_STAGE_TAIL_LINES سطراً من " +
+                    "files/Microsoft/ms_stages.txt ---"
+            )
+            if (stagesTail.isNotBlank()) {
+                appendLine(stagesTail)
+            } else {
+                appendLine("(ملف ms_stages.txt غير موجود أو فارغ)")
+            }
+        }.trimEnd()
     }
 
     private fun readFileTrimmed(file: File): String {
@@ -255,7 +375,8 @@ object HostCrashDiagnostics {
     private data class DeadPidCrashFields(
         val fatalSignalLine: String?,
         val abortMessageLine: String?,
-        val backtraceLines: List<String>
+        val backtraceLines: List<String>,
+        val fatalExceptionLines: List<String> = emptyList()
     )
 
     internal fun extractDeadPidCrashReport(
@@ -336,7 +457,13 @@ object HostCrashDiagnostics {
                 low.contains("signal ")
             isCrashLine && matchesDeadPid(line)
         }
-        if (scopeLines.isEmpty()) return null
+        val fatalExceptionLines = extractDeadPidJavaCrashLines(
+            lines = lines,
+            matchesDeadPid = ::matchesDeadPid
+        )
+        if (scopeLines.isEmpty() && fatalExceptionLines.isEmpty()) {
+            return null
+        }
 
         val fatalSignalLine = scopeLines.firstOrNull { line ->
             line.contains("Fatal signal", ignoreCase = true) ||
@@ -374,7 +501,8 @@ object HostCrashDiagnostics {
 
         if (fatalSignalLine == null &&
             abortMessageLine == null &&
-            backtraceLines.isEmpty()
+            backtraceLines.isEmpty() &&
+            fatalExceptionLines.isEmpty()
         ) {
             return null
         }
@@ -382,8 +510,44 @@ object HostCrashDiagnostics {
         return DeadPidCrashFields(
             fatalSignalLine = fatalSignalLine,
             abortMessageLine = abortMessageLine,
-            backtraceLines = backtraceLines
+            backtraceLines = backtraceLines,
+            fatalExceptionLines = fatalExceptionLines
         )
+    }
+
+    private fun extractDeadPidJavaCrashLines(
+        lines: List<String>,
+        matchesDeadPid: (String) -> Boolean
+    ): List<String> {
+        val matchingIndices = mutableListOf<Int>()
+        for (idx in lines.indices) {
+            val line = lines[idx]
+            val isJavaCrash = line.contains(
+                "FATAL EXCEPTION",
+                ignoreCase = true
+            ) || line.contains("AndroidRuntime", ignoreCase = true)
+            if (isJavaCrash && matchesDeadPid(line)) {
+                matchingIndices.add(idx)
+            }
+        }
+        if (matchingIndices.isEmpty()) return emptyList()
+        val fatalStartPos = matchingIndices.indexOfLast { idx ->
+            lines[idx].contains("FATAL EXCEPTION", ignoreCase = true)
+        }
+        val slice = if (fatalStartPos >= 0) {
+            matchingIndices.subList(fatalStartPos, matchingIndices.size)
+        } else {
+            matchingIndices
+        }
+        val collected = mutableListOf<String>()
+        for (idx in slice) {
+            val cleaned = redactCrashLine(lines[idx])
+            if (cleaned.isNotEmpty()) {
+                collected.add(cleaned)
+                if (collected.size >= MAX_JAVA_STACK_LINES) break
+            }
+        }
+        return collected
     }
 
     private fun formatLegacyDeadPidSummary(
@@ -411,8 +575,18 @@ object HostCrashDiagnostics {
                 fields.backtraceLines.forEach { frame ->
                     appendLine("  $frame")
                 }
-            } else {
+            } else if (fields.fatalExceptionLines.isEmpty()) {
                 appendLine("backtrace: (لم يظهر في السجل)")
+            }
+            if (fields.fatalExceptionLines.isNotEmpty()) {
+                appendLine(
+                    "FATAL EXCEPTION / AndroidRuntime " +
+                        "(${fields.fatalExceptionLines.size} من " +
+                        "$MAX_JAVA_STACK_LINES سطر):"
+                )
+                fields.fatalExceptionLines.forEach { line ->
+                    appendLine("  $line")
+                }
             }
         }.trimEnd()
     }
@@ -478,6 +652,14 @@ object HostCrashDiagnostics {
                 bt.forEach { frame -> appendLine("  $frame") }
             } else {
                 appendLine("backtrace: (لم يظهر في السجل)")
+            }
+            val javaLines = fields?.fatalExceptionLines.orEmpty()
+            if (javaLines.isNotEmpty()) {
+                appendLine(
+                    "FATAL EXCEPTION / AndroidRuntime " +
+                        "(${javaLines.size} من $MAX_JAVA_STACK_LINES سطر):"
+                )
+                javaLines.forEach { line -> appendLine("  $line") }
             }
             appendLine(
                 "--- آخر $MICROSOFT_STAGE_TAIL_LINES سطراً من " +

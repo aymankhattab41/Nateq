@@ -2614,24 +2614,18 @@ internal object VocalizerAbiEligibility {
 
 internal fun buildMicrosoftExtraDiagnostics(ctx: Context): String {
     val sizeReport = MicrosoftModelCatalog.verifyInstalledVoiceSizesReport(ctx)
-    val crashReport = HostCrashDiagnostics.readLastCrashTextForEngine(
-        ctx,
-        MicrosoftEmbeddedVoiceProvider.PROVIDER_ID
-    )
+    val allCrashReports = HostCrashDiagnostics.readAllHostCrashFilesText(ctx)
     val stagesTail = MicrosoftStagesLog.readTailLines(ctx, 100)
     return buildString {
         if (sizeReport.isNotBlank()) {
             appendLine(sizeReport)
             appendLine()
         }
-        appendLine(
-            "--- ملف انهيار مضيف Microsoft " +
-                "(microsoft_embedded_crash_last.txt) ---"
-        )
-        if (crashReport.isNotBlank()) {
-            appendLine(crashReport)
+        appendLine("--- تقارير انهيار المضيف (files/host_crash/*.txt) ---")
+        if (allCrashReports.isNotBlank()) {
+            appendLine(allCrashReports)
         } else {
-            appendLine("(لا يوجد تقرير انهيار مسجّل في host_crash)")
+            appendLine("(لا توجد ملفات انهيار مسجّلة في files/host_crash)")
         }
         appendLine()
         appendLine(

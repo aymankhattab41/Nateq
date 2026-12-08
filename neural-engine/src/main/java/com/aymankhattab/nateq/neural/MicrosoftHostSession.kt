@@ -74,10 +74,20 @@ class MicrosoftHostSession(
     private val modelNameCache = ConcurrentHashMap<String, String>()
 
     override fun init(dataDir: String): HostResult {
+        MicrosoftStagesLog.recordStage(context, "init entered dir=$dataDir")
         NeuralEngineWarmState.registerTrimListener { trimResources() }
+        MicrosoftStagesLog.recordStage(
+            context,
+            "init after NeuralEngineWarmState.registerTrimListener"
+        )
         val dir = File(dataDir)
         baseDataDir = dir
         val currentRev = MicrosoftVoiceRepository.getStorageRevision(context)
+        MicrosoftStagesLog.recordStage(
+            context,
+            "init after MicrosoftVoiceRepository.getStorageRevision " +
+                "rev=$currentRev"
+        )
         synchronized(sessionLock) {
             if (boundRevision != -1L && boundRevision != currentRev) {
                 closeWarmSessionLocked()
@@ -87,10 +97,15 @@ class MicrosoftHostSession(
             }
             boundRevision = currentRev
         }
+        MicrosoftStagesLog.recordStage(
+            context,
+            "init after synchronized boundRev=$boundRevision"
+        )
         HostLog.i(
             HostProtocol.ENGINE_MICROSOFT,
             "تهيئة مايكروسوفت في: $dataDir"
         )
+        MicrosoftStagesLog.recordStage(context, "init after HostLog.i")
         runCatching {
             val mismatches =
                 MicrosoftModelCatalog.compareVoiceFilesWithCatalog(
@@ -100,9 +115,15 @@ class MicrosoftHostSession(
                 )
             MicrosoftStagesLog.recordStage(
                 context,
-                "catalog size check completed mismatches=${mismatches.size}"
+                "init after catalog check mismatches=${mismatches.size}"
+            )
+        }.onFailure { err ->
+            MicrosoftStagesLog.recordStage(
+                context,
+                "init after catalog check failed=${err.javaClass.simpleName}"
             )
         }
+        MicrosoftStagesLog.recordStage(context, "init before return ok=true")
         return HostResult(ok = true)
     }
 
@@ -111,177 +132,236 @@ class MicrosoftHostSession(
         sink: PcmSink,
         cancelled: AtomicBoolean
     ): HostResult = withContext(Dispatchers.IO) {
-        if (cancelled.get()) {
-            return@withContext HostResult.failure("CANCELLED", "أُلغي الطلب")
-        }
-
-        val base = baseDataDir ?: return@withContext HostResult.failure(
-            "NOT_INITIALIZED",
-            "لم يتم تهيئة مجلد بيانات مايكروسوفت"
-        )
-
-        val voiceDir = resolveVoiceDirectory(base, req.voiceId)
-            ?: return@withContext HostResult.failure(
-                "VOICE_NOT_FOUND",
-                "تعذر العثور على مجلد الصوت: ${req.voiceId}"
-            )
-
-        val dirPath = voiceDir.absolutePath
-        val cachedLic = licenseKeyCache[dirPath]
-        val licenseKey = if (cachedLic != null && cachedLic.isNotBlank()) {
-            EnginePerformanceCounters.microsoft.licenseCacheHits
-                .incrementAndGet()
-            cachedLic
-        } else {
-            EnginePerformanceCounters.microsoft.licenseCacheMisses
-                .incrementAndGet()
-            val lic = MicrosoftLicenseExtractor.extractLicense(voiceDir)
-            if (lic.isNotBlank()) {
-                licenseKeyCache[dirPath] = lic
-            }
-            lic
-        }
-
-        if (licenseKey.isBlank()) {
-            return@withContext HostResult.failure(
-                "LICENSE_MISSING",
-                "مفتاح ترخيص النموذج مفقود في am_v5_decoder.bin"
-            )
-        }
-
-        val cachedModel = modelNameCache[dirPath]
-        val extractedModel = if (cachedModel != null) {
-            EnginePerformanceCounters.microsoft.modelNameCacheHits
-                .incrementAndGet()
-            cachedModel
-        } else {
-            EnginePerformanceCounters.microsoft.modelNameCacheMisses
-                .incrementAndGet()
-            val m = extractModelName(voiceDir)
-            if (!m.isNullOrBlank()) {
-                modelNameCache[dirPath] = m
-            }
-            m
-        }
-
-        val catalogItem = MicrosoftModelCatalog.findItemByNameOrModel(
+        MicrosoftStagesLog.recordStage(
             context,
-            req.voiceId
+            "speak entered voice=${req.voiceId}"
         )
-        val modelName = extractedModel
-            ?: catalogItem?.modelName
-            ?: req.voiceId
-        val langTag = catalogItem?.locale?.toLanguageTag()
-            ?: Regex("""\(([a-zA-Z]{2,3}-[a-zA-Z]{2,3})""")
-                .find(modelName)?.groupValues?.get(1)
-            ?: "ar-EG"
-
-        val warmKey = "$dirPath|$modelName"
-        var synthesizer: SpeechSynthesizer? = null
+        var synthResult: SpeechSynthesisResult? = null
+        var activeSynthesizerLocal: SpeechSynthesizer? = null
         var config: EmbeddedSpeechConfig? = null
         var isWarmHit = false
+        val modelName: String
+        val langTag: String
 
-        val currentRev = MicrosoftVoiceRepository.getStorageRevision(context)
-        synchronized(sessionLock) {
-            val warm = warmSession
-            if (warm != null &&
-                (boundRevision != currentRev ||
-                    (warm.lastUsedRealtimeMs > 0 &&
-                        voiceDir.lastModified() > warm.lastUsedRealtimeMs))
-            ) {
-                closeWarmSessionLocked()
-                voiceDirCache.clear()
-                licenseKeyCache.clear()
-                modelNameCache.clear()
-            }
-            boundRevision = currentRev
-
-            val freshWarm = warmSession
-            if (freshWarm != null && freshWarm.key == warmKey) {
-                EnginePerformanceCounters.microsoft.synthWarmHits
-                    .incrementAndGet()
-                synthesizer = freshWarm.synthesizer
-                config = freshWarm.config
-                isWarmHit = true
-                warmSession = freshWarm.copy(
-                    lastUsedRealtimeMs = SystemClock.elapsedRealtime()
+        try {
+            if (cancelled.get()) {
+                return@withContext HostResult.failure(
+                    "CANCELLED",
+                    "أُلغي الطلب"
                 )
-            } else {
-                EnginePerformanceCounters.microsoft.synthWarmMisses
+            }
+
+            val base = baseDataDir ?: return@withContext HostResult.failure(
+                "NOT_INITIALIZED",
+                "لم يتم تهيئة مجلد بيانات مايكروسوفت"
+            )
+
+            MicrosoftStagesLog.recordStage(
+                context,
+                "before resolveVoiceDirectory voice=${req.voiceId}"
+            )
+            val voiceDir = resolveVoiceDirectory(base, req.voiceId)
+            MicrosoftStagesLog.recordStage(
+                context,
+                "after resolveVoiceDirectory found=${voiceDir?.absolutePath}"
+            )
+            if (voiceDir == null) {
+                return@withContext HostResult.failure(
+                    "VOICE_NOT_FOUND",
+                    "تعذر العثور على مجلد الصوت: ${req.voiceId}"
+                )
+            }
+
+            val dirPath = voiceDir.absolutePath
+            MicrosoftStagesLog.recordStage(
+                context,
+                "before license extraction dir=$dirPath"
+            )
+            val cachedLic = licenseKeyCache[dirPath]
+            val licenseKey = if (cachedLic != null && cachedLic.isNotBlank()) {
+                EnginePerformanceCounters.microsoft.licenseCacheHits
                     .incrementAndGet()
-                closeWarmSessionLocked()
+                cachedLic
+            } else {
+                EnginePerformanceCounters.microsoft.licenseCacheMisses
+                    .incrementAndGet()
+                val lic = MicrosoftLicenseExtractor.extractLicense(voiceDir)
+                if (lic.isNotBlank()) {
+                    licenseKeyCache[dirPath] = lic
+                }
+                lic
+            }
+            MicrosoftStagesLog.recordStage(
+                context,
+                "after license extraction len=${licenseKey.length} " +
+                    "cached=${cachedLic != null}"
+            )
 
-                try {
-                    EnginePerformanceCounters.microsoft.engineInitCount
+            if (licenseKey.isBlank()) {
+                return@withContext HostResult.failure(
+                    "LICENSE_MISSING",
+                    "مفتاح ترخيص النموذج مفقود في am_v5_decoder.bin"
+                )
+            }
+
+            val cachedModel = modelNameCache[dirPath]
+            val extractedModel = if (cachedModel != null) {
+                EnginePerformanceCounters.microsoft.modelNameCacheHits
+                    .incrementAndGet()
+                cachedModel
+            } else {
+                EnginePerformanceCounters.microsoft.modelNameCacheMisses
+                    .incrementAndGet()
+                val m = extractModelName(voiceDir)
+                if (!m.isNullOrBlank()) {
+                    modelNameCache[dirPath] = m
+                }
+                m
+            }
+
+            MicrosoftStagesLog.recordStage(
+                context,
+                "before MicrosoftModelCatalog.findItemByNameOrModel " +
+                    "voice=${req.voiceId}"
+            )
+            val catalogItem = MicrosoftModelCatalog.findItemByNameOrModel(
+                context,
+                req.voiceId
+            )
+            MicrosoftStagesLog.recordStage(
+                context,
+                "after MicrosoftModelCatalog.findItemByNameOrModel " +
+                    "found=${catalogItem?.id}"
+            )
+            modelName = extractedModel
+                ?: catalogItem?.modelName
+                ?: req.voiceId
+            langTag = catalogItem?.locale?.toLanguageTag()
+                ?: Regex("""\(([a-zA-Z]{2,3}-[a-zA-Z]{2,3})""")
+                    .find(modelName)?.groupValues?.get(1)
+                ?: "ar-EG"
+
+            val warmKey = "$dirPath|$modelName"
+            var synthesizer: SpeechSynthesizer? = null
+
+            MicrosoftStagesLog.recordStage(context, "before getStorageRevision")
+            val currentRev =
+                MicrosoftVoiceRepository.getStorageRevision(context)
+            MicrosoftStagesLog.recordStage(
+                context,
+                "after getStorageRevision rev=$currentRev"
+            )
+            synchronized(sessionLock) {
+                val warm = warmSession
+                if (warm != null &&
+                    (boundRevision != currentRev ||
+                        (warm.lastUsedRealtimeMs > 0 &&
+                            voiceDir.lastModified() > warm.lastUsedRealtimeMs))
+                ) {
+                    closeWarmSessionLocked()
+                    voiceDirCache.clear()
+                    licenseKeyCache.clear()
+                    modelNameCache.clear()
+                }
+                boundRevision = currentRev
+
+                val freshWarm = warmSession
+                if (freshWarm != null && freshWarm.key == warmKey) {
+                    EnginePerformanceCounters.microsoft.synthWarmHits
                         .incrementAndGet()
-                    MicrosoftStagesLog.recordStage(
-                        context,
-                        "before EmbeddedSpeechConfig.fromPaths dir=$dirPath"
-                    )
-                    val newConfig = EmbeddedSpeechConfig.fromPaths(
-                        listOf(dirPath)
-                    )
-                    MicrosoftStagesLog.recordStage(
-                        context,
-                        "after EmbeddedSpeechConfig.fromPaths"
-                    )
-                    MicrosoftStagesLog.recordStage(
-                        context,
-                        "before setSpeechSynthesisVoice voice=$modelName"
-                    )
-                    newConfig.setSpeechSynthesisVoice(modelName, licenseKey)
-                    MicrosoftStagesLog.recordStage(
-                        context,
-                        "after setSpeechSynthesisVoice voice=$modelName"
-                    )
-                    newConfig.setProperty(
-                        PropertyId.SpeechServiceConnection_SynthModelKey,
-                        licenseKey
-                    )
-                    newConfig.setSpeechSynthesisOutputFormat(
-                        SpeechSynthesisOutputFormat.Raw24Khz16BitMonoPcm
-                    )
-
-                    // تمرير `null` كـ AudioConfig مقصود لعدم إخراج الصوت مرتين
-                    MicrosoftStagesLog.recordStage(
-                        context,
-                        "before SpeechSynthesizer"
-                    )
-                    val newSynth = SpeechSynthesizer(
-                        newConfig,
-                        null as AudioConfig?
-                    )
-                    MicrosoftStagesLog.recordStage(
-                        context,
-                        "after SpeechSynthesizer"
-                    )
-                    config = newConfig
-                    synthesizer = newSynth
-                    warmSession = WarmSession(
-                        key = warmKey,
-                        config = newConfig,
-                        synthesizer = newSynth,
+                    synthesizer = freshWarm.synthesizer
+                    config = freshWarm.config
+                    isWarmHit = true
+                    warmSession = freshWarm.copy(
                         lastUsedRealtimeMs = SystemClock.elapsedRealtime()
                     )
-                    NeuralEngineWarmState.noteWarmVoiceLoaded(modelName)
-                } catch (t: Throwable) {
-                    Log.e(TAG, "فشل إنشاء جلسة مايكروسوفت الدافئة", t)
-                    return@withContext HostResult.failure(
-                        "INIT_FAILED",
-                        t.message ?: "Failed to create synthesizer"
-                    )
+                } else {
+                    EnginePerformanceCounters.microsoft.synthWarmMisses
+                        .incrementAndGet()
+                    closeWarmSessionLocked()
+
+                    try {
+                        EnginePerformanceCounters.microsoft.engineInitCount
+                            .incrementAndGet()
+                        MicrosoftStagesLog.recordStage(
+                            context,
+                            "before EmbeddedSpeechConfig.fromPaths dir=$dirPath"
+                        )
+                        val newConfig = EmbeddedSpeechConfig.fromPaths(
+                            listOf(dirPath)
+                        )
+                        MicrosoftStagesLog.recordStage(
+                            context,
+                            "after EmbeddedSpeechConfig.fromPaths"
+                        )
+                        MicrosoftStagesLog.recordStage(
+                            context,
+                            "before setSpeechSynthesisVoice voice=$modelName"
+                        )
+                        newConfig.setSpeechSynthesisVoice(modelName, licenseKey)
+                        MicrosoftStagesLog.recordStage(
+                            context,
+                            "after setSpeechSynthesisVoice voice=$modelName"
+                        )
+                        newConfig.setProperty(
+                            PropertyId.SpeechServiceConnection_SynthModelKey,
+                            licenseKey
+                        )
+                        newConfig.setSpeechSynthesisOutputFormat(
+                            SpeechSynthesisOutputFormat.Raw24Khz16BitMonoPcm
+                        )
+
+                        // تمرير null كـ AudioConfig لمنع تكرار الإخراج الصوتي
+                        MicrosoftStagesLog.recordStage(
+                            context,
+                            "before SpeechSynthesizer"
+                        )
+                        val newSynth = SpeechSynthesizer(
+                            newConfig,
+                            null as AudioConfig?
+                        )
+                        MicrosoftStagesLog.recordStage(
+                            context,
+                            "after SpeechSynthesizer"
+                        )
+                        config = newConfig
+                        synthesizer = newSynth
+                        warmSession = WarmSession(
+                            key = warmKey,
+                            config = newConfig,
+                            synthesizer = newSynth,
+                            lastUsedRealtimeMs = SystemClock.elapsedRealtime()
+                        )
+                        NeuralEngineWarmState.noteWarmVoiceLoaded(modelName)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "فشل إنشاء جلسة مايكروسوفت الدافئة", t)
+                        return@withContext HostResult.failure(
+                            "INIT_FAILED",
+                            t.message ?: "Failed to create synthesizer"
+                        )
+                    }
                 }
             }
+
+            activeSynthesizerLocal = synthesizer
+                ?: return@withContext HostResult.failure(
+                    "SYNTH_UNAVAILABLE",
+                    "محرك مايكروسوفت غير متاح"
+                )
+            activeSynthesizer = activeSynthesizerLocal
+            activeSynthInUse.set(activeSynthesizerLocal)
+        } catch (t: Throwable) {
+            val fullTrace = t.stackTraceToString().trimEnd()
+            val fullText = "${t.javaClass.name}: ${t.message ?: ""}\n$fullTrace"
+            MicrosoftStagesLog.recordStage(
+                context,
+                "speak SYNC_PREP_FAILED: ${t.javaClass.name}: ${t.message}"
+            )
+            Log.e(TAG, "فشلت مقدمة النطق SYNC_PREP_FAILED", t)
+            return@withContext HostResult.failure("SYNC_PREP_FAILED", fullText)
         }
 
-        val activeSynth = synthesizer ?: return@withContext HostResult.failure(
-            "SYNTH_UNAVAILABLE",
-            "محرك مايكروسوفت غير متاح"
-        )
-        activeSynthesizer = activeSynth
-        activeSynthInUse.set(activeSynth)
-
-        var synthResult: SpeechSynthesisResult? = null
+        val activeSynth = activeSynthesizerLocal
 
         try {
             val isSsml = req.text.trimStart()

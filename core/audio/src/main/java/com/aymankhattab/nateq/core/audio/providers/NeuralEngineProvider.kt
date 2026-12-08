@@ -1,13 +1,20 @@
 package com.aymankhattab.nateq.core.audio.providers
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Process
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import androidx.core.content.pm.PackageInfoCompat
 import com.aymankhattab.nateq.core.audio.enginehost.HostEngineSession
 import com.google.android.play.core.splitcompat.SplitCompat
 import com.google.android.play.core.splitinstall.SplitInstallManagerFactory
 import dalvik.system.DexClassLoader
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * حالة تثبيت وحدة المحرك العصبي عند الطلب (`:neural-engine`).
@@ -15,6 +22,16 @@ import java.io.File
 sealed class NeuralEngineStatus {
     data object Available : NeuralEngineStatus()
     data object NotInstalled : NeuralEngineStatus()
+}
+
+/** نتيجة تحميل مكتبات وحدة المحرك العصبي الأصلية بالترتيب الصريح. */
+sealed class NativeLibLoadResult {
+    data object Success : NativeLibLoadResult()
+    data class Failed(
+        val libName: String,
+        val fullPath: String,
+        val rawError: String
+    ) : NativeLibLoadResult()
 }
 
 /**
@@ -95,12 +112,34 @@ interface NeuralEngineProvider {
         private const val CONTEXT_HOLDER_CLASS =
             "com.microsoft.cognitiveservices.speech.util.ContextHolder"
 
-        /** ترتيب تحميل مكتبات وحدة neural-engine صراحةً قبل أي نداء SDK. */
+        /**
+         * ترتيب تحميل مكتبات وحدة neural-engine صراحةً بالمسار الكامل قبل أي
+         * نداء SDK (`onnxruntime` قبل `embedded.tts.runtime` دائماً).
+         */
         internal val MICROSOFT_NATIVE_LIBS_ORDER = listOf(
             "libMicrosoft.CognitiveServices.Speech.core.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.onnxruntime.so",
             "libMicrosoft.CognitiveServices.Speech.extension." +
                 "embedded.tts.runtime.so",
+            "libMicrosoft.CognitiveServices.Speech.extension." +
+                "embedded.tts.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.silk_codec.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.telemetry.so",
+            "libMicrosoft.CognitiveServices.Speech.java.bindings.so"
+        )
+
+        private val REQUIRED_MICROSOFT_NATIVE_LIBS = setOf(
+            "libMicrosoft.CognitiveServices.Speech.core.so",
             "libMicrosoft.CognitiveServices.Speech.extension.onnxruntime.so",
+            "libMicrosoft.CognitiveServices.Speech.extension." +
+                "embedded.tts.runtime.so",
+            "libMicrosoft.CognitiveServices.Speech.extension." +
+                "embedded.tts.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.silk_codec.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
             "libMicrosoft.CognitiveServices.Speech.java.bindings.so"
         )
 
@@ -117,6 +156,12 @@ interface NeuralEngineProvider {
         @Volatile
         private var testStatusOverride: NeuralEngineStatus? = null
 
+        @Volatile
+        private var lastNativeLoadSucceeded: Boolean = false
+
+        @Volatile
+        private var moduleIdentityLogged: Boolean = false
+
         @VisibleForTesting
         fun setTestStatusOverride(status: NeuralEngineStatus?) {
             testStatusOverride = status
@@ -125,6 +170,8 @@ interface NeuralEngineProvider {
         fun resetCache() {
             cachedClassLoader = null
             cachedStatus = null
+            lastNativeLoadSucceeded = false
+            moduleIdentityLogged = false
         }
 
         override fun status(context: Context): NeuralEngineStatus {
@@ -155,7 +202,14 @@ interface NeuralEngineProvider {
             runCatching { SplitCompat.install(appCtx) }
 
             if (canLoadFactory(appCtx.classLoader)) {
-                loadMicrosoftNativeLibs(appCtx)
+                if (!lastNativeLoadSucceeded) {
+                    val loadRes = loadMicrosoftNativeLibs(appCtx)
+                    if (loadRes is NativeLibLoadResult.Failed) {
+                        recordCreateSessionLoadAbort(appCtx, loadRes)
+                        return null
+                    }
+                }
+                logInstalledModuleIdentityOnce(appCtx, appCtx.classLoader)
                 initSpeechContextHolder(appCtx.classLoader, appCtx)
                 val session = instantiateFactory(appCtx.classLoader, appCtx)
                 MicrosoftStagesLog.recordStage(
@@ -168,6 +222,7 @@ interface NeuralEngineProvider {
             }
 
             if (!NeuralEngineStorage.hasCompleteLocalModule(appCtx)) {
+                logInstalledModuleIdentityOnce(appCtx, null)
                 MicrosoftStagesLog.recordStage(
                     appCtx,
                     "after NeuralEngineProvider.createSession " +
@@ -177,6 +232,7 @@ interface NeuralEngineProvider {
             }
 
             val loader = getOrCreateDexClassLoader(appCtx) ?: run {
+                logInstalledModuleIdentityOnce(appCtx, null)
                 MicrosoftStagesLog.recordStage(
                     appCtx,
                     "after NeuralEngineProvider.createSession " +
@@ -184,7 +240,14 @@ interface NeuralEngineProvider {
                 )
                 return null
             }
-            loadMicrosoftNativeLibs(appCtx)
+            if (!lastNativeLoadSucceeded) {
+                val loadRes = loadMicrosoftNativeLibs(appCtx)
+                if (loadRes is NativeLibLoadResult.Failed) {
+                    recordCreateSessionLoadAbort(appCtx, loadRes)
+                    return null
+                }
+            }
+            logInstalledModuleIdentityOnce(appCtx, loader)
             initSpeechContextHolder(loader, appCtx)
             val session = instantiateFactory(loader, appCtx)
             MicrosoftStagesLog.recordStage(
@@ -196,12 +259,106 @@ interface NeuralEngineProvider {
             return session
         }
 
+        private fun recordCreateSessionLoadAbort(
+            context: Context,
+            failed: NativeLibLoadResult.Failed
+        ) {
+            MicrosoftStagesLog.recordStage(
+                context,
+                "after NeuralEngineProvider.createSession " +
+                    "(ok=false, NATIVE_LIB_LOAD_FAILED lib=${failed.libName})"
+            )
+        }
+
+        private fun logInstalledModuleIdentityOnce(
+            context: Context,
+            sessionClassLoader: ClassLoader?
+        ) {
+            if (moduleIdentityLogged) return
+            moduleIdentityLogged = true
+
+            val apk = NeuralEngineStorage.moduleApk(context)
+            val exists = apk.isFile
+            val size = if (exists) apk.length() else -1L
+            val modMs = if (exists) apk.lastModified() else -1L
+            val modStr = if (modMs > 0L) {
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                    .format(Date(modMs))
+            } else {
+                "none"
+            }
+            MicrosoftStagesLog.recordStage(
+                context,
+                "moduleIdentity apk=${apk.absolutePath} exists=$exists " +
+                    "size=$size lastModified=$modMs ($modStr)"
+            )
+
+            val pkgInfo = if (exists) {
+                runCatching {
+                    val pm = context.packageManager
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getPackageArchiveInfo(
+                            apk.absolutePath,
+                            PackageManager.PackageInfoFlags.of(0L)
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageArchiveInfo(apk.absolutePath, 0)
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
+            val verName = pkgInfo?.versionName ?: "unknown"
+            val verCode = if (pkgInfo != null) {
+                PackageInfoCompat.getLongVersionCode(pkgInfo)
+            } else {
+                -1L
+            }
+            MicrosoftStagesLog.recordStage(
+                context,
+                "moduleIdentity archive versionName=$verName " +
+                    "versionCode=$verCode"
+            )
+
+            val sessionClsName =
+                "com.aymankhattab.nateq.neural.MicrosoftHostSession"
+            val hostSessionSrc = runCatching {
+                val cls = Class.forName(
+                    sessionClsName,
+                    false,
+                    sessionClassLoader ?: context.classLoader
+                )
+                cls.protectionDomain?.codeSource?.location?.toString()
+            }.getOrNull() ?: "unknown"
+            val repoSrc = runCatching {
+                MicrosoftVoiceRepository::class.java
+                    .protectionDomain?.codeSource?.location?.toString()
+            }.getOrNull() ?: "unknown"
+            MicrosoftStagesLog.recordStage(
+                context,
+                "moduleIdentity MicrosoftHostSessionSrc=$hostSessionSrc " +
+                    "MicrosoftVoiceRepositorySrc=$repoSrc"
+            )
+
+            val is64 = Process.is64Bit()
+            val procAbi = NeuralEngineStorage.processAbi()
+            val supported = Build.SUPPORTED_ABIS.joinToString(",")
+            MicrosoftStagesLog.recordStage(
+                context,
+                "moduleIdentity abi processAbi=$procAbi is64Bit=$is64 " +
+                    "supported=[$supported]"
+            )
+        }
+
         /**
          * تحميل مكتبات مايكروسوفت الأصلية صراحةً بالترتيب المحدد قبل أول نداء
          * لأي صنف من `com.microsoft.cognitiveservices.speech`.
          */
         @Synchronized
-        internal fun loadMicrosoftNativeLibs(context: Context) {
+        internal fun loadMicrosoftNativeLibs(
+            context: Context
+        ): NativeLibLoadResult {
             val appCtx = context.applicationContext ?: context
             val moduleLibDir = NeuralEngineStorage.nativeLibDir(appCtx)
             val appNativeDir = appCtx.applicationInfo?.nativeLibraryDir
@@ -216,7 +373,15 @@ interface NeuralEngineProvider {
                     appNativeDir != null &&
                         File(appNativeDir, libName).isFile ->
                         File(appNativeDir, libName)
-                    else -> moduleCandidate
+                    else -> null
+                }
+                if (resolved == null) {
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "skipped System.load $libName " +
+                            "(not present in ${moduleLibDir.absolutePath})"
+                    )
+                    continue
                 }
                 val fullPath = resolved.absolutePath
                 MicrosoftStagesLog.recordStage(
@@ -235,13 +400,29 @@ interface NeuralEngineProvider {
                         "after System.load ok $libName path=$fullPath"
                     )
                 } catch (t: Throwable) {
+                    val rawError = t.message?.takeIf { it.isNotBlank() }
+                        ?: t.toString()
                     MicrosoftStagesLog.recordStage(
                         appCtx,
                         "after System.load failed $libName path=$fullPath " +
-                            "err=${t.javaClass.simpleName}: ${t.message}"
+                            "err=${t.javaClass.name}: $rawError"
                     )
+                    if (libName in REQUIRED_MICROSOFT_NATIVE_LIBS) {
+                        lastNativeLoadSucceeded = false
+                        MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(
+                            appCtx
+                        )
+                        return NativeLibLoadResult.Failed(
+                            libName = libName,
+                            fullPath = fullPath,
+                            rawError = rawError
+                        )
+                    }
                 }
             }
+            lastNativeLoadSucceeded = true
+            MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(appCtx)
+            return NativeLibLoadResult.Success
         }
 
         private fun isPlaySplitInstalled(context: Context): Boolean {

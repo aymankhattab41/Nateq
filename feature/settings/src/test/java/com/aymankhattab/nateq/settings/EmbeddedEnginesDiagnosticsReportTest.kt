@@ -367,12 +367,19 @@ class EmbeddedEnginesDiagnosticsReportTest {
                     "engineId: microsoft_embedded\ndeadHostPid: 9876\n",
                     StandardCharsets.UTF_8
                 )
+                File(crashDir, "host_java_20261208_210000.txt").writeText(
+                    "exceptionClass: java.lang.IllegalStateException\n",
+                    StandardCharsets.UTF_8
+                )
                 for (i in 1..115) {
                     MicrosoftStagesLog.recordStage(context, "diag_stage_$i")
                 }
 
                 val extra = buildMicrosoftExtraDiagnostics(context)
                 assertTrue(extra.contains("deadHostPid: 9876"))
+                assertTrue(
+                    extra.contains("java.lang.IllegalStateException")
+                )
                 assertTrue(extra.contains("diag_stage_115"))
                 assertTrue(extra.contains("diag_stage_16"))
                 assertFalse(extra.contains("diag_stage_15\n"))
@@ -383,6 +390,9 @@ class EmbeddedEnginesDiagnosticsReportTest {
                 val fullBundle =
                     buildEmbeddedEnginesDiagnosticsSection(context)
                 assertTrue(fullBundle.contains("deadHostPid: 9876"))
+                assertTrue(
+                    fullBundle.contains("java.lang.IllegalStateException")
+                )
                 assertTrue(fullBundle.contains("diag_stage_115"))
             } finally {
                 MicrosoftStagesLog.stagesFile(context).delete()

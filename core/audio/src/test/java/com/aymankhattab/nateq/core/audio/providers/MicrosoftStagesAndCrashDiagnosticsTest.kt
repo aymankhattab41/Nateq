@@ -99,55 +99,101 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
     }
 
     @Test
-    fun loadMicrosoftNativeLibs_loadsExactFourLibsInOrder_independently() {
+    fun loadMicrosoftNativeLibs_loadsExactNineLibsInOrder_andSkipsMissing() {
         val libDir = NeuralEngineStorage.nativeLibDir(context).apply {
             mkdirs()
         }
-        for (lib in NeuralEngineProvider.MICROSOFT_NATIVE_LIBS_ORDER) {
-            File(libDir, lib).writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+        val expectedOrder = listOf(
+            "libMicrosoft.CognitiveServices.Speech.core.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.onnxruntime.so",
+            "libMicrosoft.CognitiveServices.Speech.extension." +
+                "embedded.tts.runtime.so",
+            "libMicrosoft.CognitiveServices.Speech.extension." +
+                "embedded.tts.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.codec.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.silk_codec.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.audio.sys.so",
+            "libMicrosoft.CognitiveServices.Speech.extension.telemetry.so",
+            "libMicrosoft.CognitiveServices.Speech.java.bindings.so"
+        )
+        // تخطي silk_codec.so عمداً لاختبار التخطي والتسجيل عند الغياب
+        for (lib in expectedOrder) {
+            if (!lib.endsWith("silk_codec.so")) {
+                File(libDir, lib).writeBytes(
+                    byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
+                )
+            }
         }
 
         val attemptedPaths = mutableListOf<String>()
         NeuralEngineProvider.nativeLibraryLoaderForTesting = { fullPath ->
             attemptedPaths += fullPath
-            if (fullPath.endsWith("embedded.tts.runtime.so")) {
-                throw UnsatisfiedLinkError("simulated runtime load error")
-            }
         }
 
-        NeuralEngineProvider.loadMicrosoftNativeLibs(context)
+        val res = NeuralEngineProvider.loadMicrosoftNativeLibs(context)
+        assertEquals(NativeLibLoadResult.Success, res)
 
-        val expectedOrder = listOf(
-            "libMicrosoft.CognitiveServices.Speech.core.so",
-            "libMicrosoft.CognitiveServices.Speech.extension." +
-                "embedded.tts.runtime.so",
-            "libMicrosoft.CognitiveServices.Speech.extension.onnxruntime.so",
-            "libMicrosoft.CognitiveServices.Speech.java.bindings.so"
-        )
-        assertEquals(expectedOrder, attemptedPaths.map { File(it).name })
+        val expectedLoaded = expectedOrder.filterNot {
+            it.endsWith("silk_codec.so")
+        }
+        assertEquals(expectedLoaded, attemptedPaths.map { File(it).name })
 
         val stagesText = MicrosoftStagesLog.stagesFile(context)
             .readText(StandardCharsets.UTF_8)
-        assertTrue(
-            stagesText.contains("before System.load ${expectedOrder[0]}")
-        )
-        assertTrue(
-            stagesText.contains("after System.load ok ${expectedOrder[0]}")
-        )
-        assertTrue(
-            stagesText.contains("after System.load failed ${expectedOrder[1]}")
-        )
-        assertTrue(
-            stagesText.contains("after System.load ok ${expectedOrder[3]}")
-        )
+        assertTrue(stagesText.contains("skipped System.load"))
+        assertTrue(stagesText.contains("silk_codec.so"))
         assertTrue(stagesText.contains("LOADED_LIBS_ORDER:"))
-        val loadedLine = stagesText.lines().last {
-            it.contains("LOADED_LIBS_ORDER:")
+    }
+
+    @Test
+    fun hostInit_returnsNativeLibLoadFailed_andSkipsCreateSessionOnDlopenErr() {
+        val libDir = NeuralEngineStorage.nativeLibDir(context).apply {
+            mkdirs()
         }
-        assertTrue(loadedLine.contains(File(libDir, expectedOrder[0]).path))
-        assertFalse(loadedLine.contains(expectedOrder[1]))
-        assertTrue(loadedLine.contains(File(libDir, expectedOrder[2]).path))
-        assertTrue(loadedLine.contains(File(libDir, expectedOrder[3]).path))
+        val core = "libMicrosoft.CognitiveServices.Speech.core.so"
+        val onnx =
+            "libMicrosoft.CognitiveServices.Speech.extension.onnxruntime.so"
+        val runtime = "libMicrosoft.CognitiveServices.Speech.extension." +
+            "embedded.tts.runtime.so"
+        File(libDir, core).writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+        File(libDir, onnx).writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+        File(libDir, runtime).writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+        NeuralEngineProvider.setTestStatusOverride(NeuralEngineStatus.Available)
+
+        val dlopenMsg = "dlopen failed: library \"libonnx.so\" not found"
+        NeuralEngineProvider.nativeLibraryLoaderForTesting = { fullPath ->
+            if (fullPath.endsWith("onnxruntime.so")) {
+                throw UnsatisfiedLinkError(dlopenMsg)
+            }
+        }
+
+        val controller = Robolectric.buildService(
+            EmbeddedEngineHostService::class.java
+        ).create()
+        try {
+            val binder = IEmbeddedEngineHost.Stub.asInterface(
+                controller.get().onBind(null)
+            )
+            val raw = binder.init(
+                HostProtocol.ENGINE_MICROSOFT,
+                "/tmp/ms_voice",
+                false
+            )
+            val parsed = HostProtocol.decodeResult(raw)
+            assertFalse(parsed.ok)
+            assertEquals("NATIVE_LIB_LOAD_FAILED", parsed.code)
+            assertTrue(parsed.message.orEmpty().contains(onnx))
+            assertTrue(parsed.message.orEmpty().contains(dlopenMsg))
+
+            val stagesText = MicrosoftStagesLog.stagesFile(context)
+                .readText(StandardCharsets.UTF_8)
+            assertTrue(stagesText.contains(dlopenMsg))
+            assertFalse(
+                stagesText.contains("before NeuralEngineProvider.createSession")
+            )
+        } finally {
+            controller.destroy()
+        }
     }
 
     @Test
@@ -395,5 +441,144 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
         } finally {
             EngineHostClient.endActiveCall(HostProtocol.ENGINE_ACAPELA)
         }
+    }
+
+    @Test
+    fun hostOnCreate_installsUncaughtHandler_andInitReturnsInitThrew() {
+        val prevDefault = Thread.getDefaultUncaughtExceptionHandler()
+        var prevCalled = false
+        Thread.setDefaultUncaughtExceptionHandler { _, _ ->
+            prevCalled = true
+        }
+        val controller = Robolectric.buildService(
+            EmbeddedEngineHostService::class.java
+        ).create()
+        val service = controller.get()
+        try {
+            MicrosoftStagesLog.recordStage(context, "stage_before_java_crash")
+            service.currentActiveEngineId = HostProtocol.ENGINE_MICROSOFT
+            val installed = Thread.getDefaultUncaughtExceptionHandler()
+            assertNotNull(installed)
+            val cause = IllegalArgumentException("bad native arg")
+            val top = IllegalStateException("outer failure", cause)
+            installed!!.uncaughtException(Thread.currentThread(), top)
+
+            assertTrue(prevCalled)
+            val crashFiles = File(service.filesDir, "host_crash")
+                .listFiles { f ->
+                    f.name.startsWith("host_java_") && f.name.endsWith(".txt")
+                }.orEmpty()
+            assertTrue(crashFiles.isNotEmpty())
+            val crashText = crashFiles.first().readText(StandardCharsets.UTF_8)
+            assertTrue(crashText.contains(Thread.currentThread().name))
+            assertTrue(crashText.contains("java.lang.IllegalStateException"))
+            assertTrue(crashText.contains("outer failure"))
+            assertTrue(crashText.contains("bad native arg"))
+            assertTrue(crashText.contains("activeEngineId: microsoft"))
+            assertTrue(crashText.contains("stage_before_java_crash"))
+
+            // التحقق من CATCH في init لإرجاع INIT_THREW وكتابة host_java
+            val sessionsField = EmbeddedEngineHostService::class.java
+                .getDeclaredField("sessions")
+            sessionsField.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val sessions = sessionsField.get(service)
+                as ConcurrentHashMap<String, HostEngineSession>
+            sessions[HostProtocol.ENGINE_MICROSOFT] = object :
+                HostEngineSession {
+                override fun init(dataDir: String): HostResult {
+                    throw RuntimeException("simulated init boom")
+                }
+
+                override suspend fun speak(
+                    req: SpeakRequest,
+                    sink: PcmSink,
+                    cancelled: AtomicBoolean
+                ): HostResult = HostResult(ok = true)
+
+                override fun stop() = Unit
+                override fun shutdown() = Unit
+            }
+
+            val binder = IEmbeddedEngineHost.Stub.asInterface(
+                service.onBind(null)
+            )
+            val rawInit = binder.init(
+                HostProtocol.ENGINE_MICROSOFT,
+                "/tmp/dir",
+                false
+            )
+            val resInit = HostProtocol.decodeResult(rawInit)
+            assertFalse(resInit.ok)
+            assertEquals("INIT_THREW", resInit.code)
+            assertTrue(
+                resInit.message.orEmpty().contains("simulated init boom")
+            )
+            assertFalse(
+                HostProtocol.hasMarker(
+                    service.filesDir,
+                    HostProtocol.ENGINE_MICROSOFT
+                )
+            )
+        } finally {
+            controller.destroy()
+            Thread.setDefaultUncaughtExceptionHandler(prevDefault)
+        }
+    }
+
+    @Test
+    fun logcatExtractor_includesFatalExceptionAndUpTo60AndroidRuntimeLines() {
+        val deadPid = 77112
+        val fakeLogcat = buildList {
+            add(
+                "12-08 20:00:01.000 77112 77112 E AndroidRuntime: " +
+                    "FATAL EXCEPTION: engine-host-synth"
+            )
+            add(
+                "12-08 20:00:01.001 77112 77112 E AndroidRuntime: " +
+                    "Process: com.aymankhattab.nateq:engine_host, PID: 77112"
+            )
+            for (i in 1..70) {
+                add(
+                    "12-08 20:00:01.002 77112 77112 E AndroidRuntime: " +
+                        "at com.example.Fake.frame$i(Fake.kt:$i)"
+                )
+            }
+        }
+        HostCrashDiagnostics.logcatReaderOverrideForTesting = { fakeLogcat }
+        val exitInfo = HostCrashDiagnostics.HostExitInfo(
+            found = true,
+            pid = deadPid,
+            reasonCode = 4,
+            reasonString = "REASON_CRASH (4)",
+            statusCode = 0,
+            statusString = "0",
+            description = "java crash",
+            timestamp = 1_700_000_000_000L
+        )
+        val report = HostCrashDiagnostics.captureAndSaveDeadHostCrash(
+            context = context,
+            deadPidHint = deadPid,
+            exitInfoHint = exitInfo,
+            engineId = HostProtocol.ENGINE_MICROSOFT
+        )
+        assertNotNull(report)
+        assertTrue(report!!.contains("FATAL EXCEPTION: engine-host-synth"))
+        assertTrue(report.contains("frame1(Fake.kt:1)"))
+        assertTrue(report.contains("frame58(Fake.kt:58)"))
+        assertFalse(report.contains("frame59(Fake.kt:59)"))
+    }
+
+    @Test
+    fun createSession_logsInstalledModuleIdentityInStagesFile() {
+        NeuralEngineProvider.resetCache()
+        NeuralEngineProvider.createSession(context)
+        val stagesText = MicrosoftStagesLog.stagesFile(context)
+            .readText(StandardCharsets.UTF_8)
+        assertTrue(stagesText.contains("moduleIdentity apk="))
+        assertTrue(stagesText.contains("moduleIdentity archive versionName="))
+        assertTrue(stagesText.contains("MicrosoftHostSessionSrc="))
+        assertTrue(stagesText.contains("MicrosoftVoiceRepositorySrc="))
+        assertTrue(stagesText.contains("moduleIdentity abi processAbi="))
     }
 }

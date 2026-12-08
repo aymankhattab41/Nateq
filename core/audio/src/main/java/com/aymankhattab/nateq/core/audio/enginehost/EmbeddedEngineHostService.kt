@@ -14,11 +14,13 @@ import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
 import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
 import com.aymankhattab.nateq.core.audio.providers.EngineStatusRegistry
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
+import com.aymankhattab.nateq.core.audio.providers.NativeLibLoadResult
 import com.aymankhattab.nateq.core.audio.providers.NeuralEngineProvider
 import com.aymankhattab.nateq.core.audio.providers.VocalizerModuleProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintStream
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -57,7 +59,33 @@ class EmbeddedEngineHostService : Service() {
             HostProtocol.ENGINE_MICROSOFT,
             HostProtocol.ENGINE_ACAPELA
         )
+
+        @Volatile
+        private var installedUncaughtWrapper: HostCrashHandler? = null
     }
+
+    private class HostCrashHandler(
+        private val previous: Thread.UncaughtExceptionHandler?
+    ) : Thread.UncaughtExceptionHandler {
+        @Volatile
+        var serviceRef: WeakReference<EmbeddedEngineHostService>? = null
+
+        override fun uncaughtException(t: Thread, e: Throwable) {
+            val svc = serviceRef?.get()
+            if (svc != null) {
+                HostCrashDiagnostics.writeHostJavaCrashReport(
+                    context = svc,
+                    thread = t,
+                    throwable = e,
+                    activeEngineId = svc.currentActiveEngineId
+                )
+            }
+            previous?.uncaughtException(t, e)
+        }
+    }
+
+    @Volatile
+    internal var currentActiveEngineId: String? = null
 
     private val sessions = ConcurrentHashMap<String, HostEngineSession>()
     private val activeCancels = ConcurrentHashMap<Long, Runnable>()
@@ -122,23 +150,51 @@ class EmbeddedEngineHostService : Service() {
                 EngineStatusRegistry.writeStatusFile(filesDir, status)
                 return HostProtocol.error("CRASHED_LAST_RUN", detail)
             }
+            val prevActive = currentActiveEngineId
+            currentActiveEngineId = id
             val res = try {
                 HostProtocol.writeMarker(
                     filesDir,
                     id,
                     buildInitMarkerDetail(id, dir, "sessionFor")
                 )
-                val session = sessionFor(id)
-                if (session == null) {
-                    return unavailableEngineError(id)
+                if (id == HostProtocol.ENGINE_MICROSOFT &&
+                    sessions[id] == null &&
+                    NeuralEngineProvider.isAvailable(
+                        this@EmbeddedEngineHostService
+                    )
+                ) {
+                    val loadRes = NeuralEngineProvider.loadMicrosoftNativeLibs(
+                        this@EmbeddedEngineHostService
+                    )
+                    if (loadRes is NativeLibLoadResult.Failed) {
+                        val msg = "${loadRes.libName}: ${loadRes.rawError}"
+                        HostResult.failure("NATIVE_LIB_LOAD_FAILED", msg)
+                    } else {
+                        initSessionAfterLibs(id, dir)
+                    }
+                } else {
+                    initSessionAfterLibs(id, dir)
                 }
-                HostProtocol.writeMarker(
-                    filesDir,
-                    id,
-                    buildInitMarkerDetail(id, dir, "session.init")
+            } catch (t: Throwable) {
+                HostCrashDiagnostics.writeHostJavaCrashReport(
+                    context = this@EmbeddedEngineHostService,
+                    thread = Thread.currentThread(),
+                    throwable = t,
+                    activeEngineId = id
                 )
-                session.init(dir)
+                if (id == HostProtocol.ENGINE_MICROSOFT) {
+                    MicrosoftStagesLog.recordStage(
+                        this@EmbeddedEngineHostService,
+                        "init INIT_THREW: ${t.javaClass.name}: ${t.message}"
+                    )
+                }
+                HostResult.failure(
+                    "INIT_THREW",
+                    "${t.javaClass.name}: ${t.message ?: ""}"
+                )
             } finally {
+                currentActiveEngineId = prevActive
                 HostProtocol.clearMarker(filesDir, id)
             }
             if (!res.ok) {
@@ -188,31 +244,42 @@ class EmbeddedEngineHostService : Service() {
             }
         }
 
-        private fun unavailableEngineError(id: String): String = when {
+        private fun initSessionAfterLibs(id: String, dir: String): HostResult {
+            val session = sessionFor(id)
+                ?: return unavailableHostResult(id)
+            HostProtocol.writeMarker(
+                filesDir,
+                id,
+                buildInitMarkerDetail(id, dir, "session.init")
+            )
+            return session.init(dir)
+        }
+
+        private fun unavailableHostResult(id: String): HostResult = when {
             id == HostProtocol.ENGINE_MICROSOFT &&
                 !NeuralEngineProvider.isAvailable(
                     this@EmbeddedEngineHostService
-                ) -> HostProtocol.error(
+                ) -> HostResult.failure(
                 "MODULE_NOT_INSTALLED",
                 "الصوت العصبي غير مثبت، اضغط للتنزيل"
             )
             id == HostProtocol.ENGINE_VOCALIZER &&
                 !VocalizerModuleProvider.isAvailable(
                     this@EmbeddedEngineHostService
-                ) -> HostProtocol.error(
+                ) -> HostResult.failure(
                 "MODULE_NOT_INSTALLED",
                 "محرك Vocalizer غير مثبت، اضغط للتنزيل"
             )
             id == HostProtocol.ENGINE_ACAPELA &&
                 !AcapelaModuleProvider.isAvailable(
                     this@EmbeddedEngineHostService
-                ) -> HostProtocol.error(
+                ) -> HostResult.failure(
                 "MODULE_NOT_INSTALLED",
                 AcapelaModuleProvider.unavailableReasonAr(
                     this@EmbeddedEngineHostService
                 )
             )
-            else -> HostProtocol.error("UNKNOWN_ENGINE", id)
+            else -> HostResult.failure("UNKNOWN_ENGINE", id)
         }
 
         override fun listVoices(
@@ -332,6 +399,7 @@ class EmbeddedEngineHostService : Service() {
                 executor.execute {
                     var guard: ScheduledFuture<*>? = null
                     var gateHeld = false
+                    currentActiveEngineId = id
                     try {
                     // بند 22: طلبات حقيقية لها أولوية على التدفئة/المعاينة،
                     // مع الحفاظ على قيد محرك واحد نشط في كل وقت.
@@ -577,6 +645,7 @@ class EmbeddedEngineHostService : Service() {
     }
 
     override fun onCreate() {
+        installUncaughtExceptionHandler()
         super.onCreate()
         runCatching {
             val stderrFile = File(cacheDir, "engine_host_stderr.log")
@@ -606,6 +675,23 @@ class EmbeddedEngineHostService : Service() {
         watchdog = Executors.newScheduledThreadPool(1) { runnable ->
             Thread(runnable, "engine-host-watchdog")
         }
+    }
+
+    private fun installUncaughtExceptionHandler() {
+        val existingWrapper = installedUncaughtWrapper
+        if (existingWrapper != null &&
+            Thread.getDefaultUncaughtExceptionHandler() === existingWrapper
+        ) {
+            existingWrapper.serviceRef = WeakReference(this)
+            return
+        }
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        val unwrappedPrev = if (prev is HostCrashHandler) null else prev
+        val wrapper = HostCrashHandler(unwrappedPrev).apply {
+            serviceRef = WeakReference(this@EmbeddedEngineHostService)
+        }
+        installedUncaughtWrapper = wrapper
+        Thread.setDefaultUncaughtExceptionHandler(wrapper)
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
