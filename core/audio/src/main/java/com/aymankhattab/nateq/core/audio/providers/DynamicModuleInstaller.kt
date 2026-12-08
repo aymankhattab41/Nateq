@@ -2,6 +2,7 @@ package com.aymankhattab.nateq.core.audio.providers
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.util.Log
@@ -512,11 +513,7 @@ class DynamicModuleInstaller(
                 )
             }
 
-            if (!UpdateChecker.verifyApkPackageAndSignature(
-                    context,
-                    partFile
-                )
-            ) {
+            if (!verifyModuleApkSignature(context, partFile)) {
                 throw SecurityException(
                     "فشل التحقق من توقيع حزمة ${spec.displayTitleAr}"
                 )
@@ -707,6 +704,52 @@ class DynamicModuleInstaller(
             if (optDir.exists()) optDir.deleteRecursively()
         }
         onResetCache()
+    }
+
+    internal fun verifyModuleApkSignature(
+        context: Context,
+        apk: File
+    ): Boolean {
+        val signer: ByteArray? = runCatching {
+            java.util.jar.JarFile(apk, true).use { jar ->
+                val files = jar.entries().asSequence().filter {
+                    !it.isDirectory && !it.name.startsWith("META-INF/")
+                }.toList()
+                val entry = files.firstOrNull { it.name.endsWith(".dex") }
+                    ?: files.firstOrNull {
+                        it.name == "AndroidManifest.xml"
+                    }
+                    ?: files.firstOrNull()
+                    ?: return@use null
+                jar.getInputStream(entry).use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (input.read(buf) >= 0) Unit
+                }
+                entry.certificates
+                    ?.filterIsInstance<java.security.cert.X509Certificate>()
+                    ?.firstOrNull()
+                    ?.encoded
+            }
+        }.getOrNull()
+        if (signer == null) return false
+        val local = runCatching {
+            val pm = context.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                ).signingInfo?.apkContentsSigners
+                    ?.map { it.toByteArray() }.orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNATURES
+                ).signatures?.map { it.toByteArray() }.orEmpty()
+            }
+        }.getOrDefault(emptyList())
+        if (local.isEmpty()) return false
+        return local.any { it.contentEquals(signer) }
     }
 
     private fun copyZipEntry(

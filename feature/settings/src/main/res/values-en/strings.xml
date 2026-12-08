@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.216 — Fixed split APK signature verification outside Play Store via JarFile entry certificate matching instead of getPackageArchiveInfo for neural, vocalizer, acapela, and ocr
 1.6.215 — Reduced DEX size by pruning unused dependencies, tightening ProGuard/R8 rules for Tink and announcements while explicitly keeping JNI, Hilt, and TextToSpeechService, and adding a 5 percent DEX growth guard
 1.6.214 — Stopped building and publishing the universal APK; releases now ship single-ABI packages only (arm64-v8a and armeabi-v7a)
 1.6.213 — Moved OCR libraries (tesseract, leptonica) and Arabic/English language data to an on-demand ocr dynamic feature module, cutting base APK size by ~6.7 MB
@@ -798,7 +799,7 @@
   • Unified segment speech-rate planning via SpeechRatePolicy with no role or text-length multiplier unless dynamic speed is enabled, logged rateUser/ratePlanned/rateSent/factor/source, and measured real PCM sample rates (min/max/diff).
   • Enforced a single voice per utterance when multi-voice reader is off, and logged reason and source for any mid-utterance voice switch.
   • Resolved ini dependencies (such as NLP and mehdi_ns) from nativeEngineSearchRoot and shared parent directories first, logging the first searched path.
-  • Logged nInit/nSpeak/nloadLanguage/nSetCurrentVoice return codes, library voice path, and redacted last 40 lines of logfile.txt on VOICE_LOAD_FAILED, unified the library path with verification, and pre-checked .bvcu/.nuul model files.
+  • Logged nInit/nSpeak/nloadLanguage/nSetCurrentVoice codes, library path, last 40 logfile.txt lines on failure, and pre-checked .bvcu/.nuul files.
   • Matched each 0x license candidate against three keys (config.yaml, ini speaker, and content fingerprint), adopting a unique match or reporting failing keys per file.
   • Aligned the engine card voice count with actually discovered voices and stopped attributing UNSUPPORTED_FORMAT to generic container roots.
   • Bound saved-voice verification to actual engine voice lists and unified Tarik High/High Quality matching to prevent false unavailable warnings.
@@ -816,7 +817,7 @@
   • Moved dictionary file fingerprinting and Aho-Corasick matcher construction outside the state lock, with CAS publishing and a test guard against disk access under the lock.
   • Added guards for settings revision after a simulated process restart and for reading .bak only on corrupt XML under the shared lock.
 1.6.197 — إكمال ترحيل عملاء TextToSpeech إلى العميل المشترك
-  • Migrated both AnnouncementSpeaker constructors, the VoiceCatalog probe, both SystemVoiceProvider paths and TtsSettingsAutomation to SharedTtsClient, releasing references through the ref counter instead of direct shutdown.
+  • Migrated AnnouncementSpeaker, VoiceCatalog, SystemVoiceProvider, and TtsSettingsAutomation to ref-counted SharedTtsClient.
   • Added client invalidation on rebind after failure or timeout so a fresh engine bind replaces a stuck client, while keeping the Vocalizer failure alert standalone for its dedicated lifecycle.
   • Printed the client counters (active/created since boot/reused) in the diagnostic report, and fixed a remaining direct shutdown and a nullability warning in SystemVoiceProvider.
 1.6.196 — تشخيص ذاتي لمكتبة Acapela الأصلية وسلسلة تحميل بديلة وحسم سبب فشل nInit
