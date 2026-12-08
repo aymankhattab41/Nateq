@@ -394,6 +394,7 @@ try {
     $neuralApkDir = Join-Path $repoRoot 'neural-engine\build\outputs\apk\release'
     $vocalizerApkDir = Join-Path $repoRoot 'vocalizer-engine\build\outputs\apk\release'
     $acapelaApkDir = Join-Path $repoRoot 'acapela-engine\build\outputs\apk\release'
+    $ocrApkDir = Join-Path $repoRoot 'ocr\build\outputs\apk\release'
     $stagedDir = Join-Path $repoRoot 'app\build\outputs\apk\release_staged'
     if (Test-Path -LiteralPath $stagedDir) {
         Remove-Item -LiteralPath $stagedDir -Recurse -Force
@@ -407,6 +408,7 @@ try {
             NeuralName = 'neural-engine-arm64-v8a.apk'
             VocalizerName = 'vocalizer-engine-arm64-v8a.apk'
             AcapelaName = 'acapela-engine-arm64-v8a.apk'
+            OcrName = 'ocr-arm64-v8a.apk'
         },
         @{
             Abi = 'armeabi-v7a'
@@ -414,6 +416,7 @@ try {
             NeuralName = 'neural-engine-armeabi-v7a.apk'
             VocalizerName = 'vocalizer-engine-armeabi-v7a.apk'
             AcapelaName = 'acapela-engine-armeabi-v7a.apk'
+            OcrName = 'ocr-armeabi-v7a.apk'
         },
         @{
             Abi = $null
@@ -421,6 +424,7 @@ try {
             NeuralName = 'neural-engine.apk'
             VocalizerName = 'vocalizer-engine.apk'
             AcapelaName = 'acapela-engine.apk'
+            OcrName = 'ocr.apk'
         }
     )
     foreach ($entry in $buildMatrix) {
@@ -429,6 +433,7 @@ try {
             ':neural_engine:assembleRelease',
             ':vocalizer_engine:assembleRelease',
             ':acapela_engine:assembleRelease',
+            ':ocr:assembleRelease',
             '--console=plain'
         )
         if ($entry.Abi) {
@@ -449,6 +454,7 @@ try {
         $builtNeural = Join-Path $neuralApkDir 'neural_engine-release.apk'
         $builtVocalizer = Join-Path $vocalizerApkDir 'vocalizer_engine-release.apk'
         $builtAcapela = Join-Path $acapelaApkDir 'acapela_engine-release.apk'
+        $builtOcr = Join-Path $ocrApkDir 'ocr-release.apk'
         if (-not (Test-Path -LiteralPath $builtBase)) {
             throw "ملف APK الأساسي مفقود بعد البناء: $builtBase"
         }
@@ -461,10 +467,14 @@ try {
         if (-not (Test-Path -LiteralPath $builtAcapela)) {
             throw "ملف APK وحدة Acapela مفقود بعد البناء: $builtAcapela"
         }
+        if (-not (Test-Path -LiteralPath $builtOcr)) {
+            throw "ملف APK وحدة التعرف الضوئي مفقود بعد البناء: $builtOcr"
+        }
         Copy-Item -LiteralPath $builtBase -Destination (Join-Path $stagedDir $entry.BaseName) -Force
         Copy-Item -LiteralPath $builtNeural -Destination (Join-Path $stagedDir $entry.NeuralName) -Force
         Copy-Item -LiteralPath $builtVocalizer -Destination (Join-Path $stagedDir $entry.VocalizerName) -Force
         Copy-Item -LiteralPath $builtAcapela -Destination (Join-Path $stagedDir $entry.AcapelaName) -Force
+        Copy-Item -LiteralPath $builtOcr -Destination (Join-Path $stagedDir $entry.OcrName) -Force
     }
     foreach ($entry in $buildMatrix) {
         Copy-Item -LiteralPath (Join-Path $stagedDir $entry.BaseName) -Destination (Join-Path $apkDir $entry.BaseName) -Force
@@ -474,7 +484,7 @@ try {
 }
 
 # ناتج البناء صار APK مستقلاً لكل معمارية
-# (nateq-<abi>.apk و neural-engine-<abi>.apk و vocalizer-engine-<abi>.apk و acapela-engine-<abi>.apk)
+# (nateq-<abi>.apk و neural-engine-<abi>.apk و vocalizer-engine-<abi>.apk و acapela-engine-<abi>.apk و ocr-<abi>.apk)
 # بالإضافة للمرفقات العامة. تحقق صارم من كافة المخرجات الإلزامية قبل النشر.
 $expectedApkNames = @(
     'nateq-arm64-v8a.apk',
@@ -488,7 +498,10 @@ $expectedApkNames = @(
     'vocalizer-engine.apk',
     'acapela-engine-arm64-v8a.apk',
     'acapela-engine-armeabi-v7a.apk',
-    'acapela-engine.apk'
+    'acapela-engine.apk',
+    'ocr-arm64-v8a.apk',
+    'ocr-armeabi-v7a.apk',
+    'ocr.apk'
 )
 $targetApkFiles = @()
 foreach ($apkName in $expectedApkNames) {
@@ -497,10 +510,10 @@ foreach ($apkName in $expectedApkNames) {
         throw "ملف APK إلزامي مفقود بعد البناء: $apkName في $stagedDir"
     }
     $apkInfo = Get-Item -LiteralPath $apkPath
-    $minBytes = if ($apkName -like 'acapela-engine*' -or $apkName -like 'vocalizer-engine*') {
+    $minBytes = if ($apkName -like 'ocr*') {
+        2000000
+    } elseif ($apkName -like 'acapela-engine*' -or $apkName -like 'vocalizer-engine*' -or $apkName -like 'nateq*') {
         3000000
-    } elseif ($apkName -like 'nateq*') {
-        5000000
     } else {
         10000000
     }

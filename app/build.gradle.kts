@@ -22,7 +22,8 @@ android {
     dynamicFeatures += setOf(
         ":neural_engine",
         ":vocalizer_engine",
-        ":acapela_engine"
+        ":acapela_engine",
+        ":ocr"
     )
 
     val targetAbi = providers.gradleProperty("targetAbi").orNull

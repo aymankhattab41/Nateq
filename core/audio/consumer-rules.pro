@@ -11,10 +11,6 @@
 # بـJNI DETECTED ERROR في createNativeEngine.
 -keep class com.nuance.android.vocalizer.** { *; }
 
-# ع٤١-ب12: Tesseract4Android — طبقاتها الأصلية (JNI) تصل لفئاتها
-# وحقولها بالاسم، فتُصان من التقليص.
--keep class com.googlecode.tesseract.android.** { *; }
-
 # كل دالة native يجب أن تحتفظ باسمها لأن النظام يطابقها بالتوقيع
 # عند تسجيل JNI (RegisterNatives أو الافتراضي عبر اسم الصنف).
 -keepclasseswithmembernames,includedescriptorclasses class * {

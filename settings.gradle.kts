@@ -36,5 +36,7 @@ project(":vocalizer_engine").projectDir = file("vocalizer-engine")
 // وحدة محرك Acapela عند الطلب (Dynamic Feature Module)
 include(":acapela_engine")
 project(":acapela_engine").projectDir = file("acapela-engine")
+// وحدة التعرّف الضوئي على الصور عند الطلب (Dynamic Feature Module)
+include(":ocr")
 // وحدة Baseline Profile (Macrobenchmark) — بند د.6.1
 include(":baselineprofile")

@@ -1,0 +1,2 @@
+-keep class com.aymankhattab.nateq.ocr.** { *; }
+-keep class com.googlecode.tesseract.android.** { *; }

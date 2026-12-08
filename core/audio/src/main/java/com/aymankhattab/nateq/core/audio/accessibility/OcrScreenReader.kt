@@ -10,40 +10,25 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Display
 import androidx.annotation.RequiresApi
-import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * قراءة العنصر المركّز بالتصوير والتعرّف الضوئي (OCR):
+ * - يعتمد على واجهة [OcrModuleProvider] دون تضمين Tesseract أو Leptonica
+ *   في الحزمة الأساسية.
+ * - لا يُطلق أي تنزيل في الخلفية عند غياب الوحدة أو بيانات اللغة؛ يعلن
+ *   الرسالة الواضحة فقط.
  * - عملية واحدة قيد التنفيذ أو الأحدث وإلغاء الأقدم وتحرير Bitmap فوراً.
- * - منع تكديس لقطات الشاشة أثناء تنزيل بيانات اللغة.
- * - تنزيل محدود محدد الحجم والحد الأقصى (تجنب الفروع المتحولة).
- * - ربط HandlerThread وTesseract بدورة حياة الخدمة مع إغلاق آمن.
- * - تعرّف محلي خالص دون رفع الصور أو حفظها في السجلات.
  */
 object OcrScreenReader {
 
     private const val TAG = "NATEQ_A11Y"
-    private const val LANGUAGE = "ara"
-    private const val MIN_DATA_BYTES = 100_000L
-    private const val MAX_DATA_BYTES = 10_000_000L // 10 ميغابايت كحد أقصى
-
-    // تثبيت المسار على وسم محدد مستقر (4.1.0) بدلاً من فرع main المتحول
-    private const val DATA_URL =
-        "https://github.com/tesseract-ocr/tessdata_fast/" +
-            "raw/4.1.0/ara.traineddata"
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_MS = 30_000
     private const val THREAD_NAME = "NATEQ_OCR"
 
     private val lock = Any()
     private var workerThread: HandlerThread? = null
     private val inFlightRequestId = AtomicLong(0L)
-    private val isDownloadingData = AtomicBoolean(false)
 
     fun readFocusedElement(service: AccessibilityService) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -51,9 +36,9 @@ object OcrScreenReader {
             return
         }
 
-        // منع تكديس اللقطات أثناء تنزيل بيانات اللغة
-        if (isDownloadingData.get()) {
-            announce(service, DATA_DOWNLOADING_WAIT)
+        val appCtx = service.applicationContext ?: service
+        if (!OcrModuleProvider.isReady(appCtx)) {
+            announce(service, OcrModuleProvider.SERVICE_NOT_READY)
             return
         }
 
@@ -79,7 +64,6 @@ object OcrScreenReader {
                     override fun onSuccess(
                         result: AccessibilityService.ScreenshotResult
                     ) {
-                        // إلغاء الطلب وتحرير الذاكرة إن تجاوزه طلب أحدث
                         if (requestId != inFlightRequestId.get()) {
                             runCatching { result.hardwareBuffer.close() }
                             return
@@ -151,15 +135,14 @@ object OcrScreenReader {
 
             if (requestId != inFlightRequestId.get()) return
 
-            val dataDir = ensureLanguageData(service.applicationContext)
-            if (dataDir == null) {
-                announce(service, DATA_FAILED)
+            val appCtx = service.applicationContext ?: service
+            if (!OcrModuleProvider.isReady(appCtx)) {
+                announce(service, OcrModuleProvider.SERVICE_NOT_READY)
                 return
             }
 
-            if (requestId != inFlightRequestId.get()) return
-
-            recognize(service, image, dataDir, requestId)
+            val dataDir = OcrModuleStorage.tessdataRoot(appCtx)
+            recognize(service, appCtx, image, dataDir, requestId)
         } finally {
             if (!image.isRecycled) {
                 image.recycle()
@@ -169,29 +152,33 @@ object OcrScreenReader {
 
     private fun recognize(
         service: AccessibilityService,
+        appCtx: Context,
         bitmap: Bitmap,
         dataDir: File,
         requestId: Long
     ) {
-        val api = TessBaseAPI()
+        val recognizer = OcrModuleProvider.createRecognizer(appCtx)
+        if (recognizer == null) {
+            announce(service, ENGINE_FAILED)
+            return
+        }
         try {
-            if (!api.init(dataDir.absolutePath, LANGUAGE)) {
+            val raw = recognizer.recognizeText(
+                bitmap = bitmap,
+                dataDir = dataDir,
+                language = OcrModuleStorage.TESS_LANG_ARG
+            )
+            if (raw == null) {
                 announce(service, ENGINE_FAILED)
                 return
             }
-            if (requestId != inFlightRequestId.get()) return
-
-            api.setImage(bitmap)
-            val text = api.utF8Text?.trim().orEmpty()
-
+            val text = raw.trim()
             if (requestId == inFlightRequestId.get()) {
                 announce(service, if (text.isEmpty()) NO_TEXT else text)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "OCR failed", t)
             announce(service, READ_FAILED)
-        } finally {
-            runCatching { api.recycle() }
         }
     }
 
@@ -209,81 +196,6 @@ object OcrScreenReader {
             right - left,
             bottom - top
         )
-    }
-
-    private fun ensureLanguageData(context: Context): File? {
-        val tessdata = File(context.filesDir, "tessdata").apply { mkdirs() }
-        val target = File(tessdata, "$LANGUAGE.traineddata")
-        if (target.exists() && target.length() >= MIN_DATA_BYTES) {
-            return context.filesDir
-        }
-
-        if (!isDownloadingData.compareAndSet(false, true)) {
-            return null
-        }
-
-        val temp = File(tessdata, "$LANGUAGE.traineddata.tmp")
-        return try {
-            download(DATA_URL, temp)
-            if (!moveIntoPlace(temp, target)) return null
-            context.filesDir
-        } catch (t: Throwable) {
-            Log.w(TAG, "language data download failed", t)
-            temp.delete()
-            null
-        } finally {
-            isDownloadingData.set(false)
-        }
-    }
-
-    private fun moveIntoPlace(temp: File, target: File): Boolean {
-        if (target.exists()) target.delete()
-        if (temp.renameTo(target)) return true
-        return runCatching {
-            temp.copyTo(target, overwrite = true)
-            temp.delete()
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun download(url: String, dest: File) {
-        val connection =
-            (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
-            }
-        try {
-            val code = connection.responseCode
-            if (code !in 200..299) error("HTTP $code")
-
-            val contentLength = connection.contentLengthLong
-            if (contentLength > MAX_DATA_BYTES) {
-                error("تجاوز ملف اللغة الحد الأقصى المسموح")
-            }
-
-            var totalRead = 0L
-            val buffer = ByteArray(8192)
-
-            connection.inputStream.use { input ->
-                dest.outputStream().use { output ->
-                    var n = input.read(buffer)
-                    while (n != -1) {
-                        totalRead += n
-                        if (totalRead > MAX_DATA_BYTES) {
-                            error("تجاوز تدفق البيانات الحد الأقصى المسموح")
-                        }
-                        output.write(buffer, 0, n)
-                        n = input.read(buffer)
-                    }
-                }
-            }
-        } finally {
-            connection.disconnect()
-        }
-        if (dest.length() < MIN_DATA_BYTES) {
-            error("ملف بيانات اللغة غير مكتمل")
-        }
     }
 
     private fun handler(): Handler {
@@ -320,9 +232,6 @@ object OcrScreenReader {
     private const val UNSUPPORTED = "قراءة الصور تتطلب أندرويد 11 أو أحدث"
     private const val CAPTURE_FAILED = "تعذّر التقاط الشاشة"
     private const val NO_TEXT = "لا يوجد نصّ في العنصر"
-    private const val DATA_FAILED = "تعذّر تجهيز بيانات اللغة"
-    private const val DATA_DOWNLOADING_WAIT =
-        "جاري تجهيز بيانات قراءة الصور، يرجى الانتظار"
     private const val ENGINE_FAILED = "تعذّر تهيئة محرّك قراءة الصور"
     private const val READ_FAILED = "تعذّر قراءة الصورة"
 }

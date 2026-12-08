@@ -18,6 +18,7 @@ import com.aymankhattab.nateq.core.audio.accessibility.A11yStateStore
 import com.aymankhattab.nateq.core.audio.accessibility.A11yVoiceResolver
 import com.aymankhattab.nateq.core.audio.accessibility.AppPolicy
 import com.aymankhattab.nateq.core.audio.accessibility.FeatureFlags
+import com.aymankhattab.nateq.core.audio.accessibility.OcrModuleProvider
 import com.aymankhattab.nateq.core.audio.accessibility.UnlabeledElementStore
 import com.aymankhattab.nateq.core.audio.accessibility.ProtectedAppManager
 import com.aymankhattab.nateq.core.data.AppProfile
@@ -195,11 +196,7 @@ class ScreenServicesCardController(
             "switch_a11y_continuous_reading",
             FeatureFlags.FEATURE_CONTINUOUS_READING
         )
-        bindSwitch(
-            root,
-            "switch_a11y_ocr_reading",
-            FeatureFlags.FEATURE_OCR_READING
-        )
+        bindOcrControl(root)
         bindSwitch(
             root,
             "switch_a11y_custom_unlabeled",
@@ -293,6 +290,98 @@ class ScreenServicesCardController(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         context.startActivity(intent)
+    }
+
+    private fun bindOcrControl(root: View) {
+        val sw = root.findViewWithTag<SwitchMaterial>(
+            "switch_a11y_ocr_reading"
+        )
+        val statusView = root.findViewWithTag<TextView>(
+            "tv_ocr_module_status"
+        )
+        val btn = root.findViewWithTag<MaterialButton>(
+            "btn_a11y_ocr_action"
+        )
+        fun updateStatusLabel(text: String? = null) {
+            statusView?.text = text ?: OcrModulePromptHelper.formatStateLabel(
+                root.context
+            )
+        }
+        updateStatusLabel()
+
+        fun requestEnableOcr() {
+            if (OcrModuleProvider.isReady(root.context)) {
+                settings.setAccessibilityFeatureEnabled(
+                    FeatureFlags.FEATURE_OCR_READING,
+                    true
+                )
+                sw?.isChecked = true
+                updateStatusLabel(
+                    root.context.getString(R.string.ocr_module_ready)
+                )
+                onStatusChanged()
+                return
+            }
+            val act = findActivity(root.context)
+            OcrModulePromptHelper.promptOrInstall(
+                context = root.context,
+                activity = act,
+                onReady = {
+                    settings.setAccessibilityFeatureEnabled(
+                        FeatureFlags.FEATURE_OCR_READING,
+                        true
+                    )
+                    sw?.isChecked = true
+                    updateStatusLabel(
+                        root.context.getString(R.string.ocr_module_ready)
+                    )
+                    onStatusChanged()
+                },
+                onDeclined = {
+                    settings.setAccessibilityFeatureEnabled(
+                        FeatureFlags.FEATURE_OCR_READING,
+                        false
+                    )
+                    sw?.isChecked = false
+                    updateStatusLabel(
+                        root.context.getString(
+                            R.string.ocr_module_not_installed_tap_to_download
+                        )
+                    )
+                    onStatusChanged()
+                },
+                onStatusTextChanged = { label -> updateStatusLabel(label) }
+            )
+        }
+
+        if (sw != null) {
+            sw.isChecked = OcrModuleProvider.isReady(root.context) &&
+                settings.isAccessibilityFeatureEnabled(
+                    FeatureFlags.FEATURE_OCR_READING
+                )
+            sw.setOnCheckedChangeListener { _, checked ->
+                if (!checked) {
+                    settings.setAccessibilityFeatureEnabled(
+                        FeatureFlags.FEATURE_OCR_READING,
+                        false
+                    )
+                    onStatusChanged()
+                } else if (OcrModuleProvider.isReady(root.context)) {
+                    settings.setAccessibilityFeatureEnabled(
+                        FeatureFlags.FEATURE_OCR_READING,
+                        true
+                    )
+                    updateStatusLabel(
+                        root.context.getString(R.string.ocr_module_ready)
+                    )
+                    onStatusChanged()
+                } else {
+                    sw.isChecked = false
+                    requestEnableOcr()
+                }
+            }
+        }
+        btn?.setOnClickListener { requestEnableOcr() }
     }
 
     private fun bindSwitch(root: View, tag: String, feature: String) {
@@ -712,7 +801,8 @@ class ScreenServicesCardController(
      * المثبّتة ثم فتح المحرّر الكامل عليه مع حفظ لغة الصوت وتفعيل الميزة.
      */
     /**
-     * قائمة التطبيقات المتاحة لملفات الصوت (القابلة للإطلاق + المحفوظة سابقاً).
+     * قائمة التطبيقات المتاحة لملفات الصوت (القابلة للإطلاق
+     * والمحفوظة سابقاً).
      */
     private fun getAvailableAppsForProfiles(
         store: AppProfileStore
@@ -1040,14 +1130,17 @@ class ScreenServicesCardController(
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
+                        val isPartial =
+                            app.mode == ProtectedApp.MODE_PARTIAL_SUSPEND
                         val newMode =
-                            if (app.mode == ProtectedApp.MODE_PARTIAL_SUSPEND) {
+                            if (isPartial) {
                                 val readiness =
                                     ProtectedAppManager.checkReadiness(context)
                                 if (!readiness.canEnableFullDisable) {
-                                    val msg = "لا يمكن تفعيل الإيقاف الكامل: " +
-                                        "يلزم إذن WRITE_SECURE_SETTINGS " +
-                                        "وإذن بيانات الاستخدام معاً"
+                                    val msg =
+                                        "لا يمكن تفعيل الإيقاف الكامل: " +
+                                            "يلزم إذن WRITE_SECURE_SETTINGS " +
+                                            "وإذن بيانات الاستخدام معاً"
                                     Toast.makeText(
                                         context, msg, Toast.LENGTH_LONG
                                     ).show()

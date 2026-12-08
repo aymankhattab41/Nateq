@@ -3,4 +3,5 @@
     <string name="title_neural_engine">Neural Speech Engine</string>
     <string name="title_vocalizer_engine">Vocalizer Speech Engine</string>
     <string name="title_acapela_engine">Acapela Speech Engine</string>
+    <string name="title_ocr_module">Optical Character Recognition (OCR)</string>
 </resources>

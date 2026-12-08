@@ -752,6 +752,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.213 — Moved OCR libraries (tesseract, leptonica) and Arabic/English language data to an on-demand ocr dynamic feature module, cutting base APK size by ~6.7 MB
 1.6.212 — Moved Acapela native libs and assets into an on-demand acapela-engine module downloaded after voice import, cutting base APK size by ~8.2 MB
 1.6.211 — Removed missing Microsoft InternalContentProvider from base manifest to fix startup crash and initialized speech context in the split module path
 1.6.210 — Moved the Vocalizer native library and clm.xmf assets into an on-demand vocalizer-engine dynamic feature module with one-shot auto-recovery while preserving user voices, reducing base APK size by ~13.5 MB
@@ -1784,4 +1785,13 @@
     <string name="acapela_module_installing">Installing Acapela engine module…</string>
     <string name="acapela_module_installed">Acapela engine module installed successfully</string>
     <string name="acapela_module_install_failed">Failed to download Acapela engine module: %1$s</string>
+    <string name="ocr_button_title">Optical Character Recognition (OCR)</string>
+    <string name="ocr_module_not_installed_tap_to_download">OCR module and Arabic/English language data are not downloaded, tap to download</string>
+    <string name="ocr_module_downloading">Downloading OCR module: %1$d%%</string>
+    <string name="ocr_module_installing">Installing OCR module…</string>
+    <string name="ocr_lang_ara_downloading">Downloading Arabic language data: %1$d%%</string>
+    <string name="ocr_lang_eng_downloading">Downloading English language data: %1$d%%</string>
+    <string name="ocr_module_ready">Ready</string>
+    <string name="ocr_module_installed">OCR module and Arabic/English data installed — Ready</string>
+    <string name="ocr_module_install_failed">Failed to download OCR module: %1$s</string>
 </resources>

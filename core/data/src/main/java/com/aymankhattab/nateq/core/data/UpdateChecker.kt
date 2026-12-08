@@ -258,7 +258,8 @@ object UpdateChecker {
             val isApk = name.endsWith(".apk", ignoreCase = true) &&
                 !name.startsWith("neural-engine", ignoreCase = true) &&
                 !name.startsWith("vocalizer-engine", ignoreCase = true) &&
-                !name.startsWith("acapela-engine", ignoreCase = true)
+                !name.startsWith("acapela-engine", ignoreCase = true) &&
+                !name.startsWith("ocr", ignoreCase = true)
             val isUploaded = state.equals("uploaded", ignoreCase = true)
             if (isApk && isUploaded && size > 0L && downloadUrl.isNotBlank()) {
                 val digest = obj.optMember("digest")?.optString()

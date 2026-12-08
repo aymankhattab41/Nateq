@@ -762,6 +762,7 @@
     <string name="read_later_back">رجوع</string>
     <string name="read_later_item_actions_title">إجراءات النص</string>
     <string name="changelog_text">
+1.6.213 — نقل مكتبتي التعرف الضوئي tesseract وleptonica وبيانات العربية والإنجليزية إلى وحدة ocr عند الطلب لتقليص الحزمة الأساسية بنحو 6.7 ميجابايت
 1.6.212 — نقل مكتبات وأصول Acapela إلى وحدة acapela-engine عند الطلب وتنزيلها بعد الاستيراد لتقليص الحزمة الأساسية بنحو 8.2 ميجابايت
 1.6.211 — إزالة مزوّد مايكروسوفت المفقود من مانيفست الحزمة الأساسية لإصلاح تعطّل التطبيق عند الإقلاع وضبط سياق الصوت العصبي في الوحدة المنفصلة
 1.6.210 — نقل محرك Vocalizer وملف clm.xmf إلى وحدة vocalizer-engine عند الطلب مع التنزيل التلقائي عند الفقدان دون مساس بأصوات المستخدم، مما قلّص الحزمة الأساسية بنحو 13.5 ميجابايت
@@ -862,15 +863,15 @@
 • تحرير خدمة التجربة الأولى الفاشلة عند نجاح …
 • إزالة فحصٍ زائد على مجلد صوت غير قابل للفراغ…
 1.6.187
-• توحيد فحص النمط اليدوي لتسجيل المكالمات: إض…
-• حذف صنف وكود حفظ WAV التجريبي VocalizerDebugWavSaver الم…
-• حذف دالة formatNumberByMode الميتة في TimeAnnouncementManager ل…
-• حذف دالة numbersMatch الميتة في RingCallerIdentity لاعتماد…
-• حذف دالتي logHdrAndXmlDetails وlogLayoutDetails غير المستدعي…
-• تنظيف AcapelaVoiceDiagnostics بحذف الدوال غير المستدعا…
-• حذف دالة statusFileName غير المستدعاة في EngineStatusRegist…
-• حذف دالة stripLockMarkers غير المستدعاة في LanguageSegmente…
-• توثيق بقاء واجهات إعدادات المستودع (isSpeechBoostO…
+• توحيد فحص تسجيل المكالمات اليدوي
+• حذف VocalizerDebugWavSaver الميت
+• حذف formatNumberByMode الميتة
+• حذف numbersMatch الميتة
+• حذف logHdrAndXmlDetails وlogLayoutDetails الميتتين
+• تنظيف دوال فحص Acapela الميتة
+• حذف statusFileName الميتة
+• حذف stripLockMarkers الميتة
+• توثيق واجهات إعدادات المستودع
 
 1.6.186
 • ربط دوال شاومي في الإرشاد
@@ -1786,4 +1787,13 @@
     <string name="acapela_module_installing">جارٍ تثبيت وحدة محرك Acapela…</string>
     <string name="acapela_module_installed">تم تثبيت وحدة محرك Acapela بنجاح</string>
     <string name="acapela_module_install_failed">تعذر تنزيل وحدة محرك Acapela: %1$s</string>
+    <string name="ocr_button_title">التعرف الضوئي</string>
+    <string name="ocr_module_not_installed_tap_to_download">ميزة التعرف الضوئي وبيانات اللغتين العربية والإنجليزية غير منزّلة، اضغط للتنزيل</string>
+    <string name="ocr_module_downloading">جارٍ تنزيل وحدة التعرف الضوئي: %1$d%%</string>
+    <string name="ocr_module_installing">جارٍ تثبيت وحدة التعرف الضوئي…</string>
+    <string name="ocr_lang_ara_downloading">جارٍ تنزيل بيانات اللغة العربية: %1$d%%</string>
+    <string name="ocr_lang_eng_downloading">جارٍ تنزيل بيانات اللغة الإنجليزية: %1$d%%</string>
+    <string name="ocr_module_ready">جاهز</string>
+    <string name="ocr_module_installed">تم تثبيت التعرف الضوئي وبيانات العربية والإنجليزية — جاهز</string>
+    <string name="ocr_module_install_failed">تعذر تنزيل ميزة التعرف الضوئي: %1$s</string>
 </resources>

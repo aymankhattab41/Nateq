@@ -110,11 +110,8 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation("androidx.documentfile:documentfile:1.0.1")
 
-    // ع٤١-ب12: التعرّف الضوئي على نصّ الصور (OCR). تأتي المكتبة من JitPack
-    // (لا من Maven Central)، وتضمّ Tesseract وLeptonica بلغات JNI. تُشحن
-    // لكل معماريات abiFilters في :app (arm64-v8a وarmeabi-v7a)، وبيانات
-    // اللغة (ara.traineddata) تُنزَّل عند أول استعمال (OcrScreenReader) لا تُحزَم.
-    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+    // ع٤١-ب12: نُقلت تبعية tesseract4android (Tesseract وLeptonica) إلى وحدة
+    // الميزة الديناميكية :ocr؛ هنا تبقى الواجهة الخفيفة OcrRecognizer فقط.
 
     // Hilt — NateqTtsService مُعلَّم بـ @AndroidEntryPoint وتُحقن فيه إعدادات
     // التطبيق وقاموس النطق (نفس إصدار :app).

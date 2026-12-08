@@ -232,6 +232,12 @@ class UpdateCheckerReleaseStateTest {
                 "browser_download_url": "https://example.com/acapela.apk"
               },
               {
+                "name": "ocr-arm64-v8a.apk",
+                "state": "uploaded",
+                "size": 6700000,
+                "browser_download_url": "https://example.com/ocr.apk"
+              },
+              {
                 "name": "nateq-arm64-v8a.apk",
                 "state": "uploaded",
                 "size": 34000000,
