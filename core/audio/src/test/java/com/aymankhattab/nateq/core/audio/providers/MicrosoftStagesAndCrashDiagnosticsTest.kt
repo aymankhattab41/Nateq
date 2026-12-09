@@ -184,6 +184,7 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
         File(libDir, onnx).writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
         File(libDir, runtime).writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
         NeuralEngineProvider.setTestStatusOverride(NeuralEngineStatus.Available)
+        NeuralEngineProvider.canLoadFactoryOverrideForTesting = { true }
 
         val dlopenMsg = "dlopen failed: library \"libonnx.so\" not found"
         NeuralEngineProvider.nativeLibraryLoaderForTesting = { fullPath ->
@@ -736,5 +737,76 @@ class MicrosoftStagesAndCrashDiagnosticsTest {
         } finally {
             controller.destroy()
         }
+    }
+
+    @Test
+    fun createSession_dexPath_neverCallsSystemLoad_andRecordsDexOwner() {
+        val abi = NeuralEngineStorage.processAbi()
+        val fakeApk = File(context.cacheDir, "fake-dex-owner-$abi.apk")
+        ZipOutputStream(FileOutputStream(fakeApk)).use { zip ->
+            for (lib in NeuralEngineProvider.REQUIRED_MICROSOFT_NATIVE_LIBS) {
+                zip.putNextEntry(ZipEntry("lib/$abi/$lib"))
+                zip.write(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+                zip.closeEntry()
+            }
+            zip.putNextEntry(ZipEntry("classes.dex"))
+            zip.write(byteArrayOf(1, 2, 3, 4))
+            zip.closeEntry()
+        }
+
+        val systemLoadCalls = mutableListOf<String>()
+        NeuralEngineProvider.nativeLibraryLoaderForTesting = { path ->
+            systemLoadCalls += path
+        }
+        try {
+            NeuralEngineInstaller.installApkToStorage(context, fakeApk, abi)
+            NeuralEngineProvider.dexClassLoaderFactoryForTesting = {
+                java.net.URLClassLoader(emptyArray(), null)
+            }
+            NeuralEngineProvider.createSession(context)
+
+            assertEquals(0, systemLoadCalls.size)
+            val stages = MicrosoftStagesLog.stagesFile(context)
+                .readText(StandardCharsets.UTF_8)
+            assertFalse(stages.contains("before System.load "))
+            assertTrue(
+                stages.contains(
+                    "native_lib_owner lib=" +
+                        "libMicrosoft.CognitiveServices.Speech.core.so " +
+                        "loader=dex"
+                )
+            )
+        } finally {
+            fakeApk.delete()
+        }
+    }
+
+    @Test
+    fun crossLoaderOwnership_blocksSecondLoaderSystemLoad_andLogsWarning() {
+        val libDir = NeuralEngineStorage.nativeLibDir(context).apply {
+            mkdirs()
+        }
+        for (lib in NeuralEngineProvider.REQUIRED_MICROSOFT_NATIVE_LIBS) {
+            File(libDir, lib).writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+        }
+        val loadCalls = mutableListOf<String>()
+        NeuralEngineProvider.nativeLibraryLoaderForTesting = { path ->
+            loadCalls += path
+        }
+
+        // خطوة 1: DexClassLoader يملك المكتبات الخمس أولاً
+        NeuralEngineProvider.verifyDexNativeLibsWithoutLoading(context)
+        assertEquals(0, loadCalls.size)
+
+        // خطوة 2: محاولة مسار app أن يحمّل نفس المكتبات بالـ System.load
+        val res = NeuralEngineProvider.loadMicrosoftNativeLibs(context)
+        assertEquals(NativeLibLoadResult.Success, res)
+        assertEquals(0, loadCalls.size)
+
+        val stages = MicrosoftStagesLog.stagesFile(context)
+            .readText(StandardCharsets.UTF_8)
+        assertTrue(stages.contains("WARN:"))
+        assertTrue(stages.contains("already loaded by loader=dex"))
+        assertTrue(stages.contains("blocking System.load in loader=app"))
     }
 }

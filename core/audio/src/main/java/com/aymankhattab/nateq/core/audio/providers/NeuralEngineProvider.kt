@@ -140,6 +140,8 @@ interface NeuralEngineProvider {
             "com.microsoft.cognitiveservices.speech.util.ContextHolder"
 
         private const val LIB_PREFIX = "libMicrosoft.CognitiveServices.Speech"
+        internal const val OWNER_APP = "app"
+        internal const val OWNER_DEX = "dex"
 
         /**
          * المكتبات الخمس المطلوبة بالترتيب الدقيق (`onnxruntime` قبل
@@ -175,9 +177,25 @@ interface NeuralEngineProvider {
             ) : AttemptOutcome()
         }
 
+        private data class LibOwnerRecord(
+            val owner: String,
+            val fullPath: String,
+            val outcome: AttemptOutcome
+        )
+
         @VisibleForTesting
         @Volatile
         internal var nativeLibraryLoaderForTesting: ((String) -> Unit)? = null
+
+        @VisibleForTesting
+        @Volatile
+        internal var canLoadFactoryOverrideForTesting:
+            ((ClassLoader?) -> Boolean)? = null
+
+        @VisibleForTesting
+        @Volatile
+        internal var dexClassLoaderFactoryForTesting:
+            ((Context) -> ClassLoader?)? = null
 
         @Volatile
         private var cachedClassLoader: ClassLoader? = null
@@ -189,13 +207,10 @@ interface NeuralEngineProvider {
         private var testStatusOverride: NeuralEngineStatus? = null
 
         @Volatile
-        private var lastNativeLoadSucceeded: Boolean = false
-
-        @Volatile
         private var moduleIdentityLogged: Boolean = false
 
         private val attemptedLibsInProcess =
-            LinkedHashMap<String, AttemptOutcome>()
+            LinkedHashMap<String, LibOwnerRecord>()
 
         @VisibleForTesting
         fun setTestStatusOverride(status: NeuralEngineStatus?) {
@@ -205,11 +220,22 @@ interface NeuralEngineProvider {
         fun resetCache() {
             cachedClassLoader = null
             cachedStatus = null
-            lastNativeLoadSucceeded = false
             moduleIdentityLogged = false
+            canLoadFactoryOverrideForTesting = null
+            dexClassLoaderFactoryForTesting = null
             synchronized(this) {
                 attemptedLibsInProcess.clear()
             }
+        }
+
+        internal fun prepareNativeLibsForHostInit(
+            context: Context
+        ): NativeLibLoadResult {
+            val appCtx = context.applicationContext ?: context
+            if (!canLoadFactory(appCtx.classLoader)) {
+                return NativeLibLoadResult.Success
+            }
+            return loadMicrosoftNativeLibs(appCtx)
         }
 
         override fun status(context: Context): NeuralEngineStatus {
@@ -244,12 +270,10 @@ interface NeuralEngineProvider {
             runCatching { SplitCompat.install(appCtx) }
 
             if (canLoadFactory(appCtx.classLoader)) {
-                if (!lastNativeLoadSucceeded) {
-                    val loadRes = loadMicrosoftNativeLibs(appCtx)
-                    if (loadRes is NativeLibLoadResult.Failed) {
-                        recordCreateSessionLoadAbort(appCtx, loadRes)
-                        return null
-                    }
+                val loadRes = loadMicrosoftNativeLibs(appCtx)
+                if (loadRes is NativeLibLoadResult.Failed) {
+                    recordCreateSessionLoadAbort(appCtx, loadRes)
+                    return null
                 }
                 logInstalledModuleIdentityOnce(appCtx, appCtx.classLoader)
                 initSpeechContextHolder(appCtx.classLoader, appCtx)
@@ -282,13 +306,7 @@ interface NeuralEngineProvider {
                 )
                 return null
             }
-            if (!lastNativeLoadSucceeded) {
-                val loadRes = loadMicrosoftNativeLibs(appCtx)
-                if (loadRes is NativeLibLoadResult.Failed) {
-                    recordCreateSessionLoadAbort(appCtx, loadRes)
-                    return null
-                }
-            }
+            verifyDexNativeLibsWithoutLoading(appCtx)
             logInstalledModuleIdentityOnce(appCtx, loader)
             initSpeechContextHolder(loader, appCtx)
             val session = instantiateFactory(loader, appCtx)
@@ -394,8 +412,79 @@ interface NeuralEngineProvider {
         }
 
         /**
-         * تحميل مكتبات مايكروسوفت الأصلية صراحةً بالترتيب المحدد قبل أول نداء
-         * لأي صنف من `com.microsoft.cognitiveservices.speech`:
+         * مسار `DexClassLoader`: التحقق من وجود المكتبات فقط بلا `System.load`.
+         * يتولى `DexClassLoader` تحميلها ذاتياً عند بدء أول صنف SDK، مع ربط
+         * الملكية في [attemptedLibsInProcess] بـ `dex` وكتابة المالك.
+         */
+        @Synchronized
+        internal fun verifyDexNativeLibsWithoutLoading(context: Context) {
+            val appCtx = context.applicationContext ?: context
+            val moduleLibDir = NeuralEngineStorage.nativeLibDir(appCtx)
+            val appNativeDir = appCtx.applicationInfo?.nativeLibraryDir
+                ?.let { File(it) }
+            val optionalOrdered = collectOptionalMicrosoftLibs(
+                moduleLibDir = moduleLibDir,
+                appNativeDir = appNativeDir
+            )
+            val allLibs = REQUIRED_MICROSOFT_NATIVE_LIBS + optionalOrdered
+            val requiredSet = REQUIRED_MICROSOFT_NATIVE_LIBS.toSet()
+            for (libName in allLibs) {
+                val prev = attemptedLibsInProcess[libName]
+                if (prev != null) {
+                    warnIfOwnedByOtherLoader(appCtx, libName, prev, OWNER_DEX)
+                    continue
+                }
+                val resolved = resolveNativeLibFile(
+                    moduleLibDir = moduleLibDir,
+                    appNativeDir = appNativeDir,
+                    libName = libName
+                )
+                if (resolved == null) {
+                    attemptedLibsInProcess[libName] = LibOwnerRecord(
+                        owner = OWNER_DEX,
+                        fullPath = "",
+                        outcome = AttemptOutcome.Skipped
+                    )
+                    MicrosoftStagesLog.recordLibraryStatus(
+                        appCtx,
+                        libName,
+                        "غير موجودة/تم تخطيها"
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "dex verify skipped missing $libName " +
+                            "(not present in ${moduleLibDir.absolutePath})"
+                    )
+                    continue
+                }
+                val fullPath = resolved.absolutePath
+                attemptedLibsInProcess[libName] = LibOwnerRecord(
+                    owner = OWNER_DEX,
+                    fullPath = fullPath,
+                    outcome = AttemptOutcome.Loaded
+                )
+                MicrosoftStagesLog.recordStage(
+                    appCtx,
+                    "native_lib_owner lib=$libName loader=$OWNER_DEX " +
+                        "path=$fullPath"
+                )
+                val label = if (libName in requiredSet) {
+                    "مطلوبة/محمّلة"
+                } else {
+                    "اختيارية/محمّلة"
+                }
+                MicrosoftStagesLog.recordLibraryStatus(
+                    appCtx,
+                    libName,
+                    "$label (loader=$OWNER_DEX)",
+                    fullPath
+                )
+            }
+            MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(appCtx)
+        }
+
+        /**
+         * تحميل مكتبات مايكروسوفت الأصلية في مسار `appCtx.classLoader` فقط:
          * 1. الخمس المطلوبة: فشل أي منها يُفشل (`NATIVE_LIB_LOAD_FAILED`).
          * 2. الاختيارية: كل مكتبة أخرى تبدأ بـ CognitiveServices.Speech؛
          *    فشلها يُسجّل بسطر واحد وتُستكمل بقية المكتبات بلا إعادة محاولة.
@@ -414,12 +503,13 @@ interface NeuralEngineProvider {
             for (libName in REQUIRED_MICROSOFT_NATIVE_LIBS) {
                 val prev = attemptedLibsInProcess[libName]
                 if (prev != null) {
-                    if (prev is AttemptOutcome.RequiredFailed) {
-                        lastNativeLoadSucceeded = false
+                    warnIfOwnedByOtherLoader(appCtx, libName, prev, OWNER_APP)
+                    val outcome = prev.outcome
+                    if (outcome is AttemptOutcome.RequiredFailed) {
                         MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(
                             appCtx
                         )
-                        return prev.failure
+                        return outcome.failure
                     }
                     continue
                 }
@@ -429,7 +519,11 @@ interface NeuralEngineProvider {
                     libName = libName
                 )
                 if (resolved == null) {
-                    attemptedLibsInProcess[libName] = AttemptOutcome.Skipped
+                    attemptedLibsInProcess[libName] = LibOwnerRecord(
+                        owner = OWNER_APP,
+                        fullPath = "",
+                        outcome = AttemptOutcome.Skipped
+                    )
                     MicrosoftStagesLog.recordLibraryStatus(
                         appCtx,
                         libName,
@@ -449,7 +543,16 @@ interface NeuralEngineProvider {
                 )
                 try {
                     loader(fullPath)
-                    attemptedLibsInProcess[libName] = AttemptOutcome.Loaded
+                    attemptedLibsInProcess[libName] = LibOwnerRecord(
+                        owner = OWNER_APP,
+                        fullPath = fullPath,
+                        outcome = AttemptOutcome.Loaded
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "native_lib_owner lib=$libName loader=$OWNER_APP " +
+                            "path=$fullPath"
+                    )
                     MicrosoftStagesLog.recordLibraryStatus(
                         appCtx,
                         libName,
@@ -468,8 +571,11 @@ interface NeuralEngineProvider {
                         fullPath = fullPath,
                         rawError = rawError
                     )
-                    attemptedLibsInProcess[libName] =
-                        AttemptOutcome.RequiredFailed(failed)
+                    attemptedLibsInProcess[libName] = LibOwnerRecord(
+                        owner = OWNER_APP,
+                        fullPath = fullPath,
+                        outcome = AttemptOutcome.RequiredFailed(failed)
+                    )
                     MicrosoftStagesLog.recordLibraryStatus(
                         appCtx,
                         libName,
@@ -481,7 +587,6 @@ interface NeuralEngineProvider {
                         "after System.load failed $libName path=$fullPath " +
                             "err=${t.javaClass.name}: $rawError"
                     )
-                    lastNativeLoadSucceeded = false
                     MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(appCtx)
                     return failed
                 }
@@ -492,14 +597,22 @@ interface NeuralEngineProvider {
                 appNativeDir = appNativeDir
             )
             for (libName in optionalOrdered) {
-                if (libName in attemptedLibsInProcess) continue
+                val prev = attemptedLibsInProcess[libName]
+                if (prev != null) {
+                    warnIfOwnedByOtherLoader(appCtx, libName, prev, OWNER_APP)
+                    continue
+                }
                 val resolved = resolveNativeLibFile(
                     moduleLibDir = moduleLibDir,
                     appNativeDir = appNativeDir,
                     libName = libName
                 )
                 if (resolved == null) {
-                    attemptedLibsInProcess[libName] = AttemptOutcome.Skipped
+                    attemptedLibsInProcess[libName] = LibOwnerRecord(
+                        owner = OWNER_APP,
+                        fullPath = "",
+                        outcome = AttemptOutcome.Skipped
+                    )
                     MicrosoftStagesLog.recordLibraryStatus(
                         appCtx,
                         libName,
@@ -519,7 +632,16 @@ interface NeuralEngineProvider {
                 )
                 try {
                     loader(fullPath)
-                    attemptedLibsInProcess[libName] = AttemptOutcome.Loaded
+                    attemptedLibsInProcess[libName] = LibOwnerRecord(
+                        owner = OWNER_APP,
+                        fullPath = fullPath,
+                        outcome = AttemptOutcome.Loaded
+                    )
+                    MicrosoftStagesLog.recordStage(
+                        appCtx,
+                        "native_lib_owner lib=$libName loader=$OWNER_APP " +
+                            "path=$fullPath"
+                    )
                     MicrosoftStagesLog.recordLibraryStatus(
                         appCtx,
                         libName,
@@ -533,8 +655,11 @@ interface NeuralEngineProvider {
                 } catch (t: Throwable) {
                     val rawError = t.message?.takeIf { it.isNotBlank() }
                         ?: t.toString()
-                    attemptedLibsInProcess[libName] =
-                        AttemptOutcome.OptionalFailed(rawError)
+                    attemptedLibsInProcess[libName] = LibOwnerRecord(
+                        owner = OWNER_APP,
+                        fullPath = fullPath,
+                        outcome = AttemptOutcome.OptionalFailed(rawError)
+                    )
                     MicrosoftStagesLog.recordLibraryStatus(
                         appCtx,
                         libName,
@@ -548,9 +673,26 @@ interface NeuralEngineProvider {
                 }
             }
 
-            lastNativeLoadSucceeded = true
             MicrosoftStagesLog.writeLoadedLibrariesSummaryLine(appCtx)
             return NativeLibLoadResult.Success
+        }
+
+        private fun warnIfOwnedByOtherLoader(
+            context: Context,
+            libName: String,
+            prev: LibOwnerRecord,
+            requestedOwner: String
+        ) {
+            if (prev.owner != requestedOwner &&
+                prev.outcome != AttemptOutcome.Skipped
+            ) {
+                MicrosoftStagesLog.recordStage(
+                    context,
+                    "WARN: $libName already loaded by " +
+                        "loader=${prev.owner} path=${prev.fullPath}; " +
+                        "blocking System.load in loader=$requestedOwner"
+                )
+            }
         }
 
         private fun resolveNativeLibFile(
@@ -605,6 +747,7 @@ interface NeuralEngineProvider {
         }
 
         private fun canLoadFactory(loader: ClassLoader?): Boolean {
+            canLoadFactoryOverrideForTesting?.let { return it(loader) }
             if (loader == null) return false
             return runCatching {
                 Class.forName(FACTORY_CLASS, false, loader)
@@ -614,6 +757,13 @@ interface NeuralEngineProvider {
         @Synchronized
         private fun getOrCreateDexClassLoader(context: Context): ClassLoader? {
             cachedClassLoader?.let { return it }
+            dexClassLoaderFactoryForTesting?.let { factory ->
+                val testLoader = runCatching { factory(context) }.getOrNull()
+                if (testLoader != null) {
+                    cachedClassLoader = testLoader
+                }
+                return testLoader
+            }
             return runCatching {
                 val apk = NeuralEngineStorage.moduleApk(context)
                 val optDir = NeuralEngineStorage.optimizedDexDir(context)

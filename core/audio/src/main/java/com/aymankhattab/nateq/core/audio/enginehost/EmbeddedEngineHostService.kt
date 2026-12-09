@@ -166,9 +166,10 @@ class EmbeddedEngineHostService : Service() {
                         this@EmbeddedEngineHostService
                     )
                 ) {
-                    val loadRes = NeuralEngineProvider.loadMicrosoftNativeLibs(
-                        this@EmbeddedEngineHostService
-                    )
+                    val loadRes =
+                        NeuralEngineProvider.prepareNativeLibsForHostInit(
+                            this@EmbeddedEngineHostService
+                        )
                     if (loadRes is NativeLibLoadResult.Failed) {
                         val msg = "${loadRes.libName}: ${loadRes.rawError}"
                         HostResult.failure("NATIVE_LIB_LOAD_FAILED", msg)
