@@ -25,6 +25,7 @@ import com.aymankhattab.nateq.core.audio.CrashGuard
 import com.aymankhattab.nateq.core.audio.EmergencyVoice
 import com.aymankhattab.nateq.core.audio.accessibility.RepeatSpellController
 import com.aymankhattab.nateq.core.audio.engine.AudioEffectManager
+import com.aymankhattab.nateq.core.audio.engine.AudioPathWait
 import com.aymankhattab.nateq.core.audio.engine.LastSpokenTextsTracker
 import com.aymankhattab.nateq.core.audio.engine.SalmaSpeechTracker
 import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
@@ -2364,8 +2365,9 @@ class AnnouncementSpeaker(
             return true
         }
         val engineAlreadyInitialized = isWarmupDoneForEngine(engine)
-        val effectiveTimeoutMs =
+        val effectiveTimeoutMs = AudioPathWait.cap(
             if (engineAlreadyInitialized) minOf(timeoutMs, 300L) else timeoutMs
+        )
         val startTime = SystemClock.elapsedRealtime()
         var pollIntervalMs = 50L
         var voices: Collection<Voice>? = null
@@ -2394,18 +2396,16 @@ class AnnouncementSpeaker(
                 )
                 return true
             }
-            try {
-                Thread.sleep(pollIntervalMs)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return false
-            }
+            // بند 10: نبضة حدثٍ قصيرة بدل النوم — تعود فوراً عند المقاطعة.
+            if (!AudioPathWait.awaitTick(pollIntervalMs)) return false
             pollIntervalMs = (pollIntervalMs + 50L).coerceAtMost(300L)
         }
         Log.w(
             TAG,
-            "[Warmup] timeout engine=${engine ?: "unknown"} " +
-                "locale=$locale timeoutMs=$effectiveTimeoutMs (proceeding)"
+            AudioPathWait.timeoutMessage(
+                engine,
+                "لم تكتمل جاهزية الأصوات/اللغة قبل النطق"
+            )
         )
         return gen == speechGeneration.get() && tts != null
     }

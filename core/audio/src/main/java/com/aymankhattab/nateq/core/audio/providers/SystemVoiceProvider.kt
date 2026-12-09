@@ -12,6 +12,7 @@ import android.util.LruCache
 import android.util.Log
 import android.widget.Toast
 import com.aymankhattab.nateq.core.audio.R
+import com.aymankhattab.nateq.core.audio.engine.AudioPathWait
 import com.aymankhattab.nateq.core.audio.engine.BytePool
 import com.aymankhattab.nateq.core.audio.engine.PcmEqualizer
 import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
@@ -36,6 +37,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
@@ -195,12 +197,6 @@ class SystemVoiceProvider(
          */
         internal const val MAX_CONSECUTIVE_SYNTH_FAILURES = 3
 
-        /** دورية إعادة المحاولة (افتراع مؤجل) لمقطعٍ وجد محركاً محجوزاً
-         *  قيد التهيئة في [prewarmingEngines] (سباق 2.1): لا يُنشئ مثيلاً
-         *  ثانياً ولا ينتزع محركاً غيرَ مكتمل — ينتظر اكتمالَ onInit،
-         *  وسقفُ الانتظار الكلي هو [INIT_TIMEOUT_MS]. */
-        private const val ENGINE_MATURITY_POLL_MS = 100L
-
         /** دورية فحص الإلغاء أثناء انتظار اكتمال الكتابة
          *  (25ms لتقليل التأخير). */
         internal const val CANCELLATION_POLL_MS = 25L
@@ -340,6 +336,33 @@ class SystemVoiceProvider(
      *  النطق قبل نضجها؛ أي فشل تسقطه التدفئة وسكت (لا يكسر طلباً). */
     private val prewarmingEngines = LinkedHashSet<String>()
 
+    /**
+     * إشارةُ اكتمال تهيئةٍ لكل محرك (بند 10): تُفتح لحظةَ وصول `onInit`
+     * أو انقضاء المهلة، فيستيقظ من ينتظر نضوج المحرك فوراً بدل إعادة
+     * تسجيل استطلاعٍ كل 100ms. مفتاحُها معرّف حزمة المحرك بعد تطبيعه.
+     */
+    private class PrewarmSignal {
+        val done = CompletableDeferred<Unit>()
+
+        /** نتيجة التهيئة، تُضبط قبل فتح [done] لتقرأها المنتظرات. */
+        @Volatile
+        var ready: Boolean = false
+    }
+
+    private val prewarmSignals =
+        ConcurrentHashMap<String, PrewarmSignal>()
+
+    /** إشارةُ نضوج [engine] لمن ينتظره؛ تُنشأ ذرّياً عند أول طلب. */
+    private fun prewarmSignalFor(engine: String): PrewarmSignal =
+        prewarmSignals.computeIfAbsent(engine) { PrewarmSignal() }
+
+    /** يُحرّر كل من ينتظر نضوج [engine] بالنتيجة [ready] ويُزيل الإشارة. */
+    private fun completePrewarmSignal(engine: String, ready: Boolean) {
+        val signal = prewarmSignals.remove(engine) ?: return
+        signal.ready = ready
+        signal.done.complete(Unit)
+    }
+
     /** قفل مزامنة دورة حياة المسبح والمثيلات:
      *  حسم الربط/الإعادة في [synthesizeWithEngine]
      *  والإغلاق في [shutdown] يتسابقان فعلياً
@@ -415,6 +438,8 @@ class SystemVoiceProvider(
             }
             enginePool.clear()
             prewarmingEngines.clear()
+            prewarmSignals.values.forEach { it.done.complete(Unit) }
+            prewarmSignals.clear()
             initializedEngines.clear()
             synthesizedEngines.clear()
             consecutiveFailures.clear()
@@ -821,10 +846,6 @@ class SystemVoiceProvider(
         val attemptedEngines = mutableSetOf(engine)
         val done = AtomicBoolean(false)
         val bindStartTime = SystemClock.uptimeMillis()
-        // بند ٧: سقف انتظار «نضوج» المحرك المُدفَّأ. بلا سقف كانت الحلقة
-        // تُعيد جدولة نفسها كل 100ms إلى الأبد إن تأخّر onInit أو غاب،
-        // فيعلق أول نطق بلا مهلة ولا يُبلَّغ المتصل بفشل المحرك.
-        val maturityDeadlines = HashMap<String, Long>()
         lateinit var attemptWith: (String, Int) -> Unit
         val speakNow = { engineInstance: TextToSpeech, enginePackage: String ->
             // بند ٩: المثيل خاص بهذه الجلسة — يُسجَّل ليُوقف عند الإلغاء.
@@ -931,28 +952,39 @@ class SystemVoiceProvider(
                                 onActiveEngineSwitch(currentEngine)
                                 speakNow(instance, currentEngine)
                             } else if (currentEngine in prewarmingEngines) {
-                                // بند ٧: انتظارٌ محدود بـ INIT_TIMEOUT_MS —
-                                // لا استطلاع 100ms بلا نهاية.
-                                val now = SystemClock.elapsedRealtime()
-                                val isWarm = currentEngine in initializedEngines
-                                val initTimeout = if (isWarm) {
-                                    INIT_TIMEOUT_WARM_MS
-                                } else {
-                                    INIT_TIMEOUT_COLD_MS
-                                }
-                                val waitDeadline =
-                                    maturityDeadlines.getOrPut(currentEngine) {
-                                        now + initTimeout
+                                // بند 10: انتظارُ حدث اكتمال التهيئة، لا حلقة
+                                // استطلاعٍ بالنوم. تُفتح الإشارة لحظة onInit
+                                // (أو الفشل) فيستيقظ الطلب فوراً، وسقف الانتظار
+                                // الواحد هو AudioPathWait.MAX_WAIT_MS.
+                                val signal = prewarmSignalFor(currentEngine)
+                                val timedOut = AtomicBoolean(false)
+                                Log.d(TAG,
+                                    "[Provider] await maturity:" +
+                                    " $currentEngine (event, cap=" +
+                                    "${AudioPathWait.MAX_WAIT_MS}ms)")
+                                val timeoutAction = Runnable {
+                                    if (!timedOut.compareAndSet(false, true)) {
+                                        return@Runnable
                                     }
-                                if (now >= waitDeadline) {
+                                    if (shutdownCalled || cancelled.get() ||
+                                        done.get()
+                                    ) {
+                                        return@Runnable
+                                    }
                                     Log.w(TAG,
-                                        "[Provider] maturity wait timeout:" +
-                                        " $currentEngine")
+                                        AudioPathWait.timeoutMessage(
+                                            currentEngine,
+                                            "لم يكتمل onInit للمحرك قيد " +
+                                                "التدفئة"
+                                        ))
                                     synchronized(ttsLock) {
                                         prewarmingEngines.remove(
                                             currentEngine
                                         )
                                     }
+                                    completePrewarmSignal(
+                                        currentEngine, false
+                                    )
                                     notifyEngineFailedOnce(currentEngine)
                                     val fallback = resolveFallbackEngine(
                                         currentEngine, attemptedEngines
@@ -964,19 +996,44 @@ class SystemVoiceProvider(
                                     } else if (!done.getAndSet(true)) {
                                         cont.resume(Unit)
                                     }
-                                } else {
-                                    Log.d(TAG,
-                                        "[Provider] await maturity:" +
-                                        " $currentEngine")
-                                    mainHandler.postDelayed({
-                                        if (!shutdownCalled
-                                            && !cancelled.get()
+                                }
+                                mainHandler.postDelayed(
+                                    timeoutAction,
+                                    AudioPathWait.MAX_WAIT_MS
+                                )
+                                signal.done.invokeOnCompletion {
+                                    mainHandler.post {
+                                        if (timedOut.get() ||
+                                            shutdownCalled ||
+                                            cancelled.get() ||
+                                            done.get()
                                         ) {
-                                            attemptWith(
-                                                currentEngine, rebindAttempts
-                                            )
+                                            return@post
                                         }
-                                    }, ENGINE_MATURITY_POLL_MS)
+                                        mainHandler.removeCallbacks(
+                                            timeoutAction
+                                        )
+                                        if (signal.ready) {
+                                            attemptWith(
+                                                currentEngine,
+                                                rebindAttempts
+                                            )
+                                            return@post
+                                        }
+                                        notifyEngineFailedOnce(currentEngine)
+                                        val fallback = resolveFallbackEngine(
+                                            currentEngine, attemptedEngines
+                                        )
+                                        if (fallback != null &&
+                                            !cancelled.get()
+                                        ) {
+                                            attemptedEngines.add(fallback)
+                                            done.set(false)
+                                            attemptWith(fallback, 0)
+                                        } else if (!done.getAndSet(true)) {
+                                            cont.resume(Unit)
+                                        }
+                                    }
                                 }
                             } else {
                                 Log.w(TAG,
@@ -989,6 +1046,9 @@ class SystemVoiceProvider(
                                 prewarmingEngines.add(
                                     currentEngine
                                 )
+                                // إشارةٌ ينتظرها أي طلبٍ متزامنٍ لهذا المحرك
+                                // بدل حلقة استطلاعٍ دورية.
+                                prewarmSignalFor(currentEngine)
                                 val initTimeout = if (currentEngine in
                                     initializedEngines
                                 ) {
@@ -1029,6 +1089,10 @@ class SystemVoiceProvider(
                                                                 .add(eng)
                                                             prewarmingEngines
                                                                 .remove(eng)
+                                                            completePrewarmSignal(
+                                                                eng,
+                                                                true
+                                                            )
                                                             Log.i(
                                                                 TAG,
                                                                 "[Provider] " +
@@ -1076,6 +1140,11 @@ class SystemVoiceProvider(
                                                         )
                                                         prewarmingEngines
                                                             .remove(eng)
+                                                        // كل من ينتظر نضوج هذا
+                                                        // المحرك يستيقظ الآن.
+                                                        completePrewarmSignal(
+                                                            eng, true
+                                                        )
                                                         onActiveEngineSwitch(
                                                             eng
                                                         )
@@ -1124,6 +1193,9 @@ class SystemVoiceProvider(
                                                     )
                                                 } else {
                                                     notifyEngineFailedOnce(eng)
+                                                    completePrewarmSignal(
+                                                        eng, false
+                                                    )
                                                     val fallback =
                                                         resolveFallbackEngine(
                                                             eng,
@@ -1166,6 +1238,7 @@ class SystemVoiceProvider(
                                             attemptWith(eng, 1)
                                         } else {
                                             notifyEngineFailedOnce(eng)
+                                            completePrewarmSignal(eng, false)
                                             val fallback =
                                                 resolveFallbackEngine(
                                                     eng, attemptedEngines
@@ -1198,6 +1271,9 @@ class SystemVoiceProvider(
                                                 currentEngine
                                             )
                                         }
+                                        completePrewarmSignal(
+                                            currentEngine, false
+                                        )
                                         // لا نغلق created هنا حتى يتمكن
                                         // onInit المتأخر من إضافته للمسبح
                                         if (rebindAttempts == 0 &&
@@ -1394,7 +1470,8 @@ class SystemVoiceProvider(
         }
 
         fun awaitVoiceReadyForLocale(timeoutMs: Long): Boolean {
-            val deadline = SystemClock.uptimeMillis() + timeoutMs
+            val deadline =
+                SystemClock.uptimeMillis() + AudioPathWait.cap(timeoutMs)
             // استطلاع تصاعدي 5 ثم 10 ثم 20 مللي كحد أقصى: لا 60 نداء
             // Binder في 300 مللي على المحركات البطيئة، مع بقاء المهلة كما هي.
             var pollDelayMs = 5L
@@ -1408,14 +1485,13 @@ class SystemVoiceProvider(
                 }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED) >=
                     TextToSpeech.LANG_AVAILABLE
                 if (voicesReady && langReady) return true
-                try {
-                    Thread.sleep(pollDelayMs)
-                    pollDelayMs = (pollDelayMs * 2).coerceAtMost(20L)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return false
-                }
+                // نبضة حدثٍ قصيرة (بند 10) بدل Thread.sleep؛ تعود فوراً
+                // عند المقاطعة فيُلغى الانتظار بدل إكماله.
+                if (!AudioPathWait.awaitTick(pollDelayMs)) return false
+                pollDelayMs = (pollDelayMs * 2).coerceAtMost(20L)
             }
+            Log.w(TAG, AudioPathWait.timeoutMessage(
+                enginePackage, "قائمة أصوات المحرك/اللغة غير جاهزة"))
             return false
         }
 
@@ -1438,8 +1514,9 @@ class SystemVoiceProvider(
                 target.locale ?: targetLocale
             }
             val targetLang = normalizeLanguage(effectiveLocale.language)
-            awaitVoiceReadyForLocale(300L)
-            val deadline = SystemClock.uptimeMillis() + 500L
+            awaitVoiceReadyForLocale(AudioPathWait.cap(300L))
+            val deadline =
+                SystemClock.uptimeMillis() + AudioPathWait.cap(500L)
             var applyPollDelayMs = 5L
             while (SystemClock.uptimeMillis() < deadline) {
                 if (cancelled.get()) return false
@@ -1463,14 +1540,9 @@ class SystemVoiceProvider(
                     actualVoiceName = currentName
                     return true
                 }
-                try {
-                    Thread.sleep(applyPollDelayMs)
-                    applyPollDelayMs =
-                        (applyPollDelayMs * 2).coerceAtMost(20L)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return false
-                }
+                if (!AudioPathWait.awaitTick(applyPollDelayMs)) return false
+                applyPollDelayMs =
+                    (applyPollDelayMs * 2).coerceAtMost(20L)
             }
             val current = runCatching { engine.voice?.name }.getOrNull()
             actualVoiceName = current
@@ -2229,6 +2301,7 @@ class SystemVoiceProvider(
                         skip = true
                     } else {
                         prewarmingEngines.add(engine)
+                        prewarmSignalFor(engine)
                     }
                 }
                 if (skip) continue
@@ -2247,6 +2320,7 @@ class SystemVoiceProvider(
                             synchronized(ttsLock) {
                                 if (built == null) {
                                     prewarmingEngines.remove(engine)
+                                    completePrewarmSignal(engine, false)
                                     return@synchronized
                                 }
                                 when {
@@ -2259,6 +2333,11 @@ class SystemVoiceProvider(
                                     else -> SharedTtsClient.release(built)
                                 }
                                 prewarmingEngines.remove(engine)
+                                completePrewarmSignal(
+                                    engine,
+                                    status == TextToSpeech.SUCCESS &&
+                                        !shutdownCalled
+                                )
                             }
                         }
                     }
@@ -2271,6 +2350,7 @@ class SystemVoiceProvider(
                     synchronized(ttsLock) {
                         prewarmingEngines.remove(engine)
                     }
+                    completePrewarmSignal(engine, false)
                     continue
                 }
                 hold[0] = instance
@@ -2282,6 +2362,7 @@ class SystemVoiceProvider(
                         synchronized(ttsLock) {
                             prewarmingEngines.remove(engine)
                         }
+                        completePrewarmSignal(engine, false)
                         SharedTtsClient.release(instance)
                     }
                 }, INIT_TIMEOUT_MS)

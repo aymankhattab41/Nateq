@@ -9,6 +9,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import com.aymankhattab.nateq.core.audio.engine.AudioPathWait
 import com.aymankhattab.nateq.core.audio.providers.AcapelaVoiceDiagnostics
 import com.aymankhattab.nateq.core.audio.providers.MicrosoftStagesLog
 import java.io.File
@@ -747,7 +748,8 @@ object HostCrashDiagnostics {
                 it.processName.endsWith(":engine_host")
             }
             if (hostExit != null) break
-            SystemClock.sleep(100L)
+            // بند 10: نبضة انتظار على إشارتها بدل SystemClock.sleep.
+            AudioPathWait.awaitTick(100L)
         }
 
         if (hostExit == null) {

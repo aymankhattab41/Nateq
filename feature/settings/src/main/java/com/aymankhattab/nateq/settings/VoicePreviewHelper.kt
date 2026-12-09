@@ -18,6 +18,7 @@ import com.aymankhattab.nateq.core.audio.announcement.prepareArabicForEngine
 import com.aymankhattab.nateq.core.audio.announcement.EventLoudnessPolicy
 import com.aymankhattab.nateq.core.audio.announcement.ResolvedAudioRoute
 import com.aymankhattab.nateq.core.audio.engine.AudioEffectManager
+import com.aymankhattab.nateq.core.audio.engine.AudioPathWait
 import com.aymankhattab.nateq.core.audio.engine.SalmaSpeechTracker
 import com.aymankhattab.nateq.core.audio.engine.SharedTtsClient
 import com.aymankhattab.nateq.core.audio.engine.SpeechRole
@@ -579,7 +580,8 @@ internal class VoicePreviewHelper(private val context: Context) {
                                             speechCorrelationId
                                     )
                             }
-                            Thread.sleep(25)
+                            // بند 10: نبضة انتظار على إشارتها بدل Thread.sleep.
+                            AudioPathWait.awaitTick(25L)
                         }
                         runCatching { t.stop() }
                     }

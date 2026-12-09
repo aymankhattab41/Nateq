@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.FileObserver
 import android.system.Os
 import android.util.Log
+import com.aymankhattab.nateq.core.audio.engine.AudioPathWait
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -160,14 +161,8 @@ object NativeFileProbe {
                 while (isRunning.get()) {
                     val current = captureCurrentOpenFdTargets()
                     capturedFdTargets.addAll(current)
-                    try {
-                        Thread.sleep(1)
-                    } catch (e: InterruptedException) {
-                        Log.d(
-                            TAG,
-                            "مقاطعة نوم خيط فحص fd: " +
-                                "${e.javaClass.simpleName}: ${e.message}"
-                        )
+                    // بند 10: نبضة انتظار قصيرة على إشارتها بدل النوم.
+                    if (!AudioPathWait.awaitTick(1L)) {
                         break
                     }
                 }

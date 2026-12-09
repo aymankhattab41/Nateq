@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import com.aymankhattab.nateq.core.audio.engine.AudioPathWait
 import com.aymankhattab.nateq.core.audio.engine.SynthesisBudget
 import com.aymankhattab.nateq.core.audio.engine.VoiceReadinessCoordinator
 import com.aymankhattab.nateq.core.audio.providers.AcapelaModuleProvider
@@ -24,6 +25,7 @@ import java.io.FileOutputStream
 import java.io.PrintStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -105,6 +107,37 @@ class EmbeddedEngineHostService : Service() {
     private val speakingIsBackground = AtomicBoolean(false)
     /** عدد الطلبات الحقيقية المنتظرة؛ يسبقها إيقاف التدفئة الجارية. */
     private val pendingRealRequests = AtomicInteger(0)
+
+    /** قفلُ عدّاد الطلبات الحقيقية وإشارةُ خلوّه (بند 10): تُفتح الإشارة
+     *  لحظة هبوط العدّاد إلى صفر فيستيقظ المنتظرون فوراً بدل نومٍ متكرر. */
+    private val realRequestsLock = Any()
+    private var realRequestsIdle = CountDownLatch(0)
+
+    /** يُسجّل طلباً حقيقياً جديداً ويُعيد إغلاق إشارة الخلوّ. */
+    private fun realRequestQueued() {
+        synchronized(realRequestsLock) {
+            if (pendingRealRequests.get() == 0) {
+                realRequestsIdle = CountDownLatch(1)
+            }
+            pendingRealRequests.incrementAndGet()
+        }
+    }
+
+    /** يُنهي طلباً حقيقياً ويفتح إشارة الخلوّ عند هبوط العدّاد إلى صفر. */
+    private fun realRequestFinished() {
+        synchronized(realRequestsLock) {
+            if (pendingRealRequests.decrementAndGet() <= 0) {
+                pendingRealRequests.set(0)
+                realRequestsIdle.countDown()
+            }
+        }
+    }
+
+    /** ينتظر خلوّ الطلبات الحقيقية على حدثها بسقف [AudioPathWait.cap]. */
+    private fun awaitRealRequestsIdle(): Boolean {
+        val latch = synchronized(realRequestsLock) { realRequestsIdle }
+        return AudioPathWait.awaitSignal(latch)
+    }
 
     private lateinit var executor: ExecutorService
     private lateinit var watchdog: ScheduledExecutorService
@@ -470,7 +503,7 @@ class EmbeddedEngineHostService : Service() {
             val budgetMs = SynthesisBudget.inactivityBudgetMs(content.length)
             val isBackgroundRequest = volume <= 0f
             if (!isBackgroundRequest) {
-                pendingRealRequests.incrementAndGet()
+                realRequestQueued()
                 // بند 22: أوقف تدفئة/معاينة جارية فور وصول طلب حقيقي.
                 if (speakingIsBackground.get()) {
                     val speaking = speakingRequestId.get()
@@ -494,12 +527,22 @@ class EmbeddedEngineHostService : Service() {
                         while (true) {
                             if (cancelled.get()) break
                             if (pendingRealRequests.get() > 0) {
-                                if (cancelled.get()) break
-                                Thread.sleep(20)
+                                // بند 10: انتظار حدث خلوّ الطلبات الحقيقية
+                                // بسقف AudioPathWait.MAX_WAIT_MS، لا نوم 20ms.
+                                if (!awaitRealRequestsIdle() &&
+                                    pendingRealRequests.get() > 0
+                                ) {
+                                    Log.w(TAG,
+                                        AudioPathWait.timeoutMessage(
+                                            id,
+                                            "المحرك مشغول بطلبات حقيقية"
+                                        ))
+                                    break
+                                }
                                 continue
                             }
                             if (speakGate.tryAcquire(
-                                    25,
+                                    AudioPathWait.TICK_MS,
                                     TimeUnit.MILLISECONDS
                                 )
                             ) {
@@ -633,7 +676,7 @@ class EmbeddedEngineHostService : Service() {
                     }
                     if (gateHeld) speakGate.release()
                     if (!isBackgroundRequest) {
-                        pendingRealRequests.decrementAndGet()
+                        realRequestFinished()
                     }
                     activeCancels.remove(requestId)
                     sink.close()
@@ -641,7 +684,7 @@ class EmbeddedEngineHostService : Service() {
             }
             } catch (t: Throwable) {
                 if (!isBackgroundRequest) {
-                    pendingRealRequests.decrementAndGet()
+                    realRequestFinished()
                 }
                 activeCancels.remove(requestId)
                 runCatching {
@@ -677,12 +720,15 @@ class EmbeddedEngineHostService : Service() {
                     this@EmbeddedEngineHostService
                 )
                 stopSelf()
-                Thread {
-                    runCatching { Thread.sleep(60L) }
+                // بند 10: جدولة القتل بعد مهلة قصيرة تسمح بصرف ردّ Binder،
+                // بلا نومٍ في خيط (كان Thread.sleep(60L) داخل خيط جديد).
+                android.os.Handler(
+                    android.os.Looper.getMainLooper()
+                ).postDelayed({
                     android.os.Process.killProcess(
                         android.os.Process.myPid()
                     )
-                }.start()
+                }, 60L)
                 return HostProtocol.ok()
             }
             val rawId = engineId ?: return HostProtocol.error(

@@ -11,6 +11,7 @@ import android.os.Environment
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
+import com.aymankhattab.nateq.core.audio.engine.AudioPathWait
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import java.io.File
 import java.io.FileInputStream
@@ -478,11 +479,8 @@ object CallRecordManager {
                 } else if (readCount == 0) {
                     consecutiveZeros++
                     if (consecutiveZeros > 5) {
-                        try {
-                            Thread.sleep(20L)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
+                        // بند 10: نبضة انتظار على إشارتها بدل Thread.sleep.
+                        if (!AudioPathWait.awaitTick(20L)) break
                     }
                     if (consecutiveZeros >= 50) {
                         Log.w(
@@ -511,11 +509,7 @@ object CallRecordManager {
                         )
                         break
                     }
-                    try {
-                        Thread.sleep(20L)
-                    } catch (_: InterruptedException) {
-                        break
-                    }
+                    if (!AudioPathWait.awaitTick(20L)) break
                 }
             }
         } catch (e: Exception) {

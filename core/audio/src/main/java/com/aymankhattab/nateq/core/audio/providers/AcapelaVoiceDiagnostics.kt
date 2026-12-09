@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import com.aymankhattab.nateq.core.audio.engine.AcapelaPerformanceCounters
+import com.aymankhattab.nateq.core.audio.engine.AudioPathWait
 import com.aymankhattab.nateq.core.audio.engine.SalmaSpeechTracker
 import com.aymankhattab.nateq.core.audio.enginehost.AcapelaHostSession
 import com.aymankhattab.nateq.core.audio.enginehost.EngineHostClient
@@ -3608,7 +3609,8 @@ object AcapelaVoiceDiagnostics {
                     System.currentTimeMillis() - startWait < drainTimeoutMs &&
                     !cancelled.get()
                 ) {
-                    Thread.sleep(30)
+                    // بند 10: نبضة انتظار على إشارتها بدل Thread.sleep.
+                    AudioPathWait.awaitTick(30L)
                 }
                 val finalState = if (cancelled.get()) {
                     "CANCELLED"
@@ -4846,7 +4848,7 @@ object AcapelaVoiceDiagnostics {
                         return true
                     }
                 }
-                runCatching { Thread.sleep(25L) }
+                runCatching { AudioPathWait.awaitTick(25L) }
             }
             if (!startMarkerSeen && stopReason.isBlank()) {
                 stopReason = "START_MARKER_TIMEOUT"
@@ -4900,7 +4902,7 @@ object AcapelaVoiceDiagnostics {
                         }
                     }
                     if (endMarkerSeen) break
-                    runCatching { Thread.sleep(30L) }
+                    runCatching { AudioPathWait.awaitTick(30L) }
                 }
             }
             if (stopReason.isBlank()) {
