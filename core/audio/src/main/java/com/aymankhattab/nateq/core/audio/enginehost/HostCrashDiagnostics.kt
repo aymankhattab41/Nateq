@@ -167,6 +167,13 @@ object HostCrashDiagnostics {
         }.getOrNull()
     }
 
+    /**
+     * يُبني نص تقرير انهيار Java. `Thread.id` أُهمل في Java 19 لصالح
+     * `threadId()`، لكن البديل متاح في Android 36+ فقط بينما minSdk=24 —
+     * فيبقى `id` الطريق الصحيح الوحيد على النطاق المدعوم، وكتم التحذير
+     * هنا مقصود لا إهمال.
+     */
+    @Suppress("DEPRECATION")
     private fun buildHostJavaCrashText(
         context: Context,
         thread: Thread,

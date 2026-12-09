@@ -829,11 +829,17 @@ class EmbeddedEngineHostService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
+    /**
+     * `TRIM_MEMORY_RUNNING_LOW` أُهمل في API 34، لكنه ما يزال العتبة
+     * الوحيدة المعبّرة عن «الذاكرة منخفضة والتطبيق يعمل» على النطاق
+     * المدعوم (minSdk 24..37)، والبدائل الجديدة تغيّر متى يُخفَّض الحمل.
+     * فإبقاؤه مقصود وكتم التحذير هنا لا إهمال. والشرط الثاني زائد لأن
+     * `TRIM_MEMORY_BACKGROUND` أعلى من `TRIM_MEMORY_RUNNING_LOW`.
+     */
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        ) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             sessions[HostProtocol.ENGINE_MICROSOFT]?.trimResources()
             (sessions[HostProtocol.ENGINE_VOCALIZER] as? VocalizerHostSession)
                 ?.trimResources()

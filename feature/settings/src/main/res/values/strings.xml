@@ -762,6 +762,7 @@
     <string name="read_later_back">رجوع</string>
     <string name="read_later_item_actions_title">إجراءات النص</string>
     <string name="changelog_text">
+1.6.230 — إصلاح تحذيري deprecated في مسار الصوت: كتم مقصود لـ Thread.id (بديله threadId متاح في Android 36+ فقط بينما minSdk 24) ولثابت TRIM_MEMORY_RUNNING_LOW (العتبة الصحيحة الوحيدة على النطاق المدعوم) مع توثيق السبب وحذف شرط TRIM_MEMORY_BACKGROUND الزائد
 1.6.229 — استبدال كل Thread.sleep وSystemClock.sleep في مسار الصوت (خدمة النطق ومضيف المحركات ومقدّمو الأصوات والإعلانات ومعاينة الأصوات) بانتظار على حدث بسقف 3 ثوانٍ عبر AudioPathWait مع رسالة مهلة تحمل اسم المحرك والسبب، وحارس اختبار يمنع أي نوم حاصر
 1.6.228 — تحديد محمّل وحدة مايكروسوفت أولاً في NeuralEngineProvider.createSession وEmbeddedEngineHostService ومنع أي System.load في مسار DexClassLoader لمنع تعارض فتح المكتبات من محمّلين في ART، مع ربط attemptedLibsInProcess بهوية المحمّل app أو dex وتسجيل native_lib_owner لكل مكتبة في ms_stages.txt
 1.6.227 — إزالة -repackageclasses ومنع تسطيح وتصادم أسماء أصناف وحدة مايكروسوفت والواجهات الحدودية في قواعد R8 لـ neural-engine والتطبيق، وفرض ختم files/neural_engine/module_stamp.txt لمقارنة versionCode وحجم module.apk عند كل تشغيل ومسح النسخة القديمة وتجديدها تلقائياً دون مساس بالأصوات، وإثبات codeSource والمحمّل لكل أصناف MicrosoftHostSession وdeclaredClasses والواجهات الحدودية في ms_stages.txt قبل session.init
