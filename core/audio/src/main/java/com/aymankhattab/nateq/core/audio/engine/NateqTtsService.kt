@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.media.AudioFormat
+import android.os.Binder
 import android.os.Build
 import android.os.SystemClock
 import android.speech.tts.SynthesisCallback
@@ -141,6 +142,9 @@ class NateqTtsService : TextToSpeechService() {
         private const val PCM_16BIT = AudioFormat.ENCODING_PCM_16BIT
         private const val EMPTY_TEXT_SAMPLE_RATE = 16_000
 
+        /** هوية UID غير معروفة (خارج سياق Binder أو تعذّر قراءة المتصل). */
+        internal const val INVALID_CALLING_UID = -1
+
         /**
          * مهلة الطلب الواحد كاملةً — ميزانيةُ تخليق نصّه
          * مضافاً إليها تكلفةُ الوحدة، لا تقديرٌ مستقلّ عنها.
@@ -259,6 +263,7 @@ class NateqTtsService : TextToSpeechService() {
             val effectCategory: String,
             val enqueuedUptimeMs: Long,
             val callback: SynthesisCallback?,
+            val callingUid: Int = INVALID_CALLING_UID,
             val isPoisonPill: Boolean = false
         ) {
             companion object {
@@ -328,6 +333,15 @@ class NateqTtsService : TextToSpeechService() {
     @androidx.annotation.VisibleForTesting
     @Volatile
     internal var sentenceTimeoutMsForTesting: Long? = null
+
+    /** نافذة التجميع في الاختبارات (بند 11) — null يعني القيمة الافتراضية. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var sentenceCompletionDebounceMsForTesting: Long? = null
+
+    private fun sentenceCompletionDebounceMs(): Long =
+        sentenceCompletionDebounceMsForTesting
+            ?: SentenceCompletionPolicy.DEBOUNCE_MS
 
     @androidx.annotation.VisibleForTesting
     internal fun getQueuedRequestCountForTesting(): Int =
@@ -536,6 +550,24 @@ class NateqTtsService : TextToSpeechService() {
     @androidx.annotation.VisibleForTesting
     internal fun getActiveJobGenerationForTesting(): Long =
         activeJobGeneration
+
+    /** بند 11: نص الجملة الجارية وUID صاحبها — أساس كشف الامتداد/التكرار. */
+    @Volatile private var activeRawText: String = ""
+    @Volatile private var activeCallingUid: Int = INVALID_CALLING_UID
+
+    /** قفل حالة التأجيل: الطلب المعلّق ومؤقت الإيقاف المؤجَّل. */
+    private val pendingLock = Any()
+    private var pendingReplacement: QueuedSynthesisRequest? = null
+    private var pendingStopJob: Job? = null
+    private val stopRequestToken = AtomicLong(0L)
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getPendingReplacementCountForTesting(): Int =
+        synchronized(pendingLock) { if (pendingReplacement == null) 0 else 1 }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun hasDeferredStopForTesting(): Boolean =
+        synchronized(pendingLock) { pendingStopJob != null }
 
     /** عملية الإقلاع الخلفية (اكتشاف اللغات + تدفئة الكاش، بند ب.txt 3.5-1)
      *  — تُلغى فور ورود أول onSynthesizeText حتى لا تزاحم التخليقَ الحقيقي
@@ -875,6 +907,8 @@ class NateqTtsService : TextToSpeechService() {
         synthesisRequestQueue.clear()
         synthesisRequestQueue.offer(QueuedSynthesisRequest.POISON_PILL)
         activeJob?.cancel()
+        cancelDeferredStop()
+        completeDroppedRequests(clearPendingReplacement())
         if (::settings.isInitialized) {
             runCatching {
                 settings.unregisterOnSharedPreferenceChangeListener(
@@ -1149,13 +1183,175 @@ class NateqTtsService : TextToSpeechService() {
     }
 
     override fun onStop() {
-        // إيقاف صريح من إطار TTS: إبطال الدورة الحالية وما ينتظر في
-        // الطابور فوراً لمنع تسرب مخرجات، مع السماح لطلبات جديدة لاحقة.
+        // بند 11: عند تفعيل «إكمال الجملة قبل الجملة الجديدة» لا يُقطع
+        // النطق الجاري فوراً؛ يُؤجَّل الإيقاف نافذة تجميع قصيرة فإن جاء
+        // طلب جديد خلالها أُلغي الإيقاف وأُكملت الجملة. انقضاء النافذة
+        // بلا طلب جديد = إيقاف صريح فعلي. الإعداد المعطّل يُبقي السلوك
+        // القديم حرفياً (إيقاف فوري).
         interruptedBySensor = false
+        if (isCompleteSentenceEnabled() && hasActiveSpeech()) {
+            scheduleDeferredStop()
+            return
+        }
+        cancelDeferredStop()
+        performImmediateStop(deliverDoneForSensor = false)
+        completeDroppedRequests(clearPendingReplacement())
+    }
+
+    /** هل «إكمال الجملة قبل الجملة الجديدة» مفعّل؟ (افتراضياً نعم). */
+    private fun isCompleteSentenceEnabled(): Boolean {
+        if (!::settings.isInitialized) return false
+        return runCatching {
+            settings.isCompleteSentenceBeforeNewEnabled()
+        }.getOrDefault(false)
+    }
+
+    private fun hasActiveSpeech(): Boolean = activeJob != null
+
+    /** الإيقاف الفعلي: يبطل الدورة الجارية ويفرّغ ما ينتظر في الطابور. */
+    private fun performImmediateStop(deliverDoneForSensor: Boolean) {
         val newGen = requestGeneration.incrementAndGet()
-        drainQueuedRequests(deliverDoneForSensor = false)
+        drainQueuedRequests(deliverDoneForSensor)
         if (activeJobGeneration < newGen) {
             activeJob?.cancel()
+        }
+    }
+
+    /** جدولة إيقاف مؤجَّل بعد [SentenceCompletionPolicy.DEBOUNCE_MS]. */
+    private fun scheduleDeferredStop() {
+        val token = stopRequestToken.incrementAndGet()
+        synchronized(pendingLock) {
+            pendingStopJob?.cancel()
+            pendingStopJob = serviceScope.launch {
+                delay(sentenceCompletionDebounceMs())
+                val dropped = synchronized(pendingLock) {
+                    if (stopRequestToken.get() != token) {
+                        return@launch
+                    }
+                    pendingStopJob = null
+                    performImmediateStop(deliverDoneForSensor = false)
+                    val pending = pendingReplacement
+                    pendingReplacement = null
+                    pending
+                }
+                completeDroppedRequests(listOfNotNull(dropped))
+            }
+        }
+    }
+
+    /** إلغاء أي إيقاف مؤجَّل (طلب جديد وصل أو إيقاف فوري صريح). */
+    private fun cancelDeferredStop() {
+        stopRequestToken.incrementAndGet()
+        synchronized(pendingLock) {
+            pendingStopJob?.cancel()
+            pendingStopJob = null
+        }
+    }
+
+    /**
+     * يستهلك إيقافاً مؤجَّلاً إن وُجد ويردّ: هل كان هناك إيقاف مُؤجَّل؟
+     * يُستدعى عند وصول طلب جديد فيُبطل الإيقاف ويُبقي الجملة الجارية.
+     */
+    private fun consumeDeferredStop(): Boolean {
+        val hadPending = synchronized(pendingLock) {
+            val had = pendingStopJob != null
+            pendingStopJob?.cancel()
+            pendingStopJob = null
+            had
+        }
+        if (hadPending) stopRequestToken.incrementAndGet()
+        return hadPending
+    }
+
+    /**
+     * بند 11: طلب وصل أثناء جملة جارية بعد إيقاف مُؤجَّل — يُحفظ ليُنطق
+     * بعد اكتمال الجارية (استبدال الأقدم لا تكديسه)، ويُدمج الامتداد
+     * الحرفي فيُنطق الجزء الجديد فقط.
+     */
+    private fun attachPendingReplacement(item: QueuedSynthesisRequest) {
+        val prepared = prepareForContinuation(item)
+        if (prepared == null) {
+            completeDroppedRequests(listOf(item))
+            return
+        }
+        val dropped = ArrayList<QueuedSynthesisRequest>()
+        synchronized(pendingLock) {
+            pendingReplacement?.let { dropped.add(it) }
+            pendingReplacement = prepared
+        }
+        completeDroppedRequests(dropped)
+        promotePendingIfIdle()
+    }
+
+    /**
+     * يكشف التكرار الحرفي (يُسقط الطلب) والامتداد (يُبقي الجزء الجديد
+     * فقط). إن اختلف المتصل أو لم يكن امتداداً يُعاد الطلب كما هو.
+     */
+    private fun prepareForContinuation(
+        item: QueuedSynthesisRequest
+    ): QueuedSynthesisRequest? {
+        val active = activeRawText
+        if (active.isBlank() || !sameCaller(item.callingUid)) return item
+        if (SentenceCompletionPolicy.isDuplicate(active, item.rawText)) {
+            return null
+        }
+        if (!SentenceCompletionPolicy.isExtension(active, item.rawText)) {
+            return item
+        }
+        val remainder = SentenceCompletionPolicy.extensionRemainder(
+            active,
+            item.rawText
+        )
+        if (remainder.isBlank()) return null
+        return item.copy(rawText = remainder)
+    }
+
+    /** هل الطلب من نفس تطبيق الجملة الجارية؟ (UID غير معروف = تقبّل). */
+    private fun sameCaller(uid: Int): Boolean =
+        activeCallingUid == INVALID_CALLING_UID ||
+            uid == INVALID_CALLING_UID ||
+            uid == activeCallingUid
+
+    private fun clearPendingReplacement(): List<QueuedSynthesisRequest> {
+        val pending = synchronized(pendingLock) {
+            val current = pendingReplacement
+            pendingReplacement = null
+            current
+        }
+        return listOfNotNull(pending)
+    }
+
+    /** إنهاء callbacks الطلبات المُسقَطة كي لا تتعطل عملاء QUEUE_ADD. */
+    private fun completeDroppedRequests(
+        items: List<QueuedSynthesisRequest>
+    ) {
+        for (item in items) {
+            if (item.isPoisonPill) continue
+            runCatching {
+                item.callback?.start(EMPTY_TEXT_SAMPLE_RATE, PCM_16BIT, 1)
+                item.callback?.done()
+            }
+        }
+    }
+
+    private fun promotePendingIfIdle() {
+        if (hasActiveSpeech()) return
+        promotePendingReplacement()
+    }
+
+    /** نقل الطلب المعلّق إلى الطابور بعد اكتمال الجملة الجارية. */
+    private fun promotePendingReplacement() {
+        val pending = synchronized(pendingLock) {
+            val current = pendingReplacement
+            pendingReplacement = null
+            current
+        } ?: return
+        if (pending.generation < requestGeneration.get()) {
+            completeDroppedRequests(listOf(pending))
+            return
+        }
+        if (!synthesisRequestQueue.offer(pending)) {
+            completeDroppedRequests(listOf(pending))
         }
     }
 
@@ -1204,6 +1400,8 @@ class NateqTtsService : TextToSpeechService() {
      *  TalkBack سليماً ليكمل الطلب التالي. */
     private fun interruptSynthesis() {
         interruptedBySensor = true
+        cancelDeferredStop()
+        completeDroppedRequests(clearPendingReplacement())
         val newGen = requestGeneration.incrementAndGet()
         drainQueuedRequests(deliverDoneForSensor = true)
         if (activeJobGeneration < newGen) {
@@ -1229,6 +1427,13 @@ class NateqTtsService : TextToSpeechService() {
             }
             return
         }
+        val callingUid = runCatching { Binder.getCallingUid() }
+            .getOrDefault(INVALID_CALLING_UID)
+        // بند 11: إن سبق هذا الطلب onStop مؤجَّل (تبدّل تركيز/طلب جديد)
+        // يُلغى الإيقاف ويُحفظ الطلب لينطق بعد اكتمال الجملة الجارية بدل
+        // قطعها. بدون إيقاف مؤجَّل (QUEUE_ADD) يبقى التسلسل الطبيعي كما هو.
+        val deferredStopConsumed = isCompleteSentenceEnabled() &&
+            consumeDeferredStop()
         ensureQueueConsumerStarted()
         val queued = QueuedSynthesisRequest(
             generation = requestGeneration.get(),
@@ -1245,8 +1450,16 @@ class NateqTtsService : TextToSpeechService() {
                 AudioEffectManager.PARAM_CATEGORY
             ).orEmpty(),
             enqueuedUptimeMs = monotonicNowMs(),
-            callback = callback
+            callback = callback,
+            callingUid = callingUid
         )
+        if (deferredStopConsumed) {
+            if (hasActiveSpeech()) {
+                attachPendingReplacement(queued)
+                return
+            }
+            completeDroppedRequests(clearPendingReplacement())
+        }
         if (!synthesisRequestQueue.offer(queued)) {
             Log.w(TAG, "onSynthesizeText() queue rejected request")
             runCatching { callback.error(TextToSpeech.ERROR_SERVICE) }
@@ -1273,12 +1486,15 @@ class NateqTtsService : TextToSpeechService() {
                     TAG,
                     "queue skipped stopped item gen=${item.generation}"
                 )
+                promotePendingReplacement()
                 continue
             }
             try {
                 processQueuedSynthesisRequest(item)
             } catch (t: Throwable) {
                 Log.e(TAG, "Unhandled error in synthesis queue item", t)
+            } finally {
+                promotePendingReplacement()
             }
         }
     }
@@ -1294,6 +1510,8 @@ class NateqTtsService : TextToSpeechService() {
         VoiceCatalog.cancelActiveDiscovery()
         val speechToken = VoiceReadinessCoordinator.onSpeechRequested()
         val rawText = item.rawText
+        activeRawText = rawText
+        activeCallingUid = item.callingUid
         Log.d(
             TAG,
             "onSynthesizeText() worker len=${rawText.length}" +
@@ -1774,6 +1992,8 @@ class NateqTtsService : TextToSpeechService() {
             if (activeJobGeneration == myGen) {
                 activeJob = null
             }
+            activeRawText = ""
+            activeCallingUid = INVALID_CALLING_UID
             if (audioSessionId > 0) {
                 audioEffectManager.detach(audioSessionId)
             }

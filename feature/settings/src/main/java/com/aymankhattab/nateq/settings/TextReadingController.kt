@@ -29,6 +29,7 @@ internal class TextReadingController(
     private var switchEgyptianSpeechProcessing: SwitchMaterial? = null
     private var switchDynamicSpeed: SwitchMaterial? = null
     private var switchMultiVoiceReader: SwitchMaterial? = null
+    private var switchCompleteSentenceBeforeNew: SwitchMaterial? = null
     private var btnSecondaryLanguage: MaterialButton? = null
     private var btnNumberReadingLanguage: MaterialButton? = null
 
@@ -139,6 +140,25 @@ internal class TextReadingController(
             _, checked ->
             runCatching { settings.setMultiVoiceReaderEnabled(checked) }
             updateMultiVoiceReaderContentDescription(checked)
+            onStatusChanged()
+            fragment.view?.announceCompat(
+                fragment.getString(
+                    if (checked) R.string.announcement_turned_on
+                    else R.string.announcement_turned_off
+                )
+            )
+        }
+
+        switchCompleteSentenceBeforeNew =
+            view.findViewById(R.id.switch_complete_sentence_before_new)
+        switchCompleteSentenceBeforeNew?.isChecked = runCatching {
+            settings.isCompleteSentenceBeforeNewEnabled()
+        }.getOrDefault(true)
+        switchCompleteSentenceBeforeNew?.setOnCheckedChangeListener {
+            _, checked ->
+            runCatching {
+                settings.setCompleteSentenceBeforeNewEnabled(checked)
+            }
             onStatusChanged()
             fragment.view?.announceCompat(
                 fragment.getString(
@@ -352,6 +372,7 @@ internal class TextReadingController(
     fun cleanup() {
         spinnerPunctuationLevel = null
         switchTashkeelPreserved = null
+        switchCompleteSentenceBeforeNew = null
         btnSecondaryLanguage = null
         btnNumberReadingLanguage = null
     }

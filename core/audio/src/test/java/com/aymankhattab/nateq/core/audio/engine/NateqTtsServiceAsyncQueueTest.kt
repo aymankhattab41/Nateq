@@ -96,7 +96,7 @@ class NateqTtsServiceAsyncQueueTest {
             desiredVoiceName: String?,
             category: String?
         ) {
-            val tid = Thread.currentThread().id
+            val tid = Thread.currentThread().threadId()
             val pcm = onSpeak(text, tid)
             onFormatInfo(16_000, 1)
             onAudioChunk(pcm, pcm.size)
@@ -197,9 +197,22 @@ class NateqTtsServiceAsyncQueueTest {
         method.invoke(service)
     }
 
+    /** انتظار شرط بلا نومٍ مصمت: نبضةُ latch قصيرة داخل سقفٍ صريح. */
+    private fun awaitCondition(
+        timeoutMs: Long = 2_000L,
+        condition: () -> Boolean
+    ): Boolean {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            if (condition()) return true
+            CountDownLatch(1).await(10L, TimeUnit.MILLISECONDS)
+        }
+        return condition()
+    }
+
     @Test
     fun onSynthesizeText_returnsUnder50ms_andRunsOffBinderThread() {
-        val callerThreadId = Thread.currentThread().id
+        val callerThreadId = Thread.currentThread().threadId()
         val synthThreadIds = Collections.synchronizedList(mutableListOf<Long>())
         val synthEntered = CountDownLatch(1)
         val releaseSynth = CountDownLatch(1)
@@ -357,6 +370,9 @@ class NateqTtsServiceAsyncQueueTest {
 
     @Test
     fun onStop_clearsPendingQueueItems_andCancelsActiveSentence() {
+        // السلوك القديم (بند 11 معطّل): إيقاف فوري يفرّغ الطابور.
+        SettingsRepository.create(context)
+            .setCompleteSentenceBeforeNewEnabled(false)
         val activeEntered = CountDownLatch(1)
         val releaseActive = CountDownLatch(1)
         val startedTexts = Collections.synchronizedList(mutableListOf<String>())
@@ -407,6 +423,334 @@ class NateqTtsServiceAsyncQueueTest {
             )
             assertFalse(cb2.doneCalled)
         } finally {
+            controller.destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun enabled_onStopDefers_andNewRequestKeepsCurrentSentence() {
+        SettingsRepository.create(context)
+            .setCompleteSentenceBeforeNewEnabled(true)
+        val activeEntered = CountDownLatch(1)
+        val releaseActive = CountDownLatch(1)
+        val startedTexts = Collections.synchronizedList(mutableListOf<String>())
+
+        val provider = FakeControlledProvider { text, _ ->
+            startedTexts.add(text)
+            if (text.contains("الأولى")) {
+                activeEntered.countDown()
+                releaseActive.await(4_000L, TimeUnit.MILLISECONDS)
+            }
+            ByteArray(320) { 5 }
+        }
+        val (controller, service) = buildServiceWithProvider(provider)
+        service.sentenceCompletionDebounceMsForTesting = 2_000L
+
+        try {
+            val cb1 = AsyncTestCallback()
+            val cb2 = AsyncTestCallback()
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الأولى", Bundle.EMPTY),
+                cb1
+            )
+            assertTrue(activeEntered.await(2_000L, TimeUnit.MILLISECONDS))
+
+            invokeOnStop(service)
+            assertTrue(
+                "onStop أثناء النطق يجب أن يُؤجَّل لا أن يُنفَّذ فوراً",
+                service.hasDeferredStopForTesting()
+            )
+            assertFalse(
+                "لا يجوز قطع الجملة الجارية فور onStop",
+                cb1.hasFinished()
+            )
+
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الثانية", Bundle.EMPTY),
+                cb2
+            )
+            assertFalse(
+                "الطلب الجديد داخل النافذة يلغي الإيقاف المؤجل",
+                service.hasDeferredStopForTesting()
+            )
+            assertEquals(
+                "يُحفظ طلب واحد معلّق (الأحدث)",
+                1,
+                service.getPendingReplacementCountForTesting()
+            )
+
+            releaseActive.countDown()
+            assertTrue(
+                "الجملة الجارية يجب أن تكتمل بلا خطأ",
+                cb1.awaitFinished(3_000L)
+            )
+            assertTrue(cb1.doneCalled)
+            assertFalse(cb1.errorCalled)
+            assertTrue(
+                "الطلب الأحدث يجب أن يُنطق بعد اكتمال الجارية",
+                cb2.awaitFinished(3_000L)
+            )
+            assertTrue(cb2.doneCalled)
+            assertFalse(cb2.errorCalled)
+            assertEquals(
+                "لا يُنطق إلا الجارية ثم الأحدث",
+                2,
+                startedTexts.size
+            )
+            assertTrue(startedTexts[0].contains("الأولى"))
+            assertTrue(startedTexts[1].contains("الثانية"))
+        } finally {
+            releaseActive.countDown()
+            controller.destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun enabled_stopExpiresAfterWindow_andCancelsCurrentSentence() {
+        SettingsRepository.create(context)
+            .setCompleteSentenceBeforeNewEnabled(true)
+        val activeEntered = CountDownLatch(1)
+        val releaseActive = CountDownLatch(1)
+        val startedTexts = Collections.synchronizedList(mutableListOf<String>())
+
+        val provider = FakeControlledProvider { text, _ ->
+            startedTexts.add(text)
+            if (text.contains("الأولى")) {
+                activeEntered.countDown()
+                releaseActive.await(4_000L, TimeUnit.MILLISECONDS)
+            }
+            ByteArray(320) { 6 }
+        }
+        val (controller, service) = buildServiceWithProvider(provider)
+        service.sentenceCompletionDebounceMsForTesting = 120L
+
+        try {
+            val generationBefore =
+                service.getRequestGenerationForTesting().get()
+            val cb1 = AsyncTestCallback()
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الأولى", Bundle.EMPTY),
+                cb1
+            )
+            assertTrue(activeEntered.await(2_000L, TimeUnit.MILLISECONDS))
+
+            invokeOnStop(service)
+            assertTrue(
+                "الإيقاف مؤجَّل في البداية",
+                service.hasDeferredStopForTesting()
+            )
+            assertTrue(
+                "انقضاء النافذة بلا طلب جديد ينفّذ الإيقاف الفعلي",
+                awaitCondition {
+                    service.getRequestGenerationForTesting().get() >
+                        generationBefore &&
+                        !service.hasDeferredStopForTesting()
+                }
+            )
+            assertEquals(
+                "لا طلب معلّق بعد إيقاف صريح",
+                0,
+                service.getPendingReplacementCountForTesting()
+            )
+            assertEquals(
+                "لا يُنطق طلب جديد بعد الإيقاف",
+                1,
+                startedTexts.size
+            )
+        } finally {
+            releaseActive.countDown()
+            controller.destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun enabled_coalescesRapidRequestsKeepingOnlyTheLatest() {
+        SettingsRepository.create(context)
+            .setCompleteSentenceBeforeNewEnabled(true)
+        val activeEntered = CountDownLatch(1)
+        val releaseActive = CountDownLatch(1)
+        val startedTexts = Collections.synchronizedList(mutableListOf<String>())
+
+        val provider = FakeControlledProvider { text, _ ->
+            startedTexts.add(text)
+            if (text.contains("الأولى")) {
+                activeEntered.countDown()
+                releaseActive.await(4_000L, TimeUnit.MILLISECONDS)
+            }
+            ByteArray(320) { 7 }
+        }
+        val (controller, service) = buildServiceWithProvider(provider)
+        service.sentenceCompletionDebounceMsForTesting = 2_000L
+
+        try {
+            val cb1 = AsyncTestCallback()
+            val cb2 = AsyncTestCallback()
+            val cb3 = AsyncTestCallback()
+            val cb4 = AsyncTestCallback()
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الأولى", Bundle.EMPTY),
+                cb1
+            )
+            assertTrue(activeEntered.await(2_000L, TimeUnit.MILLISECONDS))
+
+            invokeOnStop(service)
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الثانية", Bundle.EMPTY),
+                cb2
+            )
+            invokeOnStop(service)
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الثالثة", Bundle.EMPTY),
+                cb3
+            )
+            invokeOnStop(service)
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الرابعة", Bundle.EMPTY),
+                cb4
+            )
+            assertEquals(
+                "التجميع يُبقي الأحدث فقط في المعلّق",
+                1,
+                service.getPendingReplacementCountForTesting()
+            )
+            assertTrue(
+                "الأقدم المُسقَط يُنهى بلا صوت كي لا يتعطل العميل",
+                cb2.doneCalled
+            )
+            assertTrue(cb3.doneCalled)
+
+            releaseActive.countDown()
+            assertTrue(cb1.awaitFinished(3_000L))
+            assertTrue(cb4.awaitFinished(3_000L))
+            assertTrue(cb4.doneCalled)
+            assertFalse(cb4.errorCalled)
+            assertEquals(
+                "لا يُنطق إلا الجارية والأحدث",
+                2,
+                startedTexts.size
+            )
+            assertTrue(startedTexts[0].contains("الأولى"))
+            assertTrue(startedTexts[1].contains("الرابعة"))
+        } finally {
+            releaseActive.countDown()
+            controller.destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun enabled_extensionSpeaksOnlyTheNewRemainder() {
+        SettingsRepository.create(context)
+            .setCompleteSentenceBeforeNewEnabled(true)
+        val activeEntered = CountDownLatch(1)
+        val releaseActive = CountDownLatch(1)
+        val startedTexts = Collections.synchronizedList(mutableListOf<String>())
+
+        val provider = FakeControlledProvider { text, _ ->
+            startedTexts.add(text)
+            if (text.contains("مرحبا بالعالم")) {
+                activeEntered.countDown()
+                releaseActive.await(4_000L, TimeUnit.MILLISECONDS)
+            }
+            ByteArray(320) { 8 }
+        }
+        val (controller, service) = buildServiceWithProvider(provider)
+        service.sentenceCompletionDebounceMsForTesting = 2_000L
+
+        try {
+            val cb1 = AsyncTestCallback()
+            val cb2 = AsyncTestCallback()
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("مرحبا بالعالم", Bundle.EMPTY),
+                cb1
+            )
+            assertTrue(activeEntered.await(2_000L, TimeUnit.MILLISECONDS))
+            invokeOnStop(service)
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("مرحبا بالعالم الجميل", Bundle.EMPTY),
+                cb2
+            )
+            releaseActive.countDown()
+            assertTrue(cb1.awaitFinished(3_000L))
+            assertTrue(cb2.awaitFinished(3_000L))
+            assertEquals(2, startedTexts.size)
+            assertTrue(startedTexts[0].contains("مرحبا بالعالم"))
+            assertTrue(
+                "الامتداد يُنطق جزؤه الجديد فقط بلا تكرار",
+                startedTexts[1].contains("الجميل")
+            )
+            assertFalse(startedTexts[1].contains("مرحبا"))
+        } finally {
+            releaseActive.countDown()
+            controller.destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun enabled_duplicateRequestIsNotSpokenAgain() {
+        SettingsRepository.create(context)
+            .setCompleteSentenceBeforeNewEnabled(true)
+        val activeEntered = CountDownLatch(1)
+        val releaseActive = CountDownLatch(1)
+        val startedTexts = Collections.synchronizedList(mutableListOf<String>())
+
+        val provider = FakeControlledProvider { text, _ ->
+            startedTexts.add(text)
+            if (text.contains("الجملة الأولى")) {
+                activeEntered.countDown()
+                releaseActive.await(4_000L, TimeUnit.MILLISECONDS)
+            }
+            ByteArray(320) { 9 }
+        }
+        val (controller, service) = buildServiceWithProvider(provider)
+        service.sentenceCompletionDebounceMsForTesting = 2_000L
+
+        try {
+            val cb1 = AsyncTestCallback()
+            val cb2 = AsyncTestCallback()
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الأولى", Bundle.EMPTY),
+                cb1
+            )
+            assertTrue(activeEntered.await(2_000L, TimeUnit.MILLISECONDS))
+            invokeOnStop(service)
+            invokeOnSynthesizeText(
+                service,
+                SynthesisRequest("الجملة الأولى", Bundle.EMPTY),
+                cb2
+            )
+            assertEquals(
+                "التكرار الحرفي لا يُحفظ كنطق جديد",
+                0,
+                service.getPendingReplacementCountForTesting()
+            )
+            assertTrue(
+                "طلب التكرار يُنهى فوراً بلا صوت",
+                cb2.doneCalled
+            )
+            releaseActive.countDown()
+            assertTrue(cb1.awaitFinished(3_000L))
+            assertEquals(
+                "النص المتكرر لا يُنطق مرتين",
+                1,
+                startedTexts.size
+            )
+        } finally {
+            releaseActive.countDown()
             controller.destroy()
             shadowOf(Looper.getMainLooper()).idle()
         }

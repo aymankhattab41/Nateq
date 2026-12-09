@@ -845,6 +845,10 @@
 
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginStart="16dp" android:layout_marginEnd="16dp" android:text="@string/multi_voice_reader_summary" android:textSize="12sp" android:textColor="@color/text_secondary" />
 
+            <com.google.android.material.switchmaterial.SwitchMaterial android:id="@+id/switch_complete_sentence_before_new" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/complete_sentence_before_new" android:textOff="@string/toggle_off" android:textOn="@string/toggle_on" />
+
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginStart="16dp" android:layout_marginEnd="16dp" android:text="@string/complete_sentence_before_new_summary" android:textSize="12sp" android:textColor="@color/text_secondary" />
+
             
             <com.google.android.material.switchmaterial.SwitchMaterial android:tag="switch_time_conversion" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/time_conversion_enabled" android:textOff="@string/toggle_off" android:textOn="@string/toggle_on" />
 

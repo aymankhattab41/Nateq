@@ -410,6 +410,12 @@ interface ReadingPrefs {
 
     /** يعيّن تفعيل الإسكات بمستشعر التقارب. */
     fun setProximitySilenceEnabled(enabled: Boolean)
+
+    /** إكمال الجملة الجارية قبل نطق الطلب الجديد (بند 11). */
+    fun isCompleteSentenceBeforeNewEnabled(): Boolean
+
+    /** يعيّن إكمال الجملة الجارية قبل الطلب الجديد. */
+    fun setCompleteSentenceBeforeNewEnabled(enabled: Boolean)
 }
 
 /**

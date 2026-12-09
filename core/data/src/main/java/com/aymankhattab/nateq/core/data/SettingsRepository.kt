@@ -3011,6 +3011,21 @@ open class SettingsRepository(context: Context) :
     override fun setProximitySilenceEnabled(enabled: Boolean) =
         instantSilenceDelegate.setProximitySilenceEnabled(enabled)
 
+    /**
+     * بند 11: إكمال الجملة الجارية قبل نطق الطلب الجديد (مفعّل افتراضياً).
+     * عند التفعيل لا يُقطع النطق الجاري عند تبدّل التركيز السريع؛ يُدمج
+     * الطلب الجديد أو يُؤجَّل حتى اكتمال الجملة، مع تجميع الطلبات المتتابعة
+     * خلال 300ms.
+     */
+    override fun isCompleteSentenceBeforeNewEnabled(): Boolean =
+        prefs.getBoolean("complete_sentence_before_new_enabled", true)
+
+    override fun setCompleteSentenceBeforeNewEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean("complete_sentence_before_new_enabled", enabled)
+            .apply()
+    }
+
     // ============ الإعدادات العامة (مفوّض) ============
     private val generalDelegate by lazy {
         SettingsGeneralDelegate(this)
