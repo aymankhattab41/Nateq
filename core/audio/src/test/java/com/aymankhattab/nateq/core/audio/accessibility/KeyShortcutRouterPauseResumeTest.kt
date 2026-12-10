@@ -48,6 +48,8 @@ class KeyShortcutRouterPauseResumeTest {
             FeatureFlags.FEATURE_KEY_SHORTCUTS,
             true
         )
+        // البند 12: الموجه يقرأ من اللقطة، لا الإعدادات.
+        AccessSnapshotStore.load(context)
 
         service = Robolectric.buildService(
             NateqAccessibilityService::class.java
@@ -61,6 +63,7 @@ class KeyShortcutRouterPauseResumeTest {
         stateStore?.setPaused(false)
         stateStore?.setConnected(false)
         router.reset()
+        AccessSnapshotStore.clear()
     }
 
     private fun sendVolumeDownLongPress(now: Long = 1000L): Boolean {
@@ -194,6 +197,8 @@ class KeyShortcutRouterPauseResumeTest {
             FeatureFlags.FEATURE_KEY_SHORTCUTS,
             false
         )
+        // البند 12: تعطيل الميزة ينعكس في اللقطة التي يقرأ منها الموجه.
+        AccessSnapshotStore.load(context)
         val table = ShortcutBindingTable.defaults().with(
             ShortcutGesture.VOL_DOWN_LONG,
             ShortcutAction.TOGGLE_PAUSE

@@ -15,6 +15,8 @@ object A11yVoiceResolver {
 
     /**
      * @return التجاوزات المحسومة، أو null إن لم توجد أيُّ طبقة.
+     * مسار غير حدثي (إشعارات/مفاتيح/إعدادات): يقرأ مفاتيح الميزات من
+     * [SettingsRepository] مباشرةً.
      */
     fun resolve(
         context: Context,
@@ -22,11 +24,50 @@ object A11yVoiceResolver {
         packageName: String? = null,
         senderName: String? = null,
         conversationKey: String? = null
+    ): EffectiveVoice? = resolveInternal(
+        context = context,
+        settings = settings,
+        snapshot = null,
+        packageName = packageName,
+        senderName = senderName,
+        conversationKey = conversationKey
+    )
+
+    /**
+     * البند 12: مسار حدث إمكانية الوصول — مفاتيح الميزات من اللقطة
+     * الجاهزة، فلا قراءة إعدادات لكل حدث.
+     */
+    fun resolve(
+        context: Context,
+        snapshot: AccessSnapshot,
+        packageName: String? = null,
+        senderName: String? = null,
+        conversationKey: String? = null
+    ): EffectiveVoice? = resolveInternal(
+        context = context,
+        settings = null,
+        snapshot = snapshot,
+        packageName = packageName,
+        senderName = senderName,
+        conversationKey = conversationKey
+    )
+
+    private fun resolveInternal(
+        context: Context,
+        settings: SettingsRepository?,
+        snapshot: AccessSnapshot?,
+        packageName: String?,
+        senderName: String?,
+        conversationKey: String?
     ): EffectiveVoice? {
-        val appProfilesEnabled = settings.isAccessibilityFeatureEnabled(
+        val appProfilesEnabled = snapshot?.isFeatureEnabled(
+            FeatureFlags.FEATURE_APP_PROFILES
+        ) ?: settings!!.isAccessibilityFeatureEnabled(
             FeatureFlags.FEATURE_APP_PROFILES
         )
-        val contactEnabled = settings.isAccessibilityFeatureEnabled(
+        val contactEnabled = snapshot?.isFeatureEnabled(
+            FeatureFlags.FEATURE_CONTACT_VOICES
+        ) ?: settings!!.isAccessibilityFeatureEnabled(
             FeatureFlags.FEATURE_CONTACT_VOICES
         )
 

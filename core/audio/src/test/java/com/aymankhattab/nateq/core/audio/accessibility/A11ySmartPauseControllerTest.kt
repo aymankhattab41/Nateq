@@ -38,12 +38,15 @@ class A11ySmartPauseControllerTest {
             FeatureFlags.FEATURE_SMART_PAUSE_GAME,
             true
         )
+        // البند 12: المتحكم يقرأ من اللقطة لا من الإعدادات.
+        AccessSnapshotStore.load(context)
     }
 
     @After
     fun tearDown() {
         A11ySmartPauseController.resetForTesting()
         store.setPaused(false)
+        AccessSnapshotStore.clear()
     }
 
     @Test
@@ -172,6 +175,7 @@ class A11ySmartPauseControllerTest {
             FeatureFlags.FEATURE_SMART_PAUSE_CALL,
             false
         )
+        AccessSnapshotStore.load(context)
 
         controller.setReasonActive(
             A11ySmartPauseController.REASON_IN_CALL,
@@ -188,6 +192,7 @@ class A11ySmartPauseControllerTest {
             FeatureFlags.FEATURE_SMART_PAUSE_CALL,
             true
         )
+        AccessSnapshotStore.load(context)
         controller.evaluateSmartPause()
         assertTrue(store.isPaused())
 

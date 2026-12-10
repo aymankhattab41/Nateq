@@ -11,7 +11,6 @@ import android.os.Handler
 import android.os.Looper
 import android.telephony.TelephonyManager
 import com.aymankhattab.nateq.core.data.SettingsChangeProvider
-import com.aymankhattab.nateq.core.data.SettingsRepository
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -72,16 +71,17 @@ class A11ySmartPauseController private constructor(
     fun isSmartPaused(): Boolean = isSmartPaused.get()
 
     private fun isReasonEnabledInSettings(reason: String): Boolean {
-        val repo = SettingsRepository.create(appContext)
+        // البند 12: من اللقطة الجاهزة، لا قراءة إعدادات لكل حدث نافذة.
+        val snapshot = AccessSnapshotStore.current ?: return false
         return when (reason) {
-            REASON_IN_CALL -> repo.isAccessibilityFeatureEnabled(
-                FeatureFlags.FEATURE_SMART_PAUSE_CALL
-            )
-            REASON_GAME, REASON_FULLSCREEN_VIDEO -> {
-                repo.isAccessibilityFeatureEnabled(
+            REASON_IN_CALL ->
+                snapshot.isFeatureEnabled(
+                    FeatureFlags.FEATURE_SMART_PAUSE_CALL
+                )
+            REASON_GAME, REASON_FULLSCREEN_VIDEO ->
+                snapshot.isFeatureEnabled(
                     FeatureFlags.FEATURE_SMART_PAUSE_GAME
                 )
-            }
             else -> true
         }
     }

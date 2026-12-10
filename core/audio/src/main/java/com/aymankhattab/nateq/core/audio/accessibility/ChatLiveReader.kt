@@ -24,10 +24,14 @@ class ChatLiveReader private constructor() {
     private var lastSender: String? = null
 
     /**
-     * معالجة نص رسالة جديدة وقراءتها إذا لم تُقرأ مسبقاً
+     * معالجة نص رسالة جديدة وقراءتها إذا لم تُقرأ مسبقاً.
+     *
+     * البند 12: اللقطة إلزامية — كل فحص للميزة والصوت منها مباشرةً،
+     * فلا قراءة إعدادات داخل مسار حدث الواجهة.
      */
     fun processIncomingMessage(
         context: Context,
+        snapshot: AccessSnapshot,
         sender: String?,
         messageBody: String?,
         packageName: String?,
@@ -70,19 +74,17 @@ class ChatLiveReader private constructor() {
             cleanBody
         }
 
-        val repo = com.aymankhattab.nateq.core.data.SettingsRepository
-            .create(context)
         val isFeatureActive = FeatureFlags.isActive(
             FeatureFlags.FEATURE_CHAT_LIVE_READING,
             packageName = packageName,
             context = context,
-            settings = repo
+            snapshot = snapshot
         )
 
         if (isFeatureActive) {
             val voice = A11yVoiceResolver.resolve(
                 context = context,
-                settings = repo,
+                snapshot = snapshot,
                 packageName = packageName,
                 senderName = cleanSender
             )

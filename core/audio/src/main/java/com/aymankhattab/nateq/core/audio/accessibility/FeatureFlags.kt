@@ -79,7 +79,8 @@ object FeatureFlags {
         packageName: String? = null,
         context: Context? = null,
         settings: SettingsRepository? = null,
-        stateStore: A11yStateStore? = null
+        stateStore: A11yStateStore? = null,
+        snapshot: AccessSnapshot? = null
     ): Boolean {
         // التحقق من حالة الإيقاف المؤقت واتصال الخدمة
         val store = stateStore ?: A11yStateStore.getInstance(context)
@@ -95,18 +96,33 @@ object FeatureFlags {
             return false
         }
 
-        // التحقق من مفتاح الميزة
-        val repo = settings ?: context?.let { SettingsRepository.create(it) }
-        val isFeatureEnabled = repo?.isAccessibilityFeatureEnabled(feature)
-            ?: false
+        // التحقق من مفتاح الميزة (من اللقطة إن وُجدت، بلا قراءة)
+        val isFeatureEnabled = if (snapshot != null) {
+            snapshot.isFeatureEnabled(feature)
+        } else {
+            val repo = settings ?: context?.let {
+                SettingsRepository.create(it)
+            }
+            repo?.isAccessibilityFeatureEnabled(feature) ?: false
+        }
         if (!isFeatureEnabled) return false
 
         // التحقق من سياسة التطبيقات إن طُلب لحزمة محددة
         if (packageName != null) {
-            val userAllowed = repo?.getA11yAllowedPackages()
-            val allowAll = repo?.isA11yAllowAllApps() ?: false
-            if (!AppPolicy.isAllowed(packageName, userAllowed, allowAll)) {
-                return false
+            if (snapshot != null) {
+                if (!snapshot.isPackageAllowed(packageName)) return false
+            } else {
+                val repo = settings ?: context?.let {
+                    SettingsRepository.create(it)
+                }
+                val userAllowed = repo?.getA11yAllowedPackages()
+                val allowAll = repo?.isA11yAllowAllApps() ?: false
+                if (!AppPolicy.isAllowed(
+                        packageName, userAllowed, allowAll
+                    )
+                ) {
+                    return false
+                }
             }
         }
 

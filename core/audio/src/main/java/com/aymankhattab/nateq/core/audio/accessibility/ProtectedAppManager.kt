@@ -437,10 +437,21 @@ object ProtectedAppManager {
         return base
     }
 
-    fun matchProtectedApp(context: Context, text: String?): ProtectedApp? {
-        if (text.isNullOrBlank()) return false.let { null }
-        val settings = SettingsRepository.create(context)
-        val protectedApps = settings.getProtectedApps()
+    fun matchProtectedApp(context: Context, text: String?): ProtectedApp? =
+        matchProtectedApp(
+            SettingsRepository.create(context).getProtectedApps(),
+            text
+        )
+
+    /**
+     * مطابقة التطبيق المحمي من قائمة جاهزة (لقطة البند 12) بلا قراءة
+     * إعدادات في مسار الحدث.
+     */
+    fun matchProtectedApp(
+        protectedApps: List<ProtectedApp>,
+        text: String?
+    ): ProtectedApp? {
+        if (text.isNullOrBlank()) return null
         if (protectedApps.isEmpty()) return null
 
         val normText = TtsSettingsAutomation.normalizeForMatch(text)

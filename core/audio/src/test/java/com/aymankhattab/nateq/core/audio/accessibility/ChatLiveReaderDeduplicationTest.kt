@@ -2,7 +2,7 @@ package com.aymankhattab.nateq.core.audio.accessibility
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.aymankhattab.nateq.core.data.SettingsRepository
+import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -17,6 +17,7 @@ class ChatLiveReaderDeduplicationTest {
 
     private lateinit var context: Context
     private lateinit var reader: ChatLiveReader
+    private lateinit var snapshot: AccessSnapshot
 
     @Before
     fun setUp() {
@@ -28,18 +29,35 @@ class ChatLiveReaderDeduplicationTest {
         store.setConnected(true)
         store.setPaused(false)
 
-        val repo = SettingsRepository.create(context)
-        repo.setAccessibilityFeatureEnabled(
-            FeatureFlags.FEATURE_CHAT_LIVE_READING,
-            true
+        // البند 12: القارئ لا يقرأ الإعدادات — اللقطة هي مصدر الحقيقة.
+        snapshot = AccessSnapshot(
+            allowedPackages = null,
+            allowAllApps = true,
+            enabledFeatures = setOf(
+                FeatureFlags.FEATURE_CHAT_LIVE_READING
+            ),
+            protectedApps = emptyList(),
+            readMoreAllowedPackages = emptySet(),
+            autoSaveUnlabeledDescriptions = false,
+            announcementSpeechRate = 1.0f,
+            announcementPitch = 1.0f,
+            announcementVolume = 1.0f,
+            callKeysSwapped = false,
+            loadedAtMs = 0L
         )
-        repo.setA11yAllowAllApps(true)
+        AccessSnapshotStore.installForTest(snapshot)
+    }
+
+    @After
+    fun tearDown() {
+        AccessSnapshotStore.clear()
     }
 
     @Test
     fun sameMessageWithinValidityWindow_isDeduplicated() {
         val ok1 = reader.processIncomingMessage(
             context = context,
+            snapshot = snapshot,
             sender = "أحمد",
             messageBody = "السلام عليكم",
             packageName = "com.whatsapp",
@@ -49,6 +67,7 @@ class ChatLiveReaderDeduplicationTest {
 
         val ok2 = reader.processIncomingMessage(
             context = context,
+            snapshot = snapshot,
             sender = "أحمد",
             messageBody = "السلام عليكم",
             packageName = "com.whatsapp",
@@ -61,6 +80,7 @@ class ChatLiveReaderDeduplicationTest {
     fun messageFromDifferentConversation_isNotDeduplicated() {
         val ok1 = reader.processIncomingMessage(
             context = context,
+            snapshot = snapshot,
             sender = "أحمد",
             messageBody = "مرحبا",
             packageName = "com.whatsapp",
@@ -70,6 +90,7 @@ class ChatLiveReaderDeduplicationTest {
 
         val ok2 = reader.processIncomingMessage(
             context = context,
+            snapshot = snapshot,
             sender = "أحمد",
             messageBody = "مرحبا",
             packageName = "com.whatsapp",
@@ -83,6 +104,7 @@ class ChatLiveReaderDeduplicationTest {
         // When sender is mistakenly passed as package name, it is sanitized
         val ok = reader.processIncomingMessage(
             context = context,
+            snapshot = snapshot,
             sender = "com.whatsapp",
             messageBody = "رسالة جديدة",
             packageName = "com.whatsapp",
@@ -95,6 +117,7 @@ class ChatLiveReaderDeduplicationTest {
     fun bidiCharactersAreCleanedAndDeduplicatedAgainstPlain() {
         val ok1 = reader.processIncomingMessage(
             context = context,
+            snapshot = snapshot,
             sender = "علي",
             messageBody = "نص عادي",
             packageName = "com.whatsapp",
@@ -104,6 +127,7 @@ class ChatLiveReaderDeduplicationTest {
 
         val ok2 = reader.processIncomingMessage(
             context = context,
+            snapshot = snapshot,
             sender = "علي",
             messageBody = "\u200Eنص عادي\u200F",
             packageName = "com.whatsapp",

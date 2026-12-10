@@ -176,6 +176,33 @@
   النافذة، تجميع الطلبات المتتابعة، الامتداد، التكرار، والسلوك عند تعطيل
   الإعداد.
 
+### بند 12 — لقطة إعدادات إمكانية الوصول (لا قراءة لكل حدث)
+> **القاعدة:** خدمة إمكانية الوصول تقرأ الإعدادات **مرة واحدة** عند
+> `onServiceConnected` وتبني `AccessSnapshot` في الذاكرة، وتُحدِّثها عند
+> تغيّر التفضيلات فقط عبر `SettingsChangeProvider`. مسار الحدث يقرأ من
+> اللقطة حصراً: ممنوع `SettingsRepository` أو `contentResolver.query`
+> داخل `onAccessibilityEvent` أو أي مسار ساخن (`onKeyEvent`، استطلاع
+> يوتيوب، قارئ الدردشة).
+- **اللقطة:** `AccessSnapshot` و`AccessSnapshotStore` في
+  `core/audio/.../accessibility/AccessSnapshot.kt`: التطبيقات المسموحة
+  و`allowAll`، الميزات المفعّلة، التطبيقات المحمية، حزم «اقرأ المزيد»،
+  صوت/سرعة/نبرة الإعلانات، ومفتاح تبديل مفاتيح المكالمة.
+- **التحميل والتحديث:** `AccessSnapshotStore.load(this)` في
+  `onServiceConnected` وفي `registerBindingsObserver.onChange` فقط.
+  `current` قراءة ذاكرة بحتة، و`currentOrLoad` للتهيئة فقط.
+- **يُمرَّر صراحةً:** `A11yFeatureHandler.handle`، و`FeatureFlags.isActive`
+  (معامل `snapshot`)، و`ChatLiveReader.processIncomingMessage`،
+  و`A11yVoiceResolver.resolve` (حمل زائد يأخذ اللقطة بدل `settings`).
+  غياب اللقطة يعني تجاهل الحدث (`?: return`) لا قراءة إعدادات.
+- **العدّاد التشخيصي:** `BatteryDiagnosticsTracker.recordSettingsRead()`
+  يُستدعى في `AccessSnapshotStore.load` فقط، ويظهر في تقرير البطارية
+  «قراءات الإعدادات في الدقيقة». **تنبيه:** الرقم يقيس تحميلات اللقطة
+  الكاملة لا كل `SharedPreferences.get*` فردي؛ فإثبات خلوّ المسار من
+  القراءة هو حارس الاختبار النصي لا العدّاد وحده.
+- **الحارس:** `AccessSnapshotEventPathGuardTest` يفشل إن ظهر
+  `SettingsRepository` أو `contentResolver` أو `currentOrLoad` داخل جسم
+  `onAccessibilityEvent`، أو إن عاد `ChatLiveReader` يقرأ الإعدادات.
+
 ### منعُ الإسقاط الصامت (الجذر الثاني — «النصّ لا يكتمل»)
 > **قاعدة:** لا يُسقَط نصٌّ بصمتٍ أبداً. كلُّ جزءٍ لا يُنطق يُعلَن
 > صريحاً (سجلّاً وخطأً للمتلقّي)، وإلا بدا النصُّ «متحسّناً» وهو ناقص.

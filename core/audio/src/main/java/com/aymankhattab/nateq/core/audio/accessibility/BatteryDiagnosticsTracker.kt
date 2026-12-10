@@ -37,6 +37,7 @@ object BatteryDiagnosticsTracker {
     private val a11yEvents = ConcurrentLinkedQueue<A11yEventRecord>()
     private val serviceStartTimes = ConcurrentHashMap<String, Long>()
     private val usageStatsPolls = AtomicInteger(0)
+    private val settingsReads = ConcurrentLinkedQueue<Long>()
 
     fun recordAlarmWakeup(tag: String) {
         val now = System.currentTimeMillis()
@@ -70,6 +71,27 @@ object BatteryDiagnosticsTracker {
     }
 
     fun getUsageStatsPollCount(): Int = usageStatsPolls.get()
+
+    /** البند 12: يعدّ كل قراءة كاملة للإعدادات في خدمة إمكانية الوصول. */
+    fun recordSettingsRead() {
+        val now = System.currentTimeMillis()
+        settingsReads.add(now)
+        val cutoff = now - ONE_MINUTE_MS
+        while (true) {
+            val head = settingsReads.peek() ?: break
+            if (head < cutoff) {
+                settingsReads.poll()
+            } else {
+                break
+            }
+        }
+    }
+
+    /** عدد قراءات الإعدادات في الدقيقة الأخيرة. */
+    fun getSettingsReadsPerMinute(): Int {
+        val cutoff = System.currentTimeMillis() - ONE_MINUTE_MS
+        return settingsReads.count { it >= cutoff }
+    }
 
     fun getWakeupsLast24Hours(): Int {
         val cutoff = System.currentTimeMillis() - TWENTY_FOUR_HOURS_MS
@@ -170,6 +192,10 @@ object BatteryDiagnosticsTracker {
         }
 
         sb.appendLine("• عدد استطلاعات UsageStats: ${getUsageStatsPollCount()}")
+        sb.appendLine(
+            "• قراءات الإعدادات في الدقيقة: " +
+                "${getSettingsReadsPerMinute()} (يجب أن تبقى 0 بعد أول تحميل)"
+        )
 
         if (context != null) {
             runCatching {

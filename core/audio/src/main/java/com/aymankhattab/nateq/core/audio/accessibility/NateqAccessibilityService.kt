@@ -31,10 +31,12 @@ import android.view.KeyEvent
 import android.view.View
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * واجهة معالج ميزة إمكانية الوصول — كل معالج يغلف صنفاً قائماً
@@ -46,7 +48,7 @@ interface A11yFeatureHandler {
     fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     )
 }
@@ -61,7 +63,7 @@ object ForegroundTracker : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         val pkg = event.packageName?.toString()
@@ -105,7 +107,7 @@ object TypingEchoHandler : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         val newTextStr = event.text
@@ -142,7 +144,7 @@ object ReadMoreHandler : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         when (event.eventType) {
@@ -166,7 +168,7 @@ object ChatLiveHandler : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         val pkg = event.packageName?.toString()
@@ -181,7 +183,7 @@ object ChatLiveHandler : A11yFeatureHandler {
                 FeatureFlags.FEATURE_CHAT_LIVE_READING,
                 packageName = pkg,
                 context = context,
-                settings = settings
+                snapshot = snapshot
             )
             if (!isFeatureActive) return
 
@@ -190,6 +192,7 @@ object ChatLiveHandler : A11yFeatureHandler {
 
             ChatLiveReader.getInstance().processIncomingMessage(
                 context = context,
+                snapshot = snapshot,
                 sender = sender,
                 messageBody = messageBody,
                 packageName = pkg,
@@ -289,7 +292,7 @@ object ChatSummaryHandler : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         val pkg = event.packageName?.toString()
@@ -323,7 +326,7 @@ object PopupHandler : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         val pkg = event.packageName?.toString()
@@ -359,17 +362,17 @@ object ProgressHandler : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         if (stateStore?.isPaused() == true) return
-        if (!settings.isAccessibilityFeatureEnabled(feature)) return
+        if (!snapshot.isFeatureEnabled(feature)) return
 
         val node = event.source ?: return
         try {
             val pkg = event.packageName?.toString().orEmpty()
             if (pkg.isBlank()) return
-            if (settings.isProtectedApp(pkg)) return
+            if (snapshot.isProtectedApp(pkg)) return
 
             val cls = event.className?.toString().orEmpty()
             val isProgress = cls.contains("ProgressBar", true) ||
@@ -419,7 +422,7 @@ object UnlabeledLabelsHandler : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         val node = event.source ?: return
@@ -454,7 +457,7 @@ object AutoDescribeUnlabeledHandler : A11yFeatureHandler {
     override fun handle(
         service: AccessibilityService,
         event: AccessibilityEvent,
-        settings: SettingsRepository,
+        snapshot: AccessSnapshot,
         stateStore: A11yStateStore?
     ) {
         val node = event.source ?: return
@@ -476,7 +479,7 @@ object AutoDescribeUnlabeledHandler : A11yFeatureHandler {
                 isInterruptAllowed = true
             )
 
-            if (settings.isAutoSaveUnlabeledDescriptionsEnabled() &&
+            if (snapshot.autoSaveUnlabeledDescriptions &&
                 !pkg.isBlank() && !viewId.isNullOrBlank()
             ) {
                 store.setCustomLabel(pkg, viewId, description)
@@ -588,7 +591,7 @@ class NateqAccessibilityService : AccessibilityService() {
     // ع٤١-ب9: بوّابة تثبيط أحداث البلوتوث ومسارات الصوت
     private val deviceEventGate = BluetoothEventGate()
     private val bluetoothTrailingJobs =
-        java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+        ConcurrentHashMap<String, Job>()
 
     // ع٤١-ب5: متتبّع ملخّصات المحادثات (ذاكرة فقط)
     private val chatSummaryTracker = ChatSummaryTracker()
@@ -657,6 +660,8 @@ class NateqAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.i(TAG, "[A11yService] Connected in process :tts")
+        // البند 12: قراءة الإعدادات مرة واحدة وبناء اللقطة في الذاكرة.
+        AccessSnapshotStore.load(this)
         AccessibilityBridge.registerService(this)
         stateStore?.setConnected(true)
 
@@ -689,16 +694,19 @@ class NateqAccessibilityService : AccessibilityService() {
             val repo = SettingsRepository.create(
                 this@NateqAccessibilityService
             )
+            val snapshot = AccessSnapshotStore.currentOrLoad(
+                this@NateqAccessibilityService
+            )
             val isCallPause = FeatureFlags.isActive(
                 FeatureFlags.FEATURE_SMART_PAUSE_CALL,
                 context = this@NateqAccessibilityService,
-                settings = repo,
+                snapshot = snapshot,
                 stateStore = stateStore
             )
             val isGamePause = FeatureFlags.isActive(
                 FeatureFlags.FEATURE_SMART_PAUSE_GAME,
                 context = this@NateqAccessibilityService,
-                settings = repo,
+                snapshot = snapshot,
                 stateStore = stateStore
             )
             if (isCallPause || isGamePause) {
@@ -770,6 +778,8 @@ class NateqAccessibilityService : AccessibilityService() {
         ) {
             override fun onChange(selfChange: Boolean) {
                 // بند 2: تحديث اشتراك الأحداث فور تبديل الميزات.
+                // البند 12: تحديث لقطة الإعدادات هنا فقط، لا في مسار الحدث.
+                AccessSnapshotStore.load(this@NateqAccessibilityService)
                 applyServiceInfo()
                 keyShortcutRouter?.reloadBindings()
                 applyAccessibilityButton()
@@ -795,10 +805,12 @@ class NateqAccessibilityService : AccessibilityService() {
     private fun applyAccessibilityButton() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val controller = accessibilityButtonController ?: return
+        // البند 12: اللقطة جاهزة من onServiceConnected — لا قراءة هنا.
+        val snapshot = AccessSnapshotStore.current ?: return
         val active = FeatureFlags.isActive(
             FeatureFlags.FEATURE_ACCESSIBILITY_BUTTON,
             context = this,
-            settings = SettingsRepository.create(this),
+            snapshot = snapshot,
             stateStore = stateStore
         )
         val available = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
@@ -861,7 +873,8 @@ class NateqAccessibilityService : AccessibilityService() {
 
         var types = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
 
-        val repo = SettingsRepository.create(this)
+        // البند 12: كل القراءات من اللقطة، لا استعلام لكل استدعاء.
+        val snapshot = AccessSnapshotStore.current ?: return
 
         // TYPE_WINDOW_STATE_CHANGED — لتتبع المقدمة والنوافذ المنبثقة
         types = types or AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
@@ -875,7 +888,7 @@ class NateqAccessibilityService : AccessibilityService() {
         if (FeatureFlags.isActive(
                 FeatureFlags.FEATURE_READ_MORE_EXPAND,
                 context = this,
-                settings = repo,
+                snapshot = snapshot,
                 stateStore = store
             )
         ) {
@@ -888,13 +901,13 @@ class NateqAccessibilityService : AccessibilityService() {
         if (FeatureFlags.isActive(
                 FeatureFlags.FEATURE_CUSTOM_UNLABELED,
                 context = this,
-                settings = repo,
+                snapshot = snapshot,
                 stateStore = store
             ) ||
             FeatureFlags.isActive(
                 FeatureFlags.FEATURE_AUTO_DESCRIBE_UNLABELED,
                 context = this,
-                settings = repo,
+                snapshot = snapshot,
                 stateStore = store
             )
         ) {
@@ -904,7 +917,7 @@ class NateqAccessibilityService : AccessibilityService() {
         if (FeatureFlags.isActive(
                 FeatureFlags.FEATURE_CHAT_LIVE_READING,
                 context = this,
-                settings = repo,
+                snapshot = snapshot,
                 stateStore = store
             )
         ) {
@@ -914,7 +927,7 @@ class NateqAccessibilityService : AccessibilityService() {
         if (FeatureFlags.isActive(
                 FeatureFlags.FEATURE_TYPING_ECHO,
                 context = this,
-                settings = repo,
+                snapshot = snapshot,
                 stateStore = store
             )
         ) {
@@ -924,7 +937,7 @@ class NateqAccessibilityService : AccessibilityService() {
         // التطبيقات المحمية: نقرة أيقونة المشغّل تسبق انطلاق التطبيق
         // بمقدار تشغيل Process كامل، فبها نُعطل الخدمة قبل شاشة البداية
         // — أما أحداث النافذة فتصل بعد بدء التطبيق ولا تمنع انهياره.
-        val protectedApps = repo.getProtectedApps()
+        val protectedApps = snapshot.protectedApps
         if (protectedApps.isNotEmpty()) {
             types = types or AccessibilityEvent.TYPE_VIEW_CLICKED
         }
@@ -932,19 +945,19 @@ class NateqAccessibilityService : AccessibilityService() {
         val liveReading = FeatureFlags.isActive(
             FeatureFlags.FEATURE_CHAT_LIVE_READING,
             context = this,
-            settings = repo,
+            snapshot = snapshot,
             stateStore = store
         )
         val readMore = FeatureFlags.isActive(
             FeatureFlags.FEATURE_READ_MORE_EXPAND,
             context = this,
-            settings = repo,
+            snapshot = snapshot,
             stateStore = store
         )
         val youtubeAdSkip = FeatureFlags.isActive(
             FeatureFlags.FEATURE_YOUTUBE_AD_SKIP,
             context = this,
-            settings = repo,
+            snapshot = snapshot,
             stateStore = store
         )
         if (youtubeAdSkip) {
@@ -972,9 +985,9 @@ class NateqAccessibilityService : AccessibilityService() {
         }
         info.flags = flags
 
-        val allowAll = repo.isA11yAllowAllApps()
+        val allowAll = snapshot.allowAllApps
         if (!allowAll) {
-            val userPackages = repo.getA11yAllowedPackages()
+            val userPackages = snapshot.allowedPackages
             val effective = ProtectedAppManager.effectiveEventPackages(
                 allowed = userPackages ?: AppPolicy.DEFAULT_WHITELIST,
                 protectedApps = protectedApps,
@@ -1026,23 +1039,20 @@ class NateqAccessibilityService : AccessibilityService() {
             }
         }
 
+        // البند 12: اللقطة جاهزة في الذاكرة — لا قراءة إعدادات هنا.
+        val snapshot = AccessSnapshotStore.current ?: return
+
         // خروج مبكر لأي حزمة غير مسموحة قبل أي عمل
         val isLauncher = event.eventType ==
             AccessibilityEvent.TYPE_VIEW_CLICKED &&
             ProtectedAppManager.isHomeLauncher(this, eventPkg)
         val isProtected = event.eventType ==
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            eventPkg != null &&
-            SettingsRepository.create(this).isProtectedApp(eventPkg)
+            snapshot.isProtectedApp(eventPkg)
         val isOwnApp = eventPkg == packageName
 
-        val repoSettings = SettingsRepository.create(this)
         val isAllowed = isLauncher || isProtected || isOwnApp ||
-            AppPolicy.isAllowed(
-                eventPkg,
-                repoSettings.getA11yAllowedPackages(),
-                repoSettings.isA11yAllowAllApps()
-            )
+            snapshot.isPackageAllowed(eventPkg)
 
         if (!isAllowed) return
 
@@ -1093,8 +1103,9 @@ class NateqAccessibilityService : AccessibilityService() {
             if (ProtectedAppManager.isHomeLauncher(this, eventPkg)) {
                 val candidate =
                     ProtectedAppManager.launcherCandidateLabel(event)
-                val matched =
-                    ProtectedAppManager.matchProtectedApp(this, candidate)
+                val matched = ProtectedAppManager.matchProtectedApp(
+                    snapshot.protectedApps, candidate
+                )
                 if (matched != null) {
                     ProtectedAppTimelineTracker.recordLauncherClick(
                         matched.packageName
@@ -1120,8 +1131,7 @@ class NateqAccessibilityService : AccessibilityService() {
                     return
                 }
             }
-            val repoSettings = SettingsRepository.create(this)
-            val matched = eventPkg?.let { repoSettings.getProtectedApp(it) }
+            val matched = eventPkg?.let { snapshot.protectedApp(it) }
             if (matched != null) {
                 ProtectedAppTimelineTracker.recordLordDetected(
                     matched.packageName
@@ -1163,18 +1173,17 @@ class NateqAccessibilityService : AccessibilityService() {
 
         // ع٢٩-11: توزيع الحدث عبر الموجّه المركزي
         val pkg = event.packageName?.toString()
-        val repo = SettingsRepository.create(this)
         for (h in handlers) {
             if ((h.acceptedEventTypes and event.eventType) != 0 &&
                 FeatureFlags.isActive(
                     h.feature,
                     packageName = pkg,
                     context = this,
-                    settings = repo,
+                    snapshot = snapshot,
                     stateStore = stateStore
                 )
             ) {
-                runCatching { h.handle(this, event, repo, stateStore) }
+                runCatching { h.handle(this, event, snapshot, stateStore) }
                     .onFailure {
                         Log.w(TAG, "${h.javaClass.simpleName} failed", it)
                     }
@@ -1296,16 +1305,19 @@ class NateqAccessibilityService : AccessibilityService() {
     }
 
     /** ع٤١-ب8: هل ميزة أوامر المكالمة بالمفاتيح مفعّلة؟ */
-    private fun isCallKeyActionsActive(): Boolean = FeatureFlags.isActive(
-        FeatureFlags.FEATURE_CALL_KEY_ACTIONS,
-        context = this,
-        settings = SettingsRepository.create(this),
-        stateStore = stateStore
-    )
+    private fun isCallKeyActionsActive(): Boolean {
+        val snapshot = AccessSnapshotStore.current ?: return false
+        return FeatureFlags.isActive(
+            FeatureFlags.FEATURE_CALL_KEY_ACTIONS,
+            context = this,
+            snapshot = snapshot,
+            stateStore = stateStore
+        )
+    }
 
     /** ع٤١-ب8: هل مُبدَّلٌ ربطُ الردّ/الرفض؟ (افتراضياً: صوت+ ردّ). */
     private fun isCallKeysSwapped(): Boolean =
-        SettingsRepository.create(this).isA11yCallKeysSwapped()
+        AccessSnapshotStore.current?.callKeysSwapped ?: false
 
     /** ع٤١-ب8: ينفّذ فعل المكالمة وينطق تأكيداً قصيراً. */
     private fun performCallAction(action: CallAction) {
@@ -1563,8 +1575,8 @@ class NateqAccessibilityService : AccessibilityService() {
      * - يوثّق كل مرحلة في سجلات [READMORE].
      */
     internal suspend fun expandReadMoreInternal(prefix: String): String? {
-        val settings = SettingsRepository.create(this)
-        val allowedApps = settings.getReadMoreAllowedPackages()
+        val allowedApps = AccessSnapshotStore.current
+            ?.readMoreAllowedPackages ?: return null
 
         var focusedNode = findAccessibilityFocusAcrossWindows()
         if (focusedNode == null) {
@@ -1833,7 +1845,10 @@ class NateqAccessibilityService : AccessibilityService() {
             !SelectorPacks.hasExplicitExpandCue(t)
     }
 
-    private fun isMeaningfulImprovement(prefix: String, text: String): Boolean {
+    private fun isMeaningfulImprovement(
+        prefix: String,
+        text: String
+    ): Boolean {
         val p = SelectorPacks.cleanBidi(prefix).trim()
         val t = SelectorPacks.cleanBidi(text).trim()
         if (t.isBlank()) return false
@@ -2017,7 +2032,8 @@ class NateqAccessibilityService : AccessibilityService() {
         }
         val count = runCatching { node.childCount }.getOrDefault(0)
         for (i in 0 until count) {
-            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            val child = runCatching { node.getChild(i) }
+                .getOrNull() ?: continue
             try {
                 collectMessageTexts(child, out, depth + 1)
             } finally {
@@ -2026,7 +2042,10 @@ class NateqAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun isLikelyQuoteOrMetaContainer(id: String, cls: String): Boolean {
+    private fun isLikelyQuoteOrMetaContainer(
+        id: String,
+        cls: String
+    ): Boolean {
         val l = (id + " " + cls).lowercase()
         return l.contains("quote") || l.contains("quoted") ||
             l.contains("reply_bar") || l.contains("forward_bar") ||
@@ -2330,12 +2349,15 @@ class NateqAccessibilityService : AccessibilityService() {
         deviceEventGate.clear()
     }
 
-    private fun isBluetoothAnnouncementActive(): Boolean =
-        FeatureFlags.isActive(
+    private fun isBluetoothAnnouncementActive(): Boolean {
+        val snapshot = AccessSnapshotStore.current ?: return false
+        return FeatureFlags.isActive(
             FeatureFlags.FEATURE_BLUETOOTH_ANNOUNCEMENT,
             context = this,
+            snapshot = snapshot,
             stateStore = stateStore
         )
+    }
 
     override fun onDestroy() {
         super.onDestroy()
@@ -2391,6 +2413,7 @@ class NateqAccessibilityService : AccessibilityService() {
         runCatching { sendBroadcast(disconnIntent) }
         stateStore?.setConnected(false)
         stateStore = null
+        AccessSnapshotStore.clear()
     }
 
     private fun maybeScheduleYoutubeAdSkip(pkg: String?, eventType: Int) {
@@ -2398,11 +2421,14 @@ class NateqAccessibilityService : AccessibilityService() {
             emergencyHandler.removeCallbacks(youtubeAdSkipRunnable)
             return
         }
-        if (!FeatureFlags.isActive(
+        // البند 12: من اللقطة فقط، فلا قراءة إعدادات لكل حدث محتوى.
+        val snapshot = AccessSnapshotStore.current
+        if (snapshot == null ||
+            !FeatureFlags.isActive(
                 FeatureFlags.FEATURE_YOUTUBE_AD_SKIP,
                 packageName = pkg,
                 context = this,
-                settings = SettingsRepository.create(this),
+                snapshot = snapshot,
                 stateStore = stateStore
             )
         ) {
@@ -2427,7 +2453,7 @@ class NateqAccessibilityService : AccessibilityService() {
                 FeatureFlags.FEATURE_YOUTUBE_AD_SKIP,
                 packageName = YOUTUBE_PACKAGE,
                 context = this,
-                settings = SettingsRepository.create(this),
+                snapshot = AccessSnapshotStore.current ?: return false,
                 stateStore = stateStore
             )
         ) return false

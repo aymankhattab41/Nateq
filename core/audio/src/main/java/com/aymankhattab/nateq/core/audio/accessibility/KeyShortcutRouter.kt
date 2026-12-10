@@ -86,9 +86,10 @@ class KeyShortcutRouter(
                 .isNateqAccessibilityServiceEnabled(
                     service.applicationContext
                 )
-        val isFeatureEnabled = settings.isAccessibilityFeatureEnabled(
-            FeatureFlags.FEATURE_KEY_SHORTCUTS
-        )
+        // البند 12: مسار المفاتيح ساخن — الميزة تُقرأ من اللقطة لا الإعدادات.
+        val isFeatureEnabled = AccessSnapshotStore.current
+            ?.isFeatureEnabled(FeatureFlags.FEATURE_KEY_SHORTCUTS)
+            ?: false
         if (!isConnected || !isFeatureEnabled) {
             reset()
             return false
@@ -268,13 +269,25 @@ class KeyShortcutRouter(
         OcrScreenReader.readFocusedElement(service)
     }
 
-    private fun isFeatureActive(feature: String, context: Context): Boolean =
-        FeatureFlags.isActive(
-            feature,
-            context = context,
-            settings = settings,
-            stateStore = stateStore
-        )
+    private fun isFeatureActive(feature: String, context: Context): Boolean {
+        // البند 12: اللقطة أولاً — لا قراءة إعدادات في مسار المفاتيح.
+        val snapshot = AccessSnapshotStore.current
+        return if (snapshot != null) {
+            FeatureFlags.isActive(
+                feature,
+                context = context,
+                snapshot = snapshot,
+                stateStore = stateStore
+            )
+        } else {
+            FeatureFlags.isActive(
+                feature,
+                context = context,
+                settings = settings,
+                stateStore = stateStore
+            )
+        }
+    }
 
     private fun announce(
         context: Context,
@@ -283,12 +296,23 @@ class KeyShortcutRouter(
             SpeechEntryPoints.Source.KEY_SHORTCUT
     ) {
         // ع٤١-ب11، ع٤٥: التبديل التلقائي حسب التطبيق الأمامي وصوت جهة الاتصال.
-        val voice = A11yVoiceResolver.resolve(
-            context = context,
-            settings = settings,
-            packageName = AccessibilityBridge.resolveForegroundPackage(),
-            senderName = AccessibilityBridge.currentSenderHint()
-        )
+        // البند 12: من اللقطة إن وُجدت، فلا قراءة إعدادات في مسار المفاتيح.
+        val snapshot = AccessSnapshotStore.current
+        val voice = if (snapshot != null) {
+            A11yVoiceResolver.resolve(
+                context = context,
+                snapshot = snapshot,
+                packageName = AccessibilityBridge.resolveForegroundPackage(),
+                senderName = AccessibilityBridge.currentSenderHint()
+            )
+        } else {
+            A11yVoiceResolver.resolve(
+                context = context,
+                settings = settings,
+                packageName = AccessibilityBridge.resolveForegroundPackage(),
+                senderName = AccessibilityBridge.currentSenderHint()
+            )
+        }
         A11ySpeechCoordinator.speakAnnouncement(
             context = context,
             text = text,

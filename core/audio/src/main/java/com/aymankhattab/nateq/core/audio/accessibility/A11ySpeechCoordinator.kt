@@ -48,17 +48,13 @@ object A11ySpeechCoordinator {
         val prepared = SpeechEntryPoints.prepare(text, source, context)
         val speaker = AnnouncementSpeaker.getInstance(context)
         if (voiceId != null) speaker.resetVoice(voiceId)
-        val settings = SettingsRepository.create(context)
         val notifCat = SettingsRepository.VOICE_CATEGORY_NOTIFICATIONS
-        val effRate = speechRate ?: runCatching {
-            settings.getSpeechRateForCategory(notifCat)
-        }.getOrDefault(1.0f)
-        val effPitch = pitch ?: runCatching {
-            settings.getPitchForCategory(notifCat)
-        }.getOrDefault(1.0f)
-        val effVolume = volume ?: runCatching {
-            settings.getVolumeForCategory(notifCat)
-        }.getOrDefault(1.0f)
+        // البند 12: الصوت والسرعة من اللقطة، لا قراءة إعدادات لكل حدث.
+        // قبل تحميل اللقطة تبقى القيم الافتراضية (1.0) فلا قراءة هنا إطلاقاً.
+        val snapshot = AccessSnapshotStore.current
+        val effRate = speechRate ?: snapshot?.announcementSpeechRate ?: 1.0f
+        val effPitch = pitch ?: snapshot?.announcementPitch ?: 1.0f
+        val effVolume = volume ?: snapshot?.announcementVolume ?: 1.0f
         speaker.speak(
             text = prepared,
             locale = Locale.getDefault(),
