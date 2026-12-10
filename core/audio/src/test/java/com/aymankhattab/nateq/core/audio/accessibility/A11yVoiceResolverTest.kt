@@ -1,6 +1,7 @@
 package com.aymankhattab.nateq.core.audio.accessibility
 
 import androidx.test.core.app.ApplicationProvider
+import com.aymankhattab.nateq.core.audio.announcement.VoiceDecisionRevision
 import com.aymankhattab.nateq.core.data.AppProfile
 import com.aymankhattab.nateq.core.data.AppProfileStore
 import com.aymankhattab.nateq.core.data.ContactVoiceStore
@@ -10,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -25,6 +27,15 @@ class A11yVoiceResolverTest {
     private val context =
         ApplicationProvider.getApplicationContext<android.content.Context>()
     private val settings = SettingsRepository.create(context)
+
+    @Before
+    fun setUp() {
+        // البند 13: ذاكرة حسم الصوت تبقى بين الاختبارات داخل العملية.
+        VoiceDecisionRevision.resetForTesting()
+        A11yVoiceResolver.clearCacheForTesting()
+        VoiceResolutionTracker.clear()
+        AccessibilityBridge.resetForTesting()
+    }
 
     @Test
     fun singleFlagSufficiency_appProfilesAloneResolvesExplicitPackage() {
@@ -281,5 +292,56 @@ class A11yVoiceResolverTest {
         )
         assertNull(resolved)
         assertTrue(VoiceResolutionTracker.getRecent().isEmpty())
+    }
+
+    @Test
+    fun twentyResolutions_computeDecisionOnceUntilInvalidation() {
+        settings.setAccessibilityFeatureEnabled(
+            FeatureFlags.FEATURE_APP_PROFILES, true
+        )
+        settings.setAccessibilityFeatureEnabled(
+            FeatureFlags.FEATURE_CONTACT_VOICES, false
+        )
+        val appStore = AppProfileStore.create(context)
+        appStore.put(
+            AppProfile(
+                packageName = "com.cache.app",
+                voiceId = "cacheVoice",
+                speechRate = 1.2f
+            )
+        )
+        A11yVoiceResolver.clearCacheForTesting()
+        A11yVoiceResolver.resolveComputeCount.set(0)
+
+        repeat(20) {
+            val resolved = A11yVoiceResolver.resolve(
+                context = context,
+                settings = settings,
+                packageName = "com.cache.app",
+                senderName = null
+            )
+            assertNotNull(resolved)
+            assertEquals("cacheVoice", resolved!!.voiceId)
+        }
+        assertEquals(
+            "عشرون إعلانًا متتاليًا تُحسم مرة واحدة",
+            1,
+            A11yVoiceResolver.resolveComputeCount.get()
+        )
+
+        VoiceDecisionRevision.bump()
+        val afterWrite = A11yVoiceResolver.resolve(
+            context = context,
+            settings = settings,
+            packageName = "com.cache.app",
+            senderName = null
+        )
+        assertEquals("cacheVoice", afterWrite?.voiceId)
+        assertEquals(
+            "كتابة الإعدادات تُبطل الذاكرة فيُعاد الحساب",
+            2,
+            A11yVoiceResolver.resolveComputeCount.get()
+        )
+        appStore.remove("com.cache.app")
     }
 }

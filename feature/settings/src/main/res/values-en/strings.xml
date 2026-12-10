@@ -754,6 +754,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.233 — Item 13: the announcement voice and engine decision is computed once per combination and invalidated only when settings change through a revision counter and a bounded cache instead of every announcement, announcement text preparation is split from voice resolution on arrival, and the arrival-to-first-sample latency is shown in the battery report.
 1.6.232 — Item 12: the accessibility service reads settings once on connect and builds an in-memory snapshot, so no settings read on every UI event, with a diagnostic counter of settings reads per minute.
 1.6.231 — Finish the current sentence before the new one: defer stop by 300 ms, coalesce rapid requests, merge text extensions, with a user setting enabled by default.
 1.6.230 — Fixed Deprecated warnings in the audio path: intentionally suppressed Thread.id (its threadId replacement exists on Android 36+ only while minSdk is 24) and TRIM_MEMORY_RUNNING_LOW (the only correct threshold across the supported range), documented why, and dropped the redundant TRIM_MEMORY_BACKGROUND condition

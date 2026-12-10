@@ -90,6 +90,26 @@ internal data class EmojiSpeechConfig(
     val volume: Float
 )
 
+/** البند 13: مفتاح قرار صوت/محرك الفئة. المحركُ الصريح يدخل الحساب فيجب
+ *  أن يدخل المفتاح؛ ومعه اللغة لأن صوت «نظام لورد» يُحسم منها. */
+internal data class CategoryVoiceKey(
+    val category: String?,
+    val language: String,
+    val engineOverride: String?
+)
+
+/** القرارُ المخزَّن: صوت الفئة والمحرك المحسوم. */
+internal data class CategoryVoiceDecision(
+    val categoryVoice: String?,
+    val resolvedEngine: String?
+)
+
+/** غلافٌ يميّز «الإيموجي معطّل» (config = null) عن «لم يُحسب بعد». */
+internal data class EmojiConfigEntry(val config: EmojiSpeechConfig?)
+
+/** مفتاحٌ وحيد لمعامل التركيز الصوتي (قيمةٌ واحدة لكل مراجعة). */
+internal object SpeechBoostKey
+
 /** إعدادات نطق فئة الأرقام للمقاطع الرقمية البحتة داخل الإعلانات —
  *  تُقرأ من الإعدادات مرة واحدة وتُطبق على الرقم فقط (نفس استعلامات فئة
  *  الأرقام في [TimeAnnouncementManager]). */
@@ -702,6 +722,12 @@ class AnnouncementSpeaker(
                 ?: SettingsRepository.create(appContext)
         }.getOrNull()
 
+    // البند 13: قرارات تُقرأ من الإعدادات مرة واحدة لكل مراجعة، لا لكل إعلان.
+    private val categoryVoiceCache =
+        RevisionCache<CategoryVoiceKey, CategoryVoiceDecision>(64)
+    private val emojiConfigCache = RevisionCache<String, EmojiConfigEntry>(8)
+    private val speechBoostCache = RevisionCache<SpeechBoostKey, Float>(1)
+
     // **توحيد مسار الإعلانات مع مسار القراءة (بند الأوامر 1):** تمرُّ نصوص
     // الإعلانات (الإشعارات/الرسائل/البطارية/المتصل) عبر TextProcessor نفسه
     // الذي يُعالج نص القارئ — أرقام/أوقات/عملات/روابط/رموز تُحول لصيغة
@@ -717,6 +743,8 @@ class AnnouncementSpeaker(
     // فالمثّلُ الواحد يُسقطُ المزامنةَ من العملية الواحدة كلها.
     init {
         registerDictionaryObserver()
+        // البند 13: مراقبُ إبطالٍ واحد لكل قرارات الصوت في هذه العملية.
+        VoiceDecisionRevision.ensureObserver(appContext)
         settings?.let { repo ->
             EventLoudnessPolicy.restorePendingBoostIfAny(audioManager, repo)
         }
@@ -1351,6 +1379,8 @@ class AnnouncementSpeaker(
                             return
                         }
                         nowSpeaking = true
+                        // البند 13: أول عيّنةٍ صوتية لهذه الدورة (مرة واحدة).
+                        AnnouncementLatencyTracker.noteFirstSample()
                     }
 
                     @Deprecated("Java Override")
@@ -1485,19 +1515,71 @@ class AnnouncementSpeaker(
         mainHandler.postDelayed(timeoutRunnable, INIT_TIMEOUT_MS)
     }
 
-    /** معامل السرعة يُقرأ مرة واحدة لكل دورة نطق. */
+    /** معامل السرعة يُقرأ مرة واحدة لكل دورة نطق، ويُخزَّن حتى تغيير
+     *  الإعدادات. */
     private fun readSpeechBoost(): Float {
         if (isEmergencySpeechActive) return 1.0f
-        return settings?.let { s ->
-            if (runCatching { s.isSpeechBoostEnabled() }
+        val repo = settings ?: return 1.0f
+        return speechBoostCache.getOrCompute(SpeechBoostKey) {
+            if (runCatching { repo.isSpeechBoostEnabled() }
                     .getOrDefault(false)
             ) {
-                runCatching { s.getSpeechBoostValue() }
+                runCatching { repo.getSpeechBoostValue() }
                     .getOrDefault(1.0f)
             } else {
                 1.0f
             }
-        } ?: 1.0f
+        }
+    }
+
+    /** البند 13: قرار صوت/محرك الفئة مخزَّنٌ لكل (فئة، لغة، محرك صريح). */
+    private fun categoryDecision(
+        category: String?,
+        locale: Locale,
+        engineOverride: String?
+    ): CategoryVoiceDecision {
+        val repo = settings
+        if (repo == null) {
+            return computeCategoryDecision(
+                null, category, locale, engineOverride
+            )
+        }
+        val key = CategoryVoiceKey(category, locale.language, engineOverride)
+        return categoryVoiceCache.getOrCompute(key) {
+            computeCategoryDecision(repo, category, locale, engineOverride)
+        }
+    }
+
+    private fun computeCategoryDecision(
+        repo: SettingsRepository?,
+        category: String?,
+        locale: Locale,
+        engineOverride: String?
+    ): CategoryVoiceDecision {
+        val isLordSys =
+            category == SettingsRepository.VOICE_CATEGORY_LORD_SYSTEM
+        val categoryVoice = if (category != null) {
+            repo?.getPreferredVoiceIdForCategory(category)
+                ?: if (isLordSys) {
+                    repo?.getVoiceForLanguage(locale.language)
+                        ?: repo?.getPreferredVoiceId(locale.language)
+                } else null
+        } else null
+        val categoryEngine = if (category != null) {
+            repo?.getEngineForCategory(category)
+                ?: if (isLordSys) {
+                    repo?.getEngineForLanguage(locale.language)
+                } else null
+        } else null
+        // محركُ الدورة المحسوم: الفئة الصريحة أو محركُ اللغة المضبوط —
+        // يُربط المتحدثُ به في كل الفئات (تغطية شكوى «أصوات محددة لا تتغير»).
+        val resolvedEngine = resolveAnnouncementEngine(
+            engineOverride ?: categoryEngine,
+            runCatching {
+                repo?.getEngineForLanguage(locale.language)
+            }.getOrNull()
+        )
+        return CategoryVoiceDecision(categoryVoice, resolvedEngine)
     }
 
     /** السرعة النهائية لوحدة واحدة: تُعيد نتيجة الدورة كما هي، وتحسم
@@ -1542,6 +1624,9 @@ class AnnouncementSpeaker(
         categorySpeechRate: Float? = null,
         resolvedVoiceRate: Float? = null
     ) {
+        // البند 13: إن لم يُسجَّل وصولٌ من المنسّق (إعلانٌ مباشر) يبدأ
+        // القياس من هنا؛ وإن سُجّل قبل تجهيز النص يُحتفظ به.
+        AnnouncementLatencyTracker.markArrivalIfPending()
         this.categorySpeechRate = categorySpeechRate
         this.resolvedVoiceRate = resolvedVoiceRate
         val effectiveSource = source ?: when (category) {
@@ -1587,7 +1672,7 @@ class AnnouncementSpeaker(
         )
         // إعدادات نطق الإيموجي تُحسم قبل طلب التركيز حتى تكون المقاطع جاهزة
         // للدورة (بلا قراءة متكررة للإعدادات عند كل عودة تركيز).
-        val emojiCfg = resolveEmojiConfig(locale)
+        val emojiCfg = resolveEmojiConfigCached(locale)
         val parts = if (emojiCfg != null) {
             EmojiSpeech.split(dictText, emojiCfg.arabic)
         } else {
@@ -1605,31 +1690,13 @@ class AnnouncementSpeaker(
         } else {
             category
         }
-        val isLordSys =
-            effectiveCategory == SettingsRepository.VOICE_CATEGORY_LORD_SYSTEM
-        var categoryVoice = if (effectiveCategory != null) {
-            settings?.getPreferredVoiceIdForCategory(effectiveCategory)
-                ?: if (isLordSys) {
-                    settings?.getVoiceForLanguage(locale.language)
-                        ?: settings?.getPreferredVoiceId(locale.language)
-                } else null
-        } else null
+        // البند 13: صوت/محرك الفئة قرارٌ ثابت لكل (فئة، لغة، محرك صريح)
+        // حتى كتابة إعدادات — بدل قراءته عند كل إعلان.
+        val decision =
+            categoryDecision(effectiveCategory, locale, engineOverride)
+        var categoryVoice = decision.categoryVoice
         val originalCategoryVoice = categoryVoice
-        val categoryEngine = if (effectiveCategory != null) {
-            settings?.getEngineForCategory(effectiveCategory)
-                ?: if (isLordSys) {
-                    settings?.getEngineForLanguage(locale.language)
-                } else null
-        } else null
-
-        // محركُ الدورة المحسوم: الفئة الصريحة أو محركُ اللغة المضبوط —
-        // يُربط المتحدثُ به في كل الفئات (تغطية شكوى «أصوات محددة لا تتغير»).
-        val resolvedEngine = resolveAnnouncementEngine(
-            engineOverride ?: categoryEngine,
-            runCatching {
-                settings?.getEngineForLanguage(locale.language)
-            }.getOrNull()
-        )
+        val resolvedEngine = decision.resolvedEngine
 
         var fallbackVoiceReason: String? = null
         if (!categoryVoice.isNullOrBlank() &&
@@ -1995,6 +2062,19 @@ class AnnouncementSpeaker(
         deferredWhileSpeaking.clear()
         unregisterSpeakingLockObserver()
         pending.forEach { runCatching { it() } }
+    }
+
+    /**
+     * البند 13: يقرأ إعدادات فئة «نطق الإيموجي» مرة واحدة لكل لغة مراجعةً،
+     * ويعيد null عند التعطيل (يبقى السلوك القديم: استبعاد الإيموجي).
+     */
+    private fun resolveEmojiConfigCached(
+        baseLocale: Locale
+    ): EmojiSpeechConfig? {
+        if (settings == null) return resolveEmojiConfig(baseLocale)
+        return emojiConfigCache.getOrCompute(baseLocale.language) {
+            EmojiConfigEntry(resolveEmojiConfig(baseLocale))
+        }.config
     }
 
     /**

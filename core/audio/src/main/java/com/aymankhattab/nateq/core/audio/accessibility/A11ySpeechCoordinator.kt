@@ -1,6 +1,7 @@
 package com.aymankhattab.nateq.core.audio.accessibility
 
 import android.content.Context
+import com.aymankhattab.nateq.core.audio.announcement.AnnouncementLatencyTracker
 import com.aymankhattab.nateq.core.audio.announcement.AnnouncementSpeaker
 import com.aymankhattab.nateq.core.audio.engine.SpeechEntryPoints
 import com.aymankhattab.nateq.core.data.SettingsRepository
@@ -17,6 +18,15 @@ object A11ySpeechCoordinator {
     var isSuppressed: Boolean = false
 
     /**
+     * البند 13: إعلانٌ جُهّز نصُّه (قاموس/أرقام/إيموجي) قبل حسم الصوت.
+     * الفصلُ يسمح بتجهيز النص عند وصول الرسالة بدل تأخيره إلى النطق.
+     */
+    class PreparedAnnouncement internal constructor(
+        val text: String,
+        val source: SpeechEntryPoints.Source
+    )
+
+    /**
      * هل يُسمح بالنطق الفوري دون تعارض مع قارئ الشاشة؟
      */
     fun canSpeak(context: Context, isInterruptAllowed: Boolean): Boolean {
@@ -26,6 +36,23 @@ object A11ySpeechCoordinator {
             AccessibilityUtils.isScreenReaderEnabled(context)
         if (!isScreenReaderActive) return true
         return isInterruptAllowed
+    }
+
+    /**
+     * البند 13: تجهيز النص **عند وصول الإعلان** وتسجيل لحظة الوصول.
+     * @return الإعلان الجاهز، أو null إن لم يُسمح بالنطق (فتُلغى الدورة).
+     */
+    fun prepareArrival(
+        context: Context,
+        text: String,
+        source: SpeechEntryPoints.Source =
+            SpeechEntryPoints.Source.LORD_SYSTEM,
+        isInterruptAllowed: Boolean = false
+    ): PreparedAnnouncement? {
+        if (!canSpeak(context, isInterruptAllowed)) return null
+        AnnouncementLatencyTracker.markArrival()
+        val prepared = SpeechEntryPoints.prepare(text, source, context)
+        return PreparedAnnouncement(prepared, source)
     }
 
     /**
@@ -44,8 +71,36 @@ object A11ySpeechCoordinator {
         volume: Float? = null,
         source: SpeechEntryPoints.Source = SpeechEntryPoints.Source.LORD_SYSTEM
     ) {
-        if (!canSpeak(context, isInterruptAllowed)) return
-        val prepared = SpeechEntryPoints.prepare(text, source, context)
+        val prepared = prepareArrival(
+            context = context,
+            text = text,
+            source = source,
+            isInterruptAllowed = isInterruptAllowed
+        ) ?: return
+        speakPrepared(
+            context = context,
+            prepared = prepared,
+            voiceId = voiceId,
+            engineOverride = engineOverride,
+            speechRate = speechRate,
+            pitch = pitch,
+            volume = volume
+        )
+    }
+
+    /**
+     * البند 13: نطق نصٍّ جُهّز مسبقًا — لا يُعاد تجهيزه هنا، ولا تُقرأ
+     * الإعدادات إلا من لقطة إمكانية الوصول الجاهزة.
+     */
+    fun speakPrepared(
+        context: Context,
+        prepared: PreparedAnnouncement,
+        voiceId: String? = null,
+        engineOverride: String? = null,
+        speechRate: Float? = null,
+        pitch: Float? = null,
+        volume: Float? = null
+    ) {
         val speaker = AnnouncementSpeaker.getInstance(context)
         if (voiceId != null) speaker.resetVoice(voiceId)
         val notifCat = SettingsRepository.VOICE_CATEGORY_NOTIFICATIONS
@@ -56,14 +111,14 @@ object A11ySpeechCoordinator {
         val effPitch = pitch ?: snapshot?.announcementPitch ?: 1.0f
         val effVolume = volume ?: snapshot?.announcementVolume ?: 1.0f
         speaker.speak(
-            text = prepared,
+            text = prepared.text,
             locale = Locale.getDefault(),
             speechRate = effRate,
             pitch = effPitch,
             volume = effVolume,
             engineOverride = engineOverride,
             category = notifCat,
-            source = source,
+            source = prepared.source,
             isPrepared = true
         )
     }

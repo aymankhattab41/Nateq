@@ -82,23 +82,30 @@ class ChatLiveReader private constructor() {
         )
 
         if (isFeatureActive) {
-            val voice = A11yVoiceResolver.resolve(
-                context = context,
-                snapshot = snapshot,
-                packageName = packageName,
-                senderName = cleanSender
-            )
-            A11ySpeechCoordinator.speakAnnouncement(
+            // البند 13: تجهيز النص أولًا عند وصول الرسالة، ثم حسم الصوت —
+            // فالقاموس/الأرقام/الإيموجي لا تنتظر سبع طبقات حسم.
+            val prepared = A11ySpeechCoordinator.prepareArrival(
                 context = context,
                 text = textToSpeak,
-                isInterruptAllowed = false,
-                voiceId = voice?.voiceId,
-                engineOverride = voice?.engine,
-                speechRate = voice?.speechRate,
-                pitch = voice?.pitch,
-                volume = voice?.volume,
                 source = SpeechEntryPoints.Source.CHAT_LIVE
             )
+            if (prepared != null) {
+                val voice = A11yVoiceResolver.resolve(
+                    context = context,
+                    snapshot = snapshot,
+                    packageName = packageName,
+                    senderName = cleanSender
+                )
+                A11ySpeechCoordinator.speakPrepared(
+                    context = context,
+                    prepared = prepared,
+                    voiceId = voice?.voiceId,
+                    engineOverride = voice?.engine,
+                    speechRate = voice?.speechRate,
+                    pitch = voice?.pitch,
+                    volume = voice?.volume
+                )
+            }
             return true
         }
 

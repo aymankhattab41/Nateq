@@ -295,6 +295,14 @@ class KeyShortcutRouter(
         source: SpeechEntryPoints.Source =
             SpeechEntryPoints.Source.KEY_SHORTCUT
     ) {
+        // البند 13: التجهيزُ عند الضغط أولًا، ثم حسم الصوت — لا ينتظر
+        // معالجةُ النص استعلامَ جهات الاتصال وسبع طبقات حسم.
+        val prepared = A11ySpeechCoordinator.prepareArrival(
+            context = context,
+            text = text,
+            source = source,
+            isInterruptAllowed = true
+        ) ?: return
         // ع٤١-ب11، ع٤٥: التبديل التلقائي حسب التطبيق الأمامي وصوت جهة الاتصال.
         // البند 12: من اللقطة إن وُجدت، فلا قراءة إعدادات في مسار المفاتيح.
         val snapshot = AccessSnapshotStore.current
@@ -313,16 +321,14 @@ class KeyShortcutRouter(
                 senderName = AccessibilityBridge.currentSenderHint()
             )
         }
-        A11ySpeechCoordinator.speakAnnouncement(
+        A11ySpeechCoordinator.speakPrepared(
             context = context,
-            text = text,
-            isInterruptAllowed = true,
+            prepared = prepared,
             voiceId = voice?.voiceId,
             engineOverride = voice?.engine,
             speechRate = voice?.speechRate,
             pitch = voice?.pitch,
-            volume = voice?.volume,
-            source = source
+            volume = voice?.volume
         )
     }
 

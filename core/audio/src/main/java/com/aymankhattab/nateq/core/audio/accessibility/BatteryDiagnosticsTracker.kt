@@ -1,6 +1,7 @@
 package com.aymankhattab.nateq.core.audio.accessibility
 
 import android.content.Context
+import com.aymankhattab.nateq.core.audio.announcement.AnnouncementLatencyTracker
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -196,6 +197,7 @@ object BatteryDiagnosticsTracker {
             "• قراءات الإعدادات في الدقيقة: " +
                 "${getSettingsReadsPerMinute()} (يجب أن تبقى 0 بعد أول تحميل)"
         )
+        sb.appendLine(AnnouncementLatencyTracker.reportLine())
 
         if (context != null) {
             runCatching {
