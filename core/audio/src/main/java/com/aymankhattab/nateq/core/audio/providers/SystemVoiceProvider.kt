@@ -357,7 +357,7 @@ class SystemVoiceProvider(
         prewarmSignals.computeIfAbsent(engine) { PrewarmSignal() }
 
     /** يُحرّر كل من ينتظر نضوج [engine] بالنتيجة [ready] ويُزيل الإشارة. */
-    private fun completePrewarmSignal(engine: String, ready: Boolean) {
+    private fun finishPrewarm(engine: String, ready: Boolean) {
         val signal = prewarmSignals.remove(engine) ?: return
         signal.ready = ready
         signal.done.complete(Unit)
@@ -982,7 +982,7 @@ class SystemVoiceProvider(
                                             currentEngine
                                         )
                                     }
-                                    completePrewarmSignal(
+                                    finishPrewarm(
                                         currentEngine, false
                                     )
                                     notifyEngineFailedOnce(currentEngine)
@@ -1089,7 +1089,7 @@ class SystemVoiceProvider(
                                                                 .add(eng)
                                                             prewarmingEngines
                                                                 .remove(eng)
-                                                            completePrewarmSignal(
+                                                            finishPrewarm(
                                                                 eng,
                                                                 true
                                                             )
@@ -1142,7 +1142,7 @@ class SystemVoiceProvider(
                                                             .remove(eng)
                                                         // كل من ينتظر نضوج هذا
                                                         // المحرك يستيقظ الآن.
-                                                        completePrewarmSignal(
+                                                        finishPrewarm(
                                                             eng, true
                                                         )
                                                         onActiveEngineSwitch(
@@ -1193,7 +1193,7 @@ class SystemVoiceProvider(
                                                     )
                                                 } else {
                                                     notifyEngineFailedOnce(eng)
-                                                    completePrewarmSignal(
+                                                    finishPrewarm(
                                                         eng, false
                                                     )
                                                     val fallback =
@@ -1238,7 +1238,7 @@ class SystemVoiceProvider(
                                             attemptWith(eng, 1)
                                         } else {
                                             notifyEngineFailedOnce(eng)
-                                            completePrewarmSignal(eng, false)
+                                            finishPrewarm(eng, false)
                                             val fallback =
                                                 resolveFallbackEngine(
                                                     eng, attemptedEngines
@@ -1271,7 +1271,7 @@ class SystemVoiceProvider(
                                                 currentEngine
                                             )
                                         }
-                                        completePrewarmSignal(
+                                        finishPrewarm(
                                             currentEngine, false
                                         )
                                         // لا نغلق created هنا حتى يتمكن
@@ -2320,7 +2320,7 @@ class SystemVoiceProvider(
                             synchronized(ttsLock) {
                                 if (built == null) {
                                     prewarmingEngines.remove(engine)
-                                    completePrewarmSignal(engine, false)
+                                    finishPrewarm(engine, false)
                                     return@synchronized
                                 }
                                 when {
@@ -2333,7 +2333,7 @@ class SystemVoiceProvider(
                                     else -> SharedTtsClient.release(built)
                                 }
                                 prewarmingEngines.remove(engine)
-                                completePrewarmSignal(
+                                finishPrewarm(
                                     engine,
                                     status == TextToSpeech.SUCCESS &&
                                         !shutdownCalled
@@ -2350,7 +2350,7 @@ class SystemVoiceProvider(
                     synchronized(ttsLock) {
                         prewarmingEngines.remove(engine)
                     }
-                    completePrewarmSignal(engine, false)
+                    finishPrewarm(engine, false)
                     continue
                 }
                 hold[0] = instance
@@ -2362,7 +2362,7 @@ class SystemVoiceProvider(
                         synchronized(ttsLock) {
                             prewarmingEngines.remove(engine)
                         }
-                        completePrewarmSignal(engine, false)
+                        finishPrewarm(engine, false)
                         SharedTtsClient.release(instance)
                     }
                 }, INIT_TIMEOUT_MS)

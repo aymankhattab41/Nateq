@@ -460,7 +460,10 @@ class SpeechLatencyAndRetryTest {
 
         assertTrue("Audio should be produced from healthy segments", started)
         assertTrue("Should complete despite non-critical failure", done)
-        assertFalse("Non-critical failure must not error whole sentence", errored)
+        assertFalse(
+            "Non-critical failure must not error whole sentence",
+            errored
+        )
         assertTrue("Should emit audio bytes", audioBytes > 0)
     }
 
@@ -505,6 +508,9 @@ class SpeechLatencyAndRetryTest {
         job.cancel()
         val result = runCatching { job.join() }
         assertTrue("Cancellation should complete job", job.isCompleted)
-        assertFalse("Job should not fail with non-cancellation error", job.isCancelled.not() && result.isFailure)
+        assertFalse(
+            "Job should not fail with non-cancellation error",
+            job.isCancelled.not() && result.isFailure
+        )
     }
 }

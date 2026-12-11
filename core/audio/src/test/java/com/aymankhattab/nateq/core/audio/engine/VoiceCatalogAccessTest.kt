@@ -140,7 +140,8 @@ class VoiceCatalogAccessTest {
     }
 
 
-    /** إصلاح 1.6.142 ع4: استنتاج لغة مفقودة (Mariam→ar) ومنع مجموعات لغة فارغة. */
+    /** إصلاح 1.6.142 ع4: استنتاج لغة مفقودة (Mariam→ar)
+     *  ومنع مجموعات لغة فارغة. */
     @Test
     fun infersMissingLanguageForMariam_andSkipsEmpty() {
         val engineLabels = listOf(
@@ -169,7 +170,8 @@ class VoiceCatalogAccessTest {
                     listOf(mariam, unknown)
             )
         )
-        // Mariam تُستنتج عربيًا فلا تُفقد، والمجهول بلا لغة يُتخطى بلا مجموعة فارغة.
+        // Mariam تُستنتج عربيًا فلا تُفقد، والمجهول بلا لغة يُتخطى
+        // بلا مجموعة فارغة.
         assertTrue(grouped.containsKey("ar"))
         val arVoices = grouped["ar"]
             ?.firstOrNull()

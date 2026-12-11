@@ -97,7 +97,7 @@ class CategoryResolverTest {
     }
 
     @Test
-    fun `resolveCategory keeps unset category independent from legacy default`() {
+    fun `resolveCategory keeps unset independent of legacy default`() {
         val defaultCat = SettingsRepository.VOICE_CATEGORY_DEFAULT
         val prefs = FakeCategoryVoicePrefs(
             engines = mutableMapOf(defaultCat to "com.acapela.tts"),

@@ -71,9 +71,8 @@ object VoiceReadinessCoordinator {
 
     @Volatile
     private var appContext: Context? = null
-    private val rescheduleJob = java.util.concurrent.atomic.AtomicReference<Job?>(
-        null
-    )
+    private val rescheduleJob =
+        java.util.concurrent.atomic.AtomicReference<Job?>(null)
 
     @androidx.annotation.VisibleForTesting
     internal var rewarmQuietDelayMs: Long = 8_000L
@@ -600,6 +599,9 @@ object VoiceReadinessCoordinator {
      * التعامل مع نقص الذاكرة وإفراغ الجلسات غير النشطة.
      * بعد التفريغ يُعاد جدولة تدفئة خفيفة بعد هدوء لتجنب بدء بارد لاحق.
      */
+    // TRIM_MEMORY_RUNNING_LOW صار deprecated في الـ SDK لكنه العتبة الصحيحة
+    // الوحيدة على النطاق المدعوم (minSdk 24)، فالكتم مقصود وموثّق.
+    @Suppress("DEPRECATION")
     fun onTrimMemory(level: Int) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND

@@ -20,7 +20,8 @@ internal class SettingsInfoDialogsController(
             runCatching {
                 @Suppress("DiscouragedApi")
                 val id = host.resources.getIdentifier(
-                    "changelog_text", "string", host.requireContext().packageName
+                    "changelog_text", "string",
+                    host.requireContext().packageName
                 )
                 if (id != 0) host.getString(id) else ""
             }.getOrDefault("")

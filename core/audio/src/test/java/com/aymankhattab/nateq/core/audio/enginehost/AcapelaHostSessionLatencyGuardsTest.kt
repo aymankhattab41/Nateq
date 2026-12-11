@@ -101,7 +101,8 @@ class AcapelaHostSessionLatencyGuardsTest {
                 val elapsed = SystemClock.uptimeMillis() - started
 
                 assertTrue(
-                    "يجب أن ينتهي فوراً بعد صمت الذيل دون تأخير إضافي ($elapsed ms)",
+                    "يجب أن ينتهي فوراً بعد صمت الذيل " +
+                        "دون تأخير إضافي ($elapsed ms)",
                     elapsed < 250L
                 )
             }
@@ -131,7 +132,8 @@ class AcapelaHostSessionLatencyGuardsTest {
                 val elapsed = SystemClock.uptimeMillis() - started
 
                 assertTrue(
-                    "سقف النطق العالق يجب أن يمنع انتظار ميزانية القطعة ($elapsed ms)",
+                    "سقف النطق العالق يجب أن يمنع انتظار " +
+                        "ميزانية القطعة ($elapsed ms)",
                     elapsed < 1_500L
                 )
                 assertTrue(

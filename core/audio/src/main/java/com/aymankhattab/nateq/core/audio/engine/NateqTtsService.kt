@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
 import android.os.SystemClock
@@ -66,7 +69,6 @@ import com.aymankhattab.nateq.core.audio.providers.resolveInstalledVocalizerVoic
 import com.aymankhattab.nateq.core.common.AppDispatchers
 import com.aymankhattab.nateq.core.data.EffectiveVoice
 import com.aymankhattab.nateq.core.data.SettingsRepository
-import com.aymankhattab.nateq.core.data.SpeechLock
 import com.aymankhattab.nateq.core.engine.AudioExpansionLevels
 import com.aymankhattab.nateq.engine.PronunciationDictionary
 import com.aymankhattab.nateq.engine.TextProcessor
@@ -141,6 +143,14 @@ class NateqTtsService : TextToSpeechService() {
 
         private const val PCM_16BIT = AudioFormat.ENCODING_PCM_16BIT
         private const val EMPTY_TEXT_SAMPLE_RATE = 16_000
+
+        // بند 14: تركيزُ القراءة — أولويةٌ على الإعلان، ولا نبضةَ دورية.
+        /** مهلة رجوع القراءة بعد فقدانٍ عابر (ثانيةٌ واحدة كافية). */
+        private const val READER_FOCUS_RETRY_DELAY_MS = 300L
+        /** سقف محاولات إعادة الطلب بعد فقدانٍ عابر. */
+        private const val MAX_READER_FOCUS_RETRIES = 3
+        /** سقف انتظار طلب التركيز نفسه (لا حجب أبدي للطابور). */
+        private const val READER_FOCUS_ACQUIRE_TIMEOUT_MS = 400L
 
         /** هوية UID غير معروفة (خارج سياق Binder أو تعذّر قراءة المتصل). */
         internal const val INVALID_CALLING_UID = -1
@@ -510,6 +520,180 @@ class NateqTtsService : TextToSpeechService() {
 
     /** مدير مؤثرات اتساع الصوت المدمجة لنطق القارئ (بنود 2-3). */
     private val audioEffectManager = AudioEffectManager()
+
+    // ── بند 14: تركيزُ القراءة (AudioFocus) بدل قفل ContentProvider ──
+    // لا نبضةَ دورية ولا قراءة/كتابة بين العمليتين في مسار الكلام؛
+    // التنسيق كلُّه عبر ردود النظام: القراءةُ تطلب AUDIOFOCUS_GAIN،
+    // والإعلانُ يطلب GAIN_TRANSIENT_MAY_DUCK ويحترم الفقدان.
+    private val audioManager: AudioManager? by lazy {
+        runCatching {
+            applicationContext.getSystemService(
+                Context.AUDIO_SERVICE
+            ) as? AudioManager
+        }.getOrNull()
+    }
+
+    /** خيط نداءات تغيّر التركيز (الرئيسي) — لا نوم ولا حجب. */
+    private val focusHandler = Handler(Looper.getMainLooper())
+
+    /** قفلُ طلب/إعادة طلب التركيز داخل العملية الواحدة (لا عبر العمليات). */
+    private val readerFocusMutex = Mutex()
+
+    @Volatile private var readerFocusRequest: AudioFocusRequest? = null
+    @Volatile private var hasReaderFocus = false
+    private var readerFocusRetryJob: Job? = null
+    private val readerFocusRetryCount = AtomicInteger(0)
+
+    /** سماتُ نطق القارئ: مساعدةُ وصولٍ + كلام. */
+    private val readerAudioAttributes: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
+    /**
+     * بند 14: ردُّ النظام على تغيّر تركيز القراءة.
+     * - `LOSS`: مشغّلٌ آخر أخذ التركيز نهائياً → إيقاف فوري للقراءة.
+     * - `LOSS_TRANSIENT`/`CAN_DUCK`: إعلانُنا (أو غيره) خفض الصوت →
+     *   إعادةُ طلب `GAIN` بعد مهلةٍ وجيزة (القراءةُ أولى) بسقف محاولات.
+     * - `GAIN`: استعدنا التركيز → تصفير المحاولات.
+     */
+    private val readerFocusListener =
+        AudioManager.OnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    Log.d(TAG, "[Focus] القارئ فقد التركيز — إيقاف")
+                    hasReaderFocus = false
+                    readerFocusRetryJob?.cancel()
+                    readerFocusRetryJob = null
+                    readerFocusRetryCount.set(0)
+                    performImmediateStop(deliverDoneForSensor = false)
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    hasReaderFocus = false
+                    scheduleReaderFocusReacquire()
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasReaderFocus = true
+                    readerFocusRetryCount.set(0)
+                    readerFocusRetryJob?.cancel()
+                    readerFocusRetryJob = null
+                }
+            }
+        }
+
+    /** هل النظام داخل مكالمةٍ (هاتف/تواصل)؟ التركيز لا يُطلب فيها. */
+    private fun isInCallMode(): Boolean = runCatching {
+        val mode = audioManager?.mode ?: return@runCatching false
+        mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION
+    }.getOrDefault(false)
+
+    /** هل بقي عملُ قراءةٍ يستحقّ إبقاء التركيز؟ (نشط/معلّق/طابور). */
+    private fun hasPendingReaderWork(): Boolean {
+        if (activeJob != null) return true
+        if (synthesisRequestQueue.isNotEmpty()) return true
+        return synchronized(pendingLock) { pendingReplacement != null }
+    }
+
+    /**
+     * طلبُ تركيز القراءة (`AUDIOFOCUS_GAIN`) داخل قفل العملية الواحدة،
+     * بسقف زمني ([READER_FOCUS_ACQUIRE_TIMEOUT_MS]) كي لا يُعطّل الطابور.
+     * يُتجاهل أثناء المكالمة حمايةً لصوتها.
+     */
+    private suspend fun ensureReaderAudioFocus() {
+        if (hasReaderFocus || isInCallMode()) return
+        val manager = audioManager ?: return
+        readerFocusMutex.withLock {
+            if (hasReaderFocus || isInCallMode()) return@withLock
+            val granted = withTimeoutOrNull(
+                READER_FOCUS_ACQUIRE_TIMEOUT_MS
+            ) {
+                requestReaderFocusNow(manager)
+            } ?: false
+            hasReaderFocus = granted
+            if (granted) readerFocusRetryCount.set(0)
+        }
+    }
+
+    private fun requestReaderFocusNow(manager: AudioManager): Boolean =
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = readerFocusRequest
+                    ?: AudioFocusRequest.Builder(
+                        AudioManager.AUDIOFOCUS_GAIN
+                    )
+                        .setAudioAttributes(readerAudioAttributes)
+                        .setOnAudioFocusChangeListener(
+                            readerFocusListener,
+                            focusHandler
+                        )
+                        .build()
+                        .also { readerFocusRequest = it }
+                manager.requestAudioFocus(request) ==
+                    AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                manager.requestAudioFocus(
+                    readerFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        }.getOrDefault(false)
+
+    /**
+     * إعادةُ طلب التركيز بعد فقدانٍ عابر — القراءةُ أولى من الإعلان،
+     * لكن بسقفٍ ([MAX_READER_FOCUS_RETRIES]) فلا حلقةَ لا نهائية.
+     */
+    private fun scheduleReaderFocusReacquire() {
+        if (isInCallMode() || !hasPendingReaderWork()) return
+        if (readerFocusRetryCount.get() >= MAX_READER_FOCUS_RETRIES) return
+        if (readerFocusRetryJob?.isActive == true) return
+        readerFocusRetryJob = serviceScope.launch {
+            delay(READER_FOCUS_RETRY_DELAY_MS)
+            if (isInCallMode() || !hasPendingReaderWork()) return@launch
+            readerFocusRetryCount.incrementAndGet()
+            ensureReaderAudioFocus()
+        }
+    }
+
+    /** التخلي عن تركيز القراءة — يُستدعى عند انتهاء كل عمل القراءة فقط. */
+    private fun abandonReaderAudioFocus() {
+        readerFocusRetryJob?.cancel()
+        readerFocusRetryJob = null
+        readerFocusRetryCount.set(0)
+        hasReaderFocus = false
+        val manager = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                readerFocusRequest?.let {
+                    manager.abandonAudioFocusRequest(it)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                manager.abandonAudioFocus(readerFocusListener)
+            }
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun hasReaderAudioFocusForTesting(): Boolean = hasReaderFocus
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getReaderFocusRequestForTesting(): AudioFocusRequest? =
+        readerFocusRequest
+
+    @androidx.annotation.VisibleForTesting
+    internal fun requestReaderAudioFocusForTesting(): Boolean =
+        audioManager?.let { requestReaderFocusNow(it) } ?: false
+
+    @androidx.annotation.VisibleForTesting
+    internal fun onReaderFocusChangeForTesting(change: Int) {
+        readerFocusListener.onAudioFocusChange(change)
+    }
 
 
     /** كلماتُ التنقل الشائعة التي يكرّر قارئ الشاشة نطقها عبر الواجهة
@@ -927,6 +1111,7 @@ class NateqTtsService : TextToSpeechService() {
         synthesisScope.cancel()
         queueExecutor.shutdownNow()
         synthesisExecutor.shutdownNow()
+        abandonReaderAudioFocus()
         audioEffectManager.releaseAll()
         // إلغاء تسجيل مستشعرات الهز/التقارب كي لا تبقى مرصودةً بعد تدمير
         // الخدمة (تسجيلها في onCreate يليه إلغاؤه هنا — بند 8).
@@ -1529,7 +1714,9 @@ class NateqTtsService : TextToSpeechService() {
         ).toLanguageTag()
 
         interruptedBySensor = false
-        SpeechLock.setSpeaking(applicationContext, true)
+        // بند 14: نطلب تركيز القراءة (GAIN) قبل بدء التخليق — يقطع
+        // الإعلانَ الجاري ويضمن ألا يتراكب معه صوتُنا.
+        runBlocking { ensureReaderAudioFocus() }
 
         val snapAtEntry = settingsSnapshot
         if (snapAtEntry.shakeToStopEnabled ||
@@ -1997,7 +2184,11 @@ class NateqTtsService : TextToSpeechService() {
             if (audioSessionId > 0) {
                 audioEffectManager.detach(audioSessionId)
             }
-            SpeechLock.setSpeaking(applicationContext, false)
+            // بند 14: التخلي عن التركيز فقط إن لم يبقَ طلبٌ نشط/معلّق/في
+            // الطابور — فلا تنقطع الأولوية بين جملتين متتاليتين.
+            if (!hasPendingReaderWork()) {
+                abandonReaderAudioFocus()
+            }
             VoiceReadinessCoordinator.onSpeechCompleted(speechToken)
         }
     }
@@ -2090,7 +2281,6 @@ class NateqTtsService : TextToSpeechService() {
         reqVoiceName: String? = null,
         onFirstByteEmitted: (() -> Unit)? = null
     ) {
-        SpeechLock.heartbeat(applicationContext)
         val (voice, foundProvider) = resolveVoiceWithFallback(languageTag)
         val provider = foundProvider ?: run {
             Log.e(TAG,
@@ -3822,7 +4012,6 @@ class NateqTtsService : TextToSpeechService() {
         var prevSegLang: String? = null
         val multiVoiceOn = settingsSnapshot.multiVoiceReaderEnabled
         for (segment in segments) {
-            SpeechLock.heartbeat(applicationContext)
             val segStart = SystemClock.uptimeMillis()
             val gap = if (lastSegmentEndUptime > 0L) {
                 (segStart - lastSegmentEndUptime).coerceAtLeast(0L)

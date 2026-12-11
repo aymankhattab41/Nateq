@@ -217,7 +217,8 @@ internal class TimeAnnouncementController(
         // بند الصوتيات: مفاتيح «نطق الساعة في حالات خاصة» — المكالمة/
         // الوسائط/الصامت؛ تُحترم في TimeAnnouncementManager عند الإعلان
         // التلقائي (ويستثنى طلب «أعلن الآن» الصريح).
-        switchTimeDuringCalls = view.findViewById(R.id.switch_time_during_calls)
+        switchTimeDuringCalls =
+            view.findViewById(R.id.switch_time_during_calls)
         switchTimeDuringCalls?.isChecked = runCatching {
             settings.isAnnounceTimeDuringCalls()
         }.getOrDefault(false)
@@ -265,7 +266,8 @@ internal class TimeAnnouncementController(
             }
         })
         refreshTimeDuringCallsVolume()
-        switchTimeDuringMedia = view.findViewById(R.id.switch_time_during_media)
+        switchTimeDuringMedia =
+            view.findViewById(R.id.switch_time_during_media)
         switchTimeDuringMedia?.isChecked = runCatching {
             settings.isAnnounceTimeDuringMedia()
         }.getOrDefault(true)
@@ -1306,7 +1308,8 @@ internal class TimeAnnouncementController(
                     cb.text = hourText
                     cb.isChecked = isSilent
                     cb.contentDescription =
-                        "$hourText، " + (if (isSilent) silentStr else speaksStr)
+                        "$hourText، " +
+                        (if (isSilent) silentStr else speaksStr)
                 }
             } finally {
                 isUpdatingCheckBoxes = false

@@ -303,17 +303,26 @@ object SelectorPacks {
         // ابحث عن كلمة مفتاحية تشكّل جوهر التسمية (الباقي زخرفة فقط).
         for (kw in READ_MORE_KEYWORDS) {
             if (kw == "المزيد" || kw == "more") {
-                if (hasCoreKeyword(clean, stripped, kw, requireWordBoundary = true)) {
+                if (hasCoreKeyword(
+                        clean, stripped, kw, requireWordBoundary = true
+                    )
+                ) {
                     return true
                 }
-            } else if (hasCoreKeyword(clean, stripped, kw, requireWordBoundary = false)) {
+            } else if (hasCoreKeyword(
+                    clean, stripped, kw, requireWordBoundary = false
+                )
+            ) {
                 return true
             }
         }
         for (kw in EXPAND_ACTION_KEYWORDS) {
             val k = cleanBidi(kw).trim().lowercase()
             if (k.isEmpty()) continue
-            if (hasCoreKeyword(clean, stripped, k, requireWordBoundary = false)) {
+            if (hasCoreKeyword(
+                    clean, stripped, k, requireWordBoundary = false
+                )
+            ) {
                 return true
             }
         }

@@ -102,7 +102,9 @@ internal class TextReadingController(
         }.getOrDefault(false)
         switchEgyptianSpeechProcessing?.setOnCheckedChangeListener {
             _, checked ->
-            runCatching { settings.setEgyptianSpeechProcessingEnabled(checked) }
+            runCatching {
+                settings.setEgyptianSpeechProcessingEnabled(checked)
+            }
             onStatusChanged()
             fragment.view?.announceCompat(
                 fragment.getString(

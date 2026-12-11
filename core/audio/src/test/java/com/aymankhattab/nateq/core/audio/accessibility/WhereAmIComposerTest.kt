@@ -85,7 +85,10 @@ class WhereAmIComposerTest {
             isChecked = true,
             isEnabled = false
         )
-        assertEquals("محدد، غير مفعّل", WhereAmIComposer.stateOf(checkedDisabled))
+        assertEquals(
+            "محدد، غير مفعّل",
+            WhereAmIComposer.stateOf(checkedDisabled)
+        )
 
         val uncheckedDisabled = NodeView(
             className = "android.widget.CheckBox",

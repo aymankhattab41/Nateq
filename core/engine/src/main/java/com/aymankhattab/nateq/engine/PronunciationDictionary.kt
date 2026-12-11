@@ -749,7 +749,8 @@ open class PronunciationDictionary(private val context: Context) {
         val modeKey = modeKeyOf(lang, abbreviation)
         matchModes[modeKey]?.let { return it }
         val norm = normalizeKey(abbreviation.trim(), true)
-        val eq = findCanonicallyEquivalentStoredKey(lang, norm) ?: return "AUTO"
+        val eq = findCanonicallyEquivalentStoredKey(lang, norm)
+            ?: return "AUTO"
         return matchModes[modeKeyOf(lang, eq)] ?: "AUTO"
     }
 
@@ -832,7 +833,8 @@ open class PronunciationDictionary(private val context: Context) {
                 else LinkedHashMap<String, String>()
 
             if (isFull) {
-                val gObj = root.optObject("entries") ?: return@synchronized null
+                val gObj = root.optObject("entries")
+                    ?: return@synchronized null
                 val parsedGlobal = parseAndValidateEntries(gObj)
                     ?: return@synchronized null
                 val parsedScopes = LinkedHashMap<String, Map<String, String>>()
@@ -848,7 +850,9 @@ open class PronunciationDictionary(private val context: Context) {
                         }
                     }
                 }
-                val parsedModes = parseAndValidateModes(root.optObject("modes"))
+                val parsedModes = parseAndValidateModes(
+                    root.optObject("modes")
+                )
                     ?: return@synchronized null
                 val parsedVLangs = parseAndValidateVLangs(
                     root.optObject("value_langs")
@@ -889,7 +893,8 @@ open class PronunciationDictionary(private val context: Context) {
                 val targetLang = root.get("scope")?.asString?.let {
                     normalizeLangTag(it)
                 } ?: normalizeLangTag(languageTag) ?: return@synchronized null
-                val eObj = root.optObject("entries") ?: return@synchronized null
+                val eObj = root.optObject("entries")
+                    ?: return@synchronized null
                 val parsed = parseAndValidateEntries(eObj)
                     ?: return@synchronized null
                 val currentScopeTotal = if (merge) {
@@ -1023,7 +1028,9 @@ open class PronunciationDictionary(private val context: Context) {
         val out = LinkedHashMap<String, String>()
         val seenNorms = HashSet<String>()
         for ((rawKey, el) in obj.entrySet()) {
-            if (!el.isJsonPrimitive || !el.asJsonPrimitive.isString) return null
+            if (!el.isJsonPrimitive ||
+                !el.asJsonPrimitive.isString
+            ) return null
             val key = rawKey.trim()
             val value = el.asString.trim()
             if (key.isEmpty() || key.length > MAX_KEY_LENGTH) return null
@@ -1042,7 +1049,9 @@ open class PronunciationDictionary(private val context: Context) {
         if (obj == null) return emptyMap()
         val out = LinkedHashMap<String, String>()
         for ((k, el) in obj.entrySet()) {
-            if (!el.isJsonPrimitive || !el.asJsonPrimitive.isString) return null
+            if (!el.isJsonPrimitive ||
+                !el.asJsonPrimitive.isString
+            ) return null
             val mode = el.asString.trim().uppercase()
             if (mode == "WHOLE" || mode == "ANYWHERE" || mode == "AUTO") {
                 out[k.trim()] = mode
@@ -1057,7 +1066,9 @@ open class PronunciationDictionary(private val context: Context) {
         if (obj == null) return emptyMap()
         val out = LinkedHashMap<String, String>()
         for ((k, el) in obj.entrySet()) {
-            if (!el.isJsonPrimitive || !el.asJsonPrimitive.isString) return null
+            if (!el.isJsonPrimitive ||
+                !el.asJsonPrimitive.isString
+            ) return null
             val vLang = el.asString.trim()
             if (vLang.length <= 20) {
                 out[k.trim()] = vLang
@@ -1424,7 +1435,9 @@ open class PronunciationDictionary(private val context: Context) {
                     )
                     return true
                 } catch (e: Throwable) {
-                    if (e is java.util.concurrent.CancellationException) throw e
+                    val isCancellation =
+                        e is java.util.concurrent.CancellationException
+                    if (isCancellation) throw e
                     android.util.Log.w(
                         LOG_TAG,
                         "فشل النقل البديل لملف القاموس: " +
@@ -1985,7 +1998,10 @@ private class UnifiedAhoCorasick(
         return true to "مقبول: كلمة مستقلة بلا حروف جارة (حساسة للتشكيل)"
     }
 
-    private fun hasLetterNeighborBefore(text: String, origStart: Int): Boolean {
+    private fun hasLetterNeighborBefore(
+        text: String,
+        origStart: Int
+    ): Boolean {
         var i = origStart - 1
         while (i >= 0) {
             val cp = text.codePointBefore(i + 1)

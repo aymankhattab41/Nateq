@@ -184,7 +184,9 @@ interface SynthesisPrefs :
     fun setVolumeBoostValue(value: Float)
 
     /** تفضيل محركك/صوتك/أشرطتك للغة في خارطة التحويل الديناميكية. */
-    fun getEnginePreferenceForLanguage(languageTag: String): LanguageSpeechPrefs
+    fun getEnginePreferenceForLanguage(
+        languageTag: String
+    ): LanguageSpeechPrefs
 
     /** يعيّن تفضيل المحرك/الصوت/الأشرطة للغة في الخارطة الديناميكية
      *  (مدخل مساوٍ للافتراضيات يُحذف). */

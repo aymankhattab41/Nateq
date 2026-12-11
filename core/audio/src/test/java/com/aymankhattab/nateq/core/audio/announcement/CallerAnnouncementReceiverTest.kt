@@ -1878,7 +1878,10 @@ fun `waiting call ring is detected over an active call`() {
     @Test
     fun `canonicalizeCallerNumber strips spaces dashes and non-digits`() {
         assertEquals("01012345678", canonicalizeCallerNumber("010 1234 5678"))
-        assertEquals("01012345678", canonicalizeCallerNumber(" 010-1234-5678 "))
+        assertEquals(
+            "01012345678",
+            canonicalizeCallerNumber(" 010-1234-5678 ")
+        )
         assertEquals(
             "201012345678",
             canonicalizeCallerNumber("+20 10 1234 5678")
@@ -1899,7 +1902,7 @@ fun `waiting call ring is detected over an active call`() {
     }
 
     @Test
-    fun `areCallerNumbersEquivalent matches formatted and unformatted forms`() {
+    fun `areCallerNumbersEquivalent matches formatted and raw forms`() {
         assertTrue(
             areCallerNumbersEquivalent("010 1234 5678", "01012345678")
         )

@@ -280,7 +280,9 @@ class SettingsActivity : AppCompatActivity(R.layout.activity_settings) {
             .setTitle(R.string.zip_import_title)
             .setMessage(getString(R.string.zip_import_review_inspecting))
             .setCancelable(false)
-            .setNegativeButton(R.string.zip_import_cancel_button) { dialog, _ ->
+            .setNegativeButton(
+                R.string.zip_import_cancel_button
+            ) { dialog, _ ->
                 cancelSignal.set(true)
                 inspectJob?.cancel()
                 dialog.dismiss()
@@ -398,7 +400,9 @@ class SettingsActivity : AppCompatActivity(R.layout.activity_settings) {
                 )
             )
             .setCancelable(false)
-            .setNegativeButton(R.string.zip_import_cancel_button) { dialog, _ ->
+            .setNegativeButton(
+                R.string.zip_import_cancel_button
+            ) { dialog, _ ->
                 cancelSignal.set(true)
                 importJob?.cancel()
                 dialog.dismiss()
@@ -490,7 +494,9 @@ class SettingsActivity : AppCompatActivity(R.layout.activity_settings) {
             .setMessage(messageRes)
             .setPositiveButton(R.string.permission_open_settings) { _, _ ->
                 val intent =
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                    ).apply {
                         data = android.net.Uri.fromParts(
                             "package", packageName, null
                         )

@@ -1,7 +1,6 @@
 package com.aymankhattab.nateq.core.audio.announcement
 
 import android.content.Context
-import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -57,10 +56,8 @@ import com.aymankhattab.nateq.core.audio.providers.MicrosoftEmbeddedVoiceProvide
 import com.aymankhattab.nateq.core.audio.providers.VocalizerEmbeddedVoiceProvider
 import com.aymankhattab.nateq.core.audio.providers.VoiceDescriptor
 import com.aymankhattab.nateq.core.engine.SingleLetterGuard
-import com.aymankhattab.nateq.core.data.SettingsChangeProvider
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import com.aymankhattab.nateq.core.data.CategoryLoudnessConfig
-import com.aymankhattab.nateq.core.data.SpeechLock
 import com.aymankhattab.nateq.util.LanguageCode
 import com.aymankhattab.nateq.util.LocaleUtils
 import com.aymankhattab.nateq.util.TextLogFingerprint
@@ -72,7 +69,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -233,13 +229,12 @@ class AnnouncementSpeaker(
             }
 
 
-        // **قفل النطق العابر:** مهلة قصوى لانتظار هدوء تخليق قارئ الشاشة
-        // (رفعَهُ محركُ :tts عبر content://…/speaking) قبل نطق الإعلانات
-        // المؤجلة — بعدها يُنطق الإعلان على أي حال (لا ضياع).
-        private const val SPEAKING_WAIT_TIMEOUT_MS = 5000L
-
-        /** بند 28: مهلة مخفضة لقفل النطق لإعلانات الأحداث العاجلة (1.5s). */
-        private const val SPEAKING_WAIT_TIMEOUT_URGENT_MS = 1500L
+        /** بند 14: نافذةُ استقرارٍ قصيرة بعد منح التركيز قبل نطق الإعلان
+         *  غير العاجل **حين يوجد تشغيلٌ منافس** (قارئ شاشة/وسائط). إن وصل
+         *  فقدانُ تركيزٍ خلالها أُلغي الإعلان — فلا يتراكب مع القارئ ولا
+         *  يُقطع في منتصفه. الأحداث العاجلة والمعرّض الخامل (لا تشغيل)
+         *  يتجاوزانها فلا تأخير بلا سبب. */
+        private const val FOCUS_STABILITY_WINDOW_MS = 120L
 
         /** مهلة تهيئة TextToSpeech للإعلانات: إن لم يصل onInit يُفشل
          *  الربط ويُجرَّب المحرك الاحتياطي التالي (لا تعليق للأبد). */
@@ -543,7 +538,6 @@ class AnnouncementSpeaker(
     private var lastFocusGain: Int? = null
     private var lastAudioAttributes: AudioAttributes? = null
     private var hasAudioFocus = false
-    private var skippedFocusForMedia = false
     internal var speechDispatchedCount: Long = 0L
         private set
     @Volatile private var isEmergencySpeechActive = false
@@ -656,18 +650,11 @@ class AnnouncementSpeaker(
     // إن لم يتحرر التركيز أبداً.
     private var pendingFocusAction: (() -> Unit)? = null
     private var pendingFocusTimer: Runnable? = null
-
-    // **قفل النطق العابر (بند التنسيق مع قارئ الشاشة):** طابور الإعلانات
-    // المؤجلة خلف قراءة نشطة لمحرك :tts (TalkBack وغيرها). تُسجَّل هنا
-    // متى كان علم «نطق جارٍ» مرفوعاً (content://…/speaking)، وتُحرَّر كلها
-    // عند هبوط العلم فوراً (ContentObserver) أو انقضاء مهلة الأمان القصوى
-    // [SPEAKING_WAIT_TIMEOUT_MS] — فتتسلسل الإعلانات بعد القراءة بدل
-    // تراكبها فوقها.
-    private val deferredWhileSpeaking = ConcurrentLinkedQueue<() -> Unit>()
-    private var speakingLockObserver: ContentObserver? = null
     private var dictionaryFileObserver: FileObserver? = null
-    private var speakingLockTimeout: Runnable? = null
-    private var speakingLockTimeoutDurationMs: Long = 0L
+
+    // بند 14: منحُ تركيزٍ داخليٍّ بلا طلب نظام (فئاتُ المتصل/الوقت أثناء
+    // مكالمةٍ جارية فقط) — لا شيء يُتخلّى عنه عند الإنهاء.
+    private var focusGrantedWithoutSystemRequest = false
     private var simulatedAudioFocusResult: Int? = null
 
     // عدّاد جيل النطق: يزداد في كل دورة speak وينفي مسارات مؤجلة
@@ -804,14 +791,6 @@ class AnnouncementSpeaker(
     }
 
     @VisibleForTesting
-    internal fun enqueueWhileSpeakingForTesting(
-        speakAction: () -> Unit,
-        isUrgent: Boolean = false
-    ) {
-        enqueueWhileSpeaking(speechGeneration.get(), speakAction, isUrgent)
-    }
-
-    @VisibleForTesting
     internal fun setSimulatedAudioFocusResult(result: Int?) {
         simulatedAudioFocusResult = result
     }
@@ -828,10 +807,6 @@ class AnnouncementSpeaker(
     @VisibleForTesting
     internal fun hasPendingFocusActionForTesting(): Boolean =
         pendingFocusAction != null
-
-    @VisibleForTesting
-    internal fun isSpeakingLockTimeoutScheduledForTesting(): Boolean =
-        speakingLockTimeout != null
 
     @VisibleForTesting
     internal fun prewarmTtsForTesting(locale: Locale) {
@@ -1817,7 +1792,6 @@ class AnnouncementSpeaker(
         val gen = speechGeneration.incrementAndGet()
         currentCategory = category
         val isEvent = isEventCategory(category)
-        val isUrgent = isUrgentEventCategory(category, dictText)
         val speakAction = {
             launchWithCue(
                 gen, dictText, locale, effRate, effPitch, effVolume,
@@ -1825,15 +1799,8 @@ class AnnouncementSpeaker(
                 immediate = isEvent
             )
         }
-        // **قفل النطق العابر:** إن كان محرك التخليق (:tts) ينطق حالياً
-        // (قراءة قارئ الشاشة فوق content://…/speaking) فلا ننطق فوقه —
-        // نؤجل الإعلان حتى يهدأ القفل أو تنقضي مهلة الأمان. فئات الأحداث
-        // (الساعة، البطارية، المتصل) تتجاوز القفل؛ والجميع يمر عبر
-        // speakWithFocus احتراماً لنتائج التركيز (Delayed/Failed/Granted).
-        if (!isEvent && SpeechLock.isSpeaking(appContext)) {
-            enqueueWhileSpeaking(gen, speakAction, isUrgent)
-            return
-        }
+        // بند 14: لا قفلَ بين العمليتين؛ التنسيق مع القارئ عبر AudioFocus
+        // الذي يديره النظام. نطلب التركيز هنا، ونتصرف حسب ردّه.
         speakWithFocus(gen, speakAction)
     }
 
@@ -1938,53 +1905,40 @@ class AnnouncementSpeaker(
                     notifySpeechComplete()
                 }
             }
-            else ->
-                // AUDIOFOCUS_REQUEST_GRANTED:
-                // التركيز مُنح فوراً — ننطق مباشرة.
-                speakAction()
-        }
-    }
-
-    /** إلحاق إعلانٍ بانتظار انتهاء قراءة قارئ الشاشة: يُحرَّر كلُّ الطابور
-     *  عند هبوط علم «نطق جارٍ» (ContentObserver على content://…/speaking)
-     *  أو عند انقضاء مهلة الأمان القصوى — مع التحقق من سلامة دورة النطق. */
-    private fun enqueueWhileSpeaking(
-        gen: Long,
-        speakAction: () -> Unit,
-        isUrgent: Boolean = isUrgentEventCategory(currentCategory)
-    ) {
-        deferredWhileSpeaking.add {
-            speakWithFocus(speechGeneration.get(), speakAction)
-        }
-        registerSpeakingLockObserverIfNeeded()
-        val targetTimeout = if (isUrgent) {
-            SPEAKING_WAIT_TIMEOUT_URGENT_MS
-        } else {
-            SPEAKING_WAIT_TIMEOUT_MS
-        }
-        if (speakingLockTimeout == null) {
-            val timer = Runnable {
-                speakingLockTimeout = null
-                speakingLockTimeoutDurationMs = 0L
-                // المهلة القصوى انتهت — ننطق ما ينتظر على أي حال (لا ضياع
-                // إعلان) حتى لو هَبَطَ القفل قبل انقضائها.
-                flushDeferredWhileSpeaking(force = true)
+            else -> {
+                // AUDIOFOCUS_REQUEST_GRANTED: مُنح التركيز. الإعلانُ العاجل
+                // (متصل/بطارية حرجة) ينطق فوراً، وكذلك غيرُ العاجل حين لا
+                // تشغيلَ منافس على مسار الوسائط (فلا فائدة من الانتظار
+                // ولا تأخيرَ ثابت — بند 26). وإن كان القارئ/الوسائط يشتغل
+                // انتظر نافذة استقرارٍ قصيرة ([FOCUS_STABILITY_WINDOW_MS])؛
+                // فإن وصل فقدانُ تركيزٍ خلالها أُلغي الإعلانُ ولم يتراكب.
+                if (isUrgentEventCategory(currentCategory) ||
+                    !hasCompetingPlayback()
+                ) {
+                    speakAction()
+                } else {
+                    pendingFocusAction = speakAction
+                    val timer = Runnable {
+                        pendingFocusTimer = null
+                        val action = pendingFocusAction
+                        pendingFocusAction = null
+                        // فقدانُ التركيز خلال النافذة يُلغي الإجراء
+                        // (releaseAudioFocus مسحه وأعلن الاكتمال بنفسه) —
+                        // فلا نطق فوق مالكٍ آخر ولا إعلانَ اكتمالٍ مكرّر.
+                        if (action != null && hasAudioFocus) {
+                            action.invoke()
+                        } else if (action != null) {
+                            Log.d(
+                                TAG,
+                                "[Focus] أُلغي الإعلان في نافذة الاستقرار"
+                            )
+                            notifySpeechComplete()
+                        }
+                    }
+                    pendingFocusTimer = timer
+                    mainHandler.postDelayed(timer, FOCUS_STABILITY_WINDOW_MS)
+                }
             }
-            speakingLockTimeout = timer
-            speakingLockTimeoutDurationMs = targetTimeout
-            mainHandler.postDelayed(timer, targetTimeout)
-        } else if (isUrgent &&
-            speakingLockTimeoutDurationMs > targetTimeout
-        ) {
-            speakingLockTimeout?.let { mainHandler.removeCallbacks(it) }
-            val timer = Runnable {
-                speakingLockTimeout = null
-                speakingLockTimeoutDurationMs = 0L
-                flushDeferredWhileSpeaking(force = true)
-            }
-            speakingLockTimeout = timer
-            speakingLockTimeoutDurationMs = targetTimeout
-            mainHandler.postDelayed(timer, targetTimeout)
         }
     }
 
@@ -2018,50 +1972,6 @@ class AnnouncementSpeaker(
     private fun unregisterDictionaryObserver() {
         runCatching { dictionaryFileObserver?.stopWatching() }
         dictionaryFileObserver = null
-    }
-
-    private fun registerSpeakingLockObserverIfNeeded() {
-        if (speakingLockObserver != null) return
-        val observer = object : ContentObserver(mainHandler) {
-            override fun onChange(selfChange: Boolean) {
-                flushDeferredWhileSpeaking(force = false)
-            }
-        }
-        speakingLockObserver = observer
-        runCatching {
-            appContext.contentResolver.registerContentObserver(
-                SettingsChangeProvider.speakingUri(), false, observer
-            )
-        }
-    }
-
-    private fun unregisterSpeakingLockObserver() {
-        val observer = speakingLockObserver ?: return
-        speakingLockObserver = null
-        runCatching {
-            appContext.contentResolver.unregisterContentObserver(observer)
-        }
-    }
-
-    /** تحرير إعلانات الانتظار بالترتيب؛ [force] يظل طوعيَّ المهلة: يُنطق
-     *  حتى لو كان القفل ما يزال مرفوعاً (لم يعد الانتظار مجدياً). */
-    private fun flushDeferredWhileSpeaking(force: Boolean) {
-        if (deferredWhileSpeaking.isEmpty()) {
-            unregisterDictionaryObserver()
-        unregisterSpeakingLockObserver()
-            return
-        }
-        if (!force && SpeechLock.isSpeaking(appContext)) return
-        speakingLockTimeout?.let { mainHandler.removeCallbacks(it) }
-        speakingLockTimeout = null
-        speakingLockTimeoutDurationMs = 0L
-        if (force) {
-            runCatching { SpeechLock.setSpeaking(appContext, false) }
-        }
-        val pending = ArrayList<() -> Unit>(deferredWhileSpeaking)
-        deferredWhileSpeaking.clear()
-        unregisterSpeakingLockObserver()
-        pending.forEach { runCatching { it() } }
     }
 
     /**
@@ -3688,7 +3598,6 @@ speechCycle.incrementAndGet()
         tts?.stop()
         // بند 1.1: الإيقاف يبطل كل المعرّفات المعلقة — لا «مستمع معلّق».
         invalidateActiveUtterances()
-        deferredWhileSpeaking.clear()
         releaseAudioFocus()
         nowSpeaking = false
         currentCategory = null
@@ -3713,13 +3622,7 @@ speechCycle.incrementAndGet()
         pendingFocusAction = null
         pendingFocusTimer?.let { mainHandler.removeCallbacks(it) }
         pendingFocusTimer = null
-        // **قفل النطق العابر:** إلغاء مراقبة «نطق جارٍ» ومهلة الانتظار
-        // وتفريغ الطابور المؤجَّل — لا بقايا مراقبٍ ولا نطق متأخر بعد
-        // إغلاق الخدمة.
-        unregisterSpeakingLockObserver()
-        speakingLockTimeout?.let { mainHandler.removeCallbacks(it) }
-        speakingLockTimeout = null
-        deferredWhileSpeaking.clear()
+        unregisterDictionaryObserver()
         releaseAudioFocus()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             audioFocusRequest = null
@@ -3932,13 +3835,45 @@ speechCycle.incrementAndGet()
         }
     }
 
+    /** استخداماتٌ صوتية تعني أن غيرنا يشغّل الآن (قارئ شاشة/وسائط/لعبة). */
+    private val competingUsages = setOf(
+        AudioAttributes.USAGE_MEDIA,
+        AudioAttributes.USAGE_GAME,
+        AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+    )
+
     /**
-     * تركيز الصوت لإعلانات ناطق:
-     * لمنع خفض صوت الوسائط تماماً (Zero Audio Ducking) وضمان استمرار
-     * تشغيل الموسيقى ومقاطع الفيديو بنفس مستوى الصوت بالتوازي مع النطق
-     * دون أي تأخير، لا نطلب Audio Focus من نظام أندرويد (إذ إن طلب التركيز
-     * هو ما يدفع النظام لإرسال إشارة خفض الصوت لمشغلات الوسائط).
-     * يتم التحقق المباشر من نمط الصوت (Mode) لحماية المكالمات الهاتفية فقط.
+     * هل يوجد تشغيلٌ منافس على مسار الصوت الآن (قارئ شاشة أو وسائط)؟
+     * يُستخدم لتحديد متى يلزم انتظار نافذة الاستقرار: الخمولٌ لا ينتظر.
+     * نجمع إشارتَي النظام: `isMusicActive` (كل الإصدارات) و
+     * `getActivePlaybackConfigurations` (26+) لأن نطق قارئ الشاشة قد
+     * يُصنَّف إتاحةً لا موسيقى.
+     */
+    private fun hasCompetingPlayback(): Boolean {
+        if (runCatching { audioManager.isMusicActive }.getOrDefault(false)) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val active = runCatching {
+            audioManager.activePlaybackConfigurations
+        }.getOrNull() ?: return false
+        // getActivePlaybackConfigurations يعيد المشغّلات النشطة أو الحديثة
+        // النشاط فقط؛ لا حقلَ isActive في الـ SDK العام (مخفي في AOSP).
+        return active.any { config ->
+            config.audioAttributes.usage in competingUsages
+        }
+    }
+
+    /**
+     * بند 14: طلبُ التركيز الصوتي **فعلياً** من النظام:
+     * - الإعلان يطلب `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` (مؤقت مع خفض
+     *   وسائط الغير) ويقبل التسليم المؤجل، وسماتُ الطلب تطابق سمات النطق
+     *   المحسوبة للفئة (فيُخفض الصوت الذي لا يشاركنا النطق لا العكس).
+     * - أثناء مكالمةٍ هاتفية: يُرفض التركيز حمايةً للمكالمة، إلا الفئات
+     *   المسموح بها صراحةً (المتصل/الوقت) فتُمنح داخلياً **بلا طلب نظام**
+     *   كي لا يُخفض صوت المكالمة (`focusGrantedWithoutSystemRequest`).
+     * النتيجة تُعاد كما ردّها النظام (GRANTED/DELAYED/FAILED) ويُتصرف
+     * بها في [speakWithFocus].
      */
     private fun requestAudioFocus(): Int {
         simulatedAudioFocusResult?.let { return it }
@@ -3948,25 +3883,62 @@ speechCycle.incrementAndGet()
                 mode == AudioManager.MODE_IN_COMMUNICATION
         }.getOrDefault(false)
 
-        // أثناء المكالمات الهاتفية: يُرفض التركيز لمنع التشويش على المكالمة —
-        // إلا للفئات المسموح بها صراحةً عبر مفاتيح «أثناء المكالمة»:
-        // إعلانُ المتصل (مكالمة انتظار) والوقت؛ تُمنح فوراً وبلا طلب تركيز
-        // من النظام (Zero-Ducking) فينبثق الإعلان فوق المكالمة النشطة.
         if (inCall) {
             return if (isAllowedDuringCall()) {
                 hasAudioFocus = true
-                skippedFocusForMedia = true
+                focusGrantedWithoutSystemRequest = true
                 AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             } else {
                 AudioManager.AUDIOFOCUS_REQUEST_FAILED
             }
         }
 
-        // خارج المكالمات: نمنح الإذن بالنطق فوراً وبلا طلب تركيز من النظام
-        // (Zero-Ducking)، فيقوم AudioFlinger بمزج الصوت مع الوسائط بالتوازي.
-        hasAudioFocus = true
-        skippedFocusForMedia = true
-        return AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        val attributes = speechAudioAttributes(currentCategory)
+        val result = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = audioFocusRequest
+                    ?.takeIf {
+                        lastFocusGain ==
+                            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK &&
+                            lastAudioAttributes == attributes
+                    }
+                    ?: AudioFocusRequest.Builder(
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    )
+                        .setAudioAttributes(attributes)
+                        .setAcceptsDelayedFocusGain(true)
+                        .setOnAudioFocusChangeListener(
+                            onAudioFocusChange,
+                            mainHandler
+                        )
+                        .build()
+                        .also { built ->
+                            audioFocusRequest = built
+                            lastFocusGain =
+                                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                            lastAudioAttributes = attributes
+                        }
+                audioManager.requestAudioFocus(request)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    onAudioFocusChange,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        }.getOrElse { t ->
+            // تعذّر الطلب على جهازٍ/نظامٍ شاذ: لا نُسقط الإعلان صامتاً —
+            // نمنح داخلياً ونسجّل السبب (ضمان عدم ضياع إعلان).
+            Log.w(TAG, "[Focus] تعذّر طلب التركيز — منح داخلي", t)
+            hasAudioFocus = true
+            focusGrantedWithoutSystemRequest = true
+            return AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (hasAudioFocus) focusGrantedWithoutSystemRequest = false
+        return result
     }
 
     /** هل تُسمح فئة النطق الحالية بالمرور فوق مكالمةٍ هاتفية نشطة؟
@@ -3999,7 +3971,7 @@ speechCycle.incrementAndGet()
         restoreBoostedStreamVolume()
         clearCommunicationDeviceIfSet()
         hasAudioFocus = false
-        skippedFocusForMedia = false
+        focusGrantedWithoutSystemRequest = false
         pendingFocusAction = null
         pendingFocusTimer?.let { mainHandler.removeCallbacks(it) }
         pendingFocusTimer = null
@@ -4040,8 +4012,8 @@ speechCycle.incrementAndGet()
         pendingFocusAction = null
         pendingFocusTimer?.let { mainHandler.removeCallbacks(it) }
         pendingFocusTimer = null
-        if (skippedFocusForMedia) {
-            skippedFocusForMedia = false
+        if (focusGrantedWithoutSystemRequest) {
+            focusGrantedWithoutSystemRequest = false
             return
         }
         try {

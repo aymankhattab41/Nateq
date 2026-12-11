@@ -11,7 +11,6 @@ import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,7 +58,8 @@ class AnnouncementSpeakerFocusTest {
     @org.junit.Before
     fun setUp() {
         val repo = appSettings
-        // محرك اللغة الفعلي للقراءة/الإعلان (بدون الاعتماد على فئة "الافتراضي" المحذوفة).
+        // محرك اللغة الفعلي للقراءة/الإعلان (بدون الاعتماد على
+        // فئة "الافتراضي" المحذوفة).
         repo.setEnginePreferenceForLanguage(
             "ar", "com.google.android.tts", null, 1.0f, 1.0f, 1.0f
         )
@@ -148,13 +148,13 @@ class AnnouncementSpeakerFocusTest {
     }
 
     @Test
-    fun normalMode_grantsFocusImmediatelyWithoutDucking() {
-        // نختبر requestAudioFocus() مباشرةً (Zero-Ducking) بلا عبور TTS
-        // الذي يفشل في Robolectric ويستدعي releaseAudioFocus() تلقائياً.
+    fun normalMode_requestsTransientMayDuckFromSystem() {
+        // نختبر requestAudioFocus() مباشرةً بلا عبور TTS الذي يفشل في
+        // Robolectric ويستدعي releaseAudioFocus() تلقائياً.
         val s = speaker()
         audioManager.mode = AudioManager.MODE_NORMAL
         val result = invokeRequestAudioFocus(s)
-        // في الوضع الطبيعي: منح فوري وتزامن كامل بلا تأجيل
+        // في الوضع الطبيعي: منح فوري من النظام بطلبٍ مؤقت مع الخفض
         assertEquals(
             "نتيجة الطلب GRANTED فوراً",
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED,
@@ -164,9 +164,15 @@ class AnnouncementSpeakerFocusTest {
             "يُمنح التركيز فوراً دون تأجيل",
             boolField(s, "hasAudioFocus")
         )
-        assertNull(
-            "لا يُرسل طلب تركيز للنظام لمنع خفض صوت الوسائط",
-            shadowAudio.getLastAudioFocusRequest()
+        val requested = shadowAudio.getLastAudioFocusRequest()
+        assertNotNull(
+            "بند 14: يُرسل طلب تركيز حقيقي للنظام",
+            requested
+        )
+        assertEquals(
+            "التركيز المطلوب مؤقت مع خفض وسائط الغير",
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+            requested?.audioFocusRequest?.focusGain
         )
         assertTrue(
             "لا يوجد إجراء مؤجل لانتظار التركيز",
@@ -370,8 +376,8 @@ class AnnouncementSpeakerFocusTest {
             "hasAudioFocus=true بعد المنح",
             boolField(s, "hasAudioFocus")
         )
-        assertNull(
-            "لا يُرسل طلب تركيز للنظام لمنع خفض صوت الوسائط",
+        assertNotNull(
+            "بند 14: طُلب التركيز من النظام فعلاً",
             shadowAudio.getLastAudioFocusRequest()
         )
         // إعادة الضبط اليدوية — abandon مباشرة.

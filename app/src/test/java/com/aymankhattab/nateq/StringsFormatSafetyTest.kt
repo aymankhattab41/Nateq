@@ -24,7 +24,9 @@ class StringsFormatSafetyTest {
             .toList()
             .sortedBy { it.path }
 
-        if (xmlFiles.isEmpty()) fail("لم يُعثر على أي strings.xml تحت ${root.path}")
+        if (xmlFiles.isEmpty()) {
+            fail("لم يُعثر على أي strings.xml تحت ${root.path}")
+        }
 
         val errors = mutableListOf<String>()
         val dbf = DocumentBuilderFactory.newInstance()
@@ -39,7 +41,8 @@ class StringsFormatSafetyTest {
             val nodes = doc.getElementsByTagName("string")
             for (i in 0 until nodes.length) {
                 val node = nodes.item(i)
-                val name = node.attributes?.getNamedItem("name")?.nodeValue ?: "?"
+                val name = node.attributes
+                    ?.getNamedItem("name")?.nodeValue ?: "?"
                 val formatted = node.attributes?.getNamedItem("formatted")
                     ?.nodeValue?.lowercase(Locale.ROOT)
                 val value = node.textContent ?: ""
@@ -105,12 +108,16 @@ class StringsFormatSafetyTest {
         return bad
     }
 
-    private fun isFormatSpecifierStart(value: String, percentIndex: Int): Boolean {
+    private fun isFormatSpecifierStart(
+        value: String,
+        percentIndex: Int
+    ): Boolean {
         return skipFormatSpecifier(value, percentIndex) > percentIndex + 1
     }
 
     private fun skipFormatSpecifier(value: String, percentIndex: Int): Int {
-        // Java/Android Formatter: %[argument_index$][flags][width][.precision][tT]conversion
+        // Java/Android Formatter:
+        // %[argument_index$][flags][width][.precision][tT]conversion
         var i = percentIndex + 1
         if (i >= value.length) return percentIndex + 1
 

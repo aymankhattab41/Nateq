@@ -403,7 +403,8 @@ class LordPhoneActivity : AppCompatActivity() {
     private fun updateDynamicTabsVisibility() {
         val isManual = CallRecordManager.isManualRecordMode(settingsRepo)
 
-        btnNavRecordings?.visibility = if (isManual) View.VISIBLE else View.GONE
+        btnNavRecordings?.visibility =
+            if (isManual) View.VISIBLE else View.GONE
         if (!isManual && llTabRecordings?.visibility == View.VISIBLE) {
             selectTab(0)
         }
@@ -439,7 +440,10 @@ class LordPhoneActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roleManager = getSystemService(Context.ROLE_SERVICE)
                 as? RoleManager
-            if (roleManager?.isRoleAvailable(RoleManager.ROLE_DIALER) == true) {
+            if (roleManager?.isRoleAvailable(
+                    RoleManager.ROLE_DIALER
+                ) == true
+            ) {
                 try {
                     val intent =
                         roleManager.createRequestRoleIntent(
@@ -634,7 +638,8 @@ class LordPhoneActivity : AppCompatActivity() {
         applyContactsKeyboardSettings()
         updateContactsKeyboardLayout()
 
-        kb.actionListener = object : LordKeyboardView.OnKeyboardActionListener {
+        kb.actionListener =
+            object : LordKeyboardView.OnKeyboardActionListener {
             override fun onKeySelected(key: KeyModel) {
                 val etSearch = findViewById<EditText>(R.id.et_contact_search)
                 when (key.type) {
@@ -1199,7 +1204,8 @@ class LordPhoneActivity : AppCompatActivity() {
         inner class VH(v: View) : RecyclerView.ViewHolder(v) {
             val tvName: TextView = v.findViewById(R.id.tv_call_log_name)
             val tvDetails: TextView = v.findViewById(R.id.tv_call_log_details)
-            val btnCall: MaterialButton = v.findViewById(R.id.btn_call_log_call)
+            val btnCall: MaterialButton =
+                v.findViewById(R.id.btn_call_log_call)
             val btnPlayRec: MaterialButton =
                 v.findViewById(R.id.btn_call_log_play_rec)
         }
@@ -1283,7 +1289,8 @@ class LordPhoneActivity : AppCompatActivity() {
         inner class VH(v: View) : RecyclerView.ViewHolder(v) {
             val tvName: TextView = v.findViewById(R.id.tv_call_log_name)
             val tvDetails: TextView = v.findViewById(R.id.tv_call_log_details)
-            val btnCall: MaterialButton = v.findViewById(R.id.btn_call_log_call)
+            val btnCall: MaterialButton =
+                v.findViewById(R.id.btn_call_log_call)
         }
 
         fun updateItems(newItems: List<ContactEntry>) {
@@ -1385,7 +1392,9 @@ class LordPhoneActivity : AppCompatActivity() {
 
                 MaterialAlertDialogBuilder(this@LordPhoneActivity)
                     .setTitle(
-                        getString(R.string.speed_dial_select_number_title, slot)
+                        getString(
+                            R.string.speed_dial_select_number_title, slot
+                        )
                     )
                     .setItems(displayOptions) { _, which ->
                         val chosen = options[which]
@@ -1462,7 +1471,9 @@ class LordPhoneActivity : AppCompatActivity() {
             )
             cursor?.use { c ->
                 val rowIdIdx =
-                    c.getColumnIndex(ContactsContract.CommonDataKinds.Phone._ID)
+                    c.getColumnIndex(
+                        ContactsContract.CommonDataKinds.Phone._ID
+                    )
                 val numIdx =
                     c.getColumnIndex(
                         ContactsContract.CommonDataKinds.Phone.NUMBER
@@ -1478,7 +1489,8 @@ class LordPhoneActivity : AppCompatActivity() {
 
                 while (c.moveToNext()) {
                     val rowId = if (rowIdIdx >= 0) c.getLong(rowIdIdx) else 0L
-                    val num = if (numIdx >= 0) c.getString(numIdx) ?: "" else ""
+                    val num =
+                        if (numIdx >= 0) c.getString(numIdx) ?: "" else ""
                     val type = if (typeIdx >= 0) c.getInt(typeIdx) else 0
                     val label =
                         if (labelIdx >= 0) c.getString(labelIdx) else null
@@ -1489,7 +1501,9 @@ class LordPhoneActivity : AppCompatActivity() {
                             label
                         )?.toString()
 
-                    if (num.isNotBlank() && numbers.none { it.number == num }) {
+                    if (num.isNotBlank() &&
+                        numbers.none { it.number == num }
+                    ) {
                         numbers.add(PhoneOption(rowId, num, typeLabel))
                     }
                 }
@@ -1508,7 +1522,8 @@ class LordPhoneActivity : AppCompatActivity() {
             val tvTitle: TextView = v.findViewById(R.id.tv_record_title)
             val tvDetails: TextView = v.findViewById(R.id.tv_record_details)
             val btnPlay: MaterialButton = v.findViewById(R.id.btn_record_play)
-            val btnShare: MaterialButton = v.findViewById(R.id.btn_record_share)
+            val btnShare: MaterialButton =
+                v.findViewById(R.id.btn_record_share)
             val btnDelete: MaterialButton =
                 v.findViewById(R.id.btn_record_delete)
         }
@@ -1585,7 +1600,8 @@ class LordPhoneActivity : AppCompatActivity() {
                         speak("التسجيل غير موجود")
                         loadRecordings()
                     }
-                    is CallRecordManager.DeleteRecordResult.RequiresConsent -> {
+                    is CallRecordManager.DeleteRecordResult
+                        .RequiresConsent -> {
                         speak("يلزم تأكيد النظام لحذف التسجيل")
                         try {
                             startIntentSenderForResult(

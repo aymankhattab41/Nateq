@@ -85,7 +85,9 @@ internal fun VoiceSelectionFragment.setupSaveAndResetButtons() {
                 // مسح قاموس النطق أيضاً عند الاستعادة الافتراضية
                 runCatching { pronunciationDict.clear() }
                 val msg = getString(R.string.reset_done)
-                Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    requireContext(), msg, Toast.LENGTH_SHORT
+                ).show()
                 view?.findViewById<android.view.View>(R.id.btn_reset_settings)
                     ?.announceCompat(msg)
                 // إشعار ViewModel بتغيّر الإعدادات لإعادة بناء الواجهة

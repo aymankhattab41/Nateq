@@ -46,7 +46,9 @@ class EngineHostLatencyGuardsTest {
         val writeSide = pipe[1]
 
         val writer = Thread {
-            DataOutputStream(FileOutputStream(writeSide.fileDescriptor)).use { out ->
+            DataOutputStream(
+                FileOutputStream(writeSide.fileDescriptor)
+            ).use { out ->
                 HostProtocol.writeEnd(out, HostProtocol.STATUS_OK, "", "")
             }
             runCatching { writeSide.close() }
@@ -114,7 +116,8 @@ class EngineHostLatencyGuardsTest {
         val realStarted = CountDownLatch(1)
 
         val fakeSession = object : HostEngineSession {
-            override fun init(dataDir: String): HostResult = HostResult(ok = true)
+            override fun init(dataDir: String): HostResult =
+                HostResult(ok = true)
 
             override suspend fun speak(
                 req: SpeakRequest,
@@ -186,17 +189,21 @@ class EngineHostLatencyGuardsTest {
         val interrupted = backgroundCancelled.await(2, TimeUnit.SECONDS)
         if (!interrupted) {
             val speakingId = EmbeddedEngineHostService::class.java
-                .getDeclaredField("speakingRequestId").apply { isAccessible = true }
+                .getDeclaredField("speakingRequestId")
+                .apply { isAccessible = true }
                 .get(service) as java.util.concurrent.atomic.AtomicLong
             val speakingBg = EmbeddedEngineHostService::class.java
-                .getDeclaredField("speakingIsBackground").apply { isAccessible = true }
+                .getDeclaredField("speakingIsBackground")
+                .apply { isAccessible = true }
                 .get(service) as AtomicBoolean
             val pendingReal = EmbeddedEngineHostService::class.java
-                .getDeclaredField("pendingRealRequests").apply { isAccessible = true }
+                .getDeclaredField("pendingRealRequests")
+                .apply { isAccessible = true }
                 .get(service) as java.util.concurrent.atomic.AtomicInteger
             throw AssertionError(
                 "لم تُقاطع التدفئة. speakingId=${speakingId.get()} " +
-                    "speakingBg=${speakingBg.get()} pendingReal=${pendingReal.get()}"
+                    "speakingBg=${speakingBg.get()} " +
+                        "pendingReal=${pendingReal.get()}"
             )
         }
         allowBackgroundFinish.countDown()
@@ -232,7 +239,8 @@ class EngineHostLatencyGuardsTest {
         val order = java.util.concurrent.CopyOnWriteArrayList<String>()
         val realDone = CountDownLatch(1)
         val fakeSession = object : HostEngineSession {
-            override fun init(dataDir: String): HostResult = HostResult(ok = true)
+            override fun init(dataDir: String): HostResult =
+                HostResult(ok = true)
             override suspend fun speak(
                 req: SpeakRequest,
                 sink: PcmSink,

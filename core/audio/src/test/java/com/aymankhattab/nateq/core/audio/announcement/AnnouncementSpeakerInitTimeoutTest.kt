@@ -100,7 +100,8 @@ class AnnouncementSpeakerInitTimeoutTest {
                 requestedEngines.any { it == "com.hung.tts" }
             )
             assertTrue(
-                "يجب تجربة المحرك الاحتياطي بعد تعليق onInit، المسجّل: $requestedEngines",
+                "يجب تجربة المحرك الاحتياطي بعد تعليق onInit، " +
+                    "المسجّل: $requestedEngines",
                 requestedEngines.any { it == "com.fallback.tts" }
             )
 

@@ -72,7 +72,9 @@ class LordSpeedDialActivity : AppCompatActivity() {
         settingsRepo = SettingsRepository.create(this)
         initTts()
 
-        findViewById<ImageButton>(R.id.btn_speed_dial_back).setOnClickListener {
+        findViewById<ImageButton>(
+            R.id.btn_speed_dial_back
+        ).setOnClickListener {
             finish()
         }
 

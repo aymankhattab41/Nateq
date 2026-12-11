@@ -339,7 +339,8 @@ object AcapelaLeilaOriginalTree {
             when {
                 file == null -> missing += relative
                 file.length() != reference.size ||
-                    sha256Of(file) != reference.sha256 -> mismatched += relative
+                    sha256Of(file) != reference.sha256 ->
+                    mismatched += relative
                 else -> matched += relative
             }
         }

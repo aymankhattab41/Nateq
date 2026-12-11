@@ -773,7 +773,7 @@ class AnnouncementSpeakerTest {
     }
 
     @Test
-    fun `events track stays on media stream even when switch is off`() {
+    fun `events track stays on media stream and asks transient focus`() {
         val audioManager = context.getSystemService(
             Context.AUDIO_SERVICE
         ) as AudioManager
@@ -792,9 +792,19 @@ class AnnouncementSpeakerTest {
                 "حدث تزامني", Locale.forLanguageTag("ar"), 1f, 1f, 1f,
                 category = SettingsRepository.VOICE_CATEGORY_TIME
             )
-            assertNull(
-                "مسار الأحداث لا يطلب تركيزاً صوتياً لمنع خفض صوت الوسائط",
-                shadowAudio.getLastAudioFocusRequest()
+            // بند 14: الإعلان يطلب تركيزاً مؤقتاً من النظام (بدل Zero-Ducking)
+            // لكنه يبقى على مسار الوسائط نفسه.
+            val requested = shadowAudio.getLastAudioFocusRequest()
+            assertNotNull("الإعلان يطلب تركيزاً من النظام", requested)
+            assertEquals(
+                "تركيز الإعلان مؤقت مع خفض وسائط الغير",
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                requested?.audioFocusRequest?.focusGain
+            )
+            assertEquals(
+                "سمات الطلب تبقى مسار الوسائط",
+                android.media.AudioAttributes.USAGE_MEDIA,
+                requested?.audioFocusRequest?.audioAttributes?.usage
             )
         } finally {
             speaker.shutdown()
@@ -802,14 +812,14 @@ class AnnouncementSpeakerTest {
     }
 
     @Test
-    fun `requestAudioFocus grants without ducking and protects calls`() {
+    fun `requestAudioFocus asks transient may duck and protects calls`() {
         val speaker = AnnouncementSpeaker(context)
         try {
             val reqMethod = AnnouncementSpeaker::class.java
                 .getDeclaredMethod("requestAudioFocus")
             reqMethod.isAccessible = true
 
-            // في الحالة العادية خارج المكالمات: يُمنح فوراً دون طلب تركيز
+            // خارج المكالمات: طلبٌ حقيقي مؤقت مع خفض وسائط الغير
             val result = reqMethod.invoke(speaker) as Int
             assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, result)
 
@@ -817,9 +827,11 @@ class AnnouncementSpeakerTest {
                 Context.AUDIO_SERVICE
             ) as AudioManager
             val shadowAudio = shadowOf(audioManager)
-            assertNull(
-                "لا يُرسل طلب تركيز للنظام لمنع الـ Ducking",
-                shadowAudio.getLastAudioFocusRequest()
+            val requested = shadowAudio.getLastAudioFocusRequest()
+            assertNotNull("يُرسل طلب تركيز للنظام", requested)
+            assertEquals(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                requested?.audioFocusRequest?.focusGain
             )
 
             // أثناء المكالمات الهاتفية: يُرفض التركيز حمايةً للمكالمة
