@@ -195,6 +195,9 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.material) // مكونات واجهة متوافقة مع TalkBack افتراضيًا
+    // تخزين نتيجة فحص السلامة الدوري مشفّراً (بند 16) — نفس النسخة
+    // المستخدمة في :core:data و:core:engine.
+    implementation(libs.androidx.security.crypto)
     // مثبت ملف الأداء (بند 6#6): يطبّق BaseProfile عند التثبيت
     // ليستفيد ART من الترجمة قبل التشغيل لأسرع إقلاع وواجهة.
     implementation(libs.androidx.profileinstaller)

@@ -362,6 +362,29 @@
             </intent-filter>
         </receiver>
 
+        <!-- بند 16: الفحص الدوري لسلامة التطبيق كل 24 ساعة (غير مُصدَّر —
+             لا يستقبل إلا PendingIntent الخاص بالتطبيق) -->
+        <receiver
+            android:name=".IntegrityCheckReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.aymankhattab.nateq.action.INTEGRITY_CHECK" />
+            </intent-filter>
+        </receiver>
+
+        <!-- بند 16: منبهات الفحص الدوري لا تصمد بعد إعادة الإقلاع أو
+             تحديث الحزمة، فيُعاد ضبطها هنا دون انتظار فتح التطبيق -->
+        <receiver
+            android:name=".IntegrityBootReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- مستقبل إعلان الوقت المستقل: يُوقَظ عبر AlarmManager عند رأس الفاصل
              حتى لو قُتلت العملية أو تجمّدت في Doze، وينطق الوقت ويرسب المنبه
              التالي بنفسه (بند 9 — لا مؤقتات داخل RAM تُفقد). غير مُصدَّر للخارج،

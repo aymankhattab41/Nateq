@@ -79,7 +79,17 @@ class TimeAnnouncementManagerTest {
     private fun scheduledAlarms(): List<ScheduledAlarm> {
         val alarmManager =
             context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        return shadowOf(alarmManager).getScheduledAlarms()
+        // منبهات AlarmManager في الظل مشتركة بين كل مستخدميها، وصار فيها
+        // منبه سلامة التطبيق الدوري (بند 16) يُضبط عند إقلاع التطبيق. تُرشَّح
+        // هنا منبهات إعلان الوقت وحدها بنيّتها، فيبقى العقد «منبه واحد
+        // بالضبط» صارماً لا رقماً هشاً يعتمد على بقية المنبهات.
+        return shadowOf(alarmManager).getScheduledAlarms().filter { alarm ->
+            val saved = alarm.operation?.let { operation ->
+                runCatching { shadowOf(operation).savedIntent }.getOrNull()
+            }
+            saved?.component?.className ==
+                TimeAlarmReceiver::class.java.name
+        }
     }
 
     // ──────────────── Reflection إلى الدوال الخاصة ────────────────

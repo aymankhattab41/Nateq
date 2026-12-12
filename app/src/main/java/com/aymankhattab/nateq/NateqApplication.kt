@@ -103,22 +103,46 @@ class NateqApplication : Application(), AnnouncementAppContext {
             }
         }
 
-        // ===== التحقق من سلامة التطبيق
-        // (Anti-tamper / Anti-debug / Play Integrity) =====
-        // يعمل غير حاصر ومؤجل — الفشل يسجّل خطأ دون منافسة أول إطار
-        // لشاشة الإعدادات عند الإقلاع البارد (ع٣٢-2).
-        // في بناء Release حقيقي: EXPECTED_SIGNATURE_SHA256 تُستبدل بالقيمة
-        // الفعلية.
-        appScope.launch {
-            kotlinx.coroutines.delay(3000L)
-            verifyAppIntegrity(this@NateqApplication) { ok ->
-                if (!ok) {
+        // ===== سلامة التطبيق (بند 16) =====
+        // فحص التوقيع المحلي السريع فقط عند الإقلاع (بلا شبكة) على خيط
+        // خلفي — لا تأجيل ثلاث ثوانٍ ولا عمل على الخيط الرئيسي. الفحص
+        // الكامل (الجذر/Frida/Play Integrity) يُنفَّذ مرة بعد كل تثبيت أو
+        // تحديث ثم كل 24 ساعة: هنا إن كانت النتيجة منتهية، وعبر منبه
+        // دوري مستقل خارج فترات فتح التطبيق. النتيجة تُخزَّن مشفّرة
+        // وتُعاد استخدامها داخل المدة فلا تتكرر التكلفة في كل فتح.
+        if (ProcessUtils.isMainProcess(this)) {
+            appScope.launch {
+                runCatching {
+                    AppIntegrity.verifyStartupLocal(
+                        this@NateqApplication
+                    )
+                }.onFailure { t ->
+                    Log.e("NATEQ_APP", "تعذر فحص توقيع التطبيق", t)
+                }
+                runCatching {
+                    if (AppIntegrity.shouldRunFullCheck(
+                            this@NateqApplication
+                        )
+                    ) {
+                        AppIntegrity.runFullCheck(this@NateqApplication)
+                    }
+                }.onFailure { t ->
                     Log.e(
                         "NATEQ_APP",
-                        "App integrity check FAILED — " +
-                            "بيئة غير موثوقة"
+                        "تعذر الفحص الكامل لسلامة التطبيق",
+                        t
                     )
-                    // حالياً: تسجّل الخطأ وتستمر لتفادي false-positive.
+                }
+                runCatching {
+                    IntegrityCheckScheduler.ensureScheduled(
+                        this@NateqApplication
+                    )
+                }.onFailure { t ->
+                    Log.e(
+                        "NATEQ_APP",
+                        "تعذر جدولة الفحص الدوري للسلامة",
+                        t
+                    )
                 }
             }
         }

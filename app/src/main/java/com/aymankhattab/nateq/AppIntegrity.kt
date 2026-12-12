@@ -9,9 +9,9 @@ import android.os.Build
 import android.util.Base64
 import android.util.Log
 
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -19,14 +19,22 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /**
- * التحقق الشامل من سلامة التطبيق — يعمل عند بدء التشغيل وقبل أي عملية حساسة.
+ * التحقق من سلامة التطبيق على مستويين (بند 16):
+ *
+ * 1. **فحص الإقلاع الخفيف** ([verifyStartupLocal]): التوقيع + فلاج
+ *    debuggable فقط، على خيط خلفي وبلا شبكة — يبدأ بعد ظهور الواجهة ولا
+ *    يؤجَّل.
+ * 2. **الفحص الكامل الدوري** ([runFullCheck]): الطبقات الخمس أدناه، مرة
+ *    بعد كل تثبيت/تحديث ثم كل 24 ساعة عبر [IntegrityCheckScheduler]،
+ *    ونتيجته تُخزَّن مشفّرة في [IntegrityResultStore] وتُعاد استخدامها
+ *    داخل المدة.
  *
  * الطبقات:
  * 1. توقيع الحزمة (Package Signature) — SHA-256 مقارنة بقيمة مرجعية.
  * 2. فلاج debuggable — يجب أن يكون false في Release.
  * 3. كشف الجذر (Root) — فحص مسارات su الشائعة + /proc mount points.
  * 4. كشف Frida/Xposed/أدوات التعديل — مكتبات أصلية محددة وملفات.
- * 5. Play Integrity API — تحقق تشخيصي غير حاجب.
+ * 5. Play Integrity API — تحقق تشخيصي غير حاجب (في الفحص الدوري فقط).
  */
 object AppIntegrity {
 
@@ -155,54 +163,211 @@ object AppIntegrity {
     }
 
     // ===== نقطة الدخول الرئيسية =====
+
+    /** صلاحية النتيجة المخزنة قبل إعادة الفحص الكامل (24 ساعة). */
+    const val FULL_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+
     @Volatile
-    private var cachedResult: IntegrityResult? = null
+    private var cachedResult: CachedResult? = null
+
+    @Volatile
+    private var resultStore: IntegrityResultStore? = null
 
     @Volatile
     private var lastLoggedSummary: String? = null
 
-    fun verify(context: Context, onResult: (Boolean) -> Unit) {
-        verifyDetailed(context) { result ->
-            onResult(result.isOverallSafe)
-        }
-    }
+    private val fullCheckMutex = Mutex()
 
-    fun verifyDetailed(
-        context: Context,
-        onResult: (IntegrityResult) -> Unit
-    ) {
-        val cached = cachedResult
-        if (cached != null) {
-            onResult(cached)
-            return
-        }
-        CoroutineScope(Dispatchers.IO).launch {
+    private data class CachedResult(
+        val result: IntegrityResult,
+        val checkedAtMillis: Long,
+        val versionCode: Long
+    )
+
+    /**
+     * فحص الإقلاع الخفيف: التوقيع المحلي فقط (بلا شبكة ولا فحص
+     * جذر/Hooks) على خيط خلفي. الفحص الكامل مؤجّل إلى [runFullCheck]
+     * الدوري فلا يدفع التطبيق ثمنه في كل فتح.
+     */
+    suspend fun verifyStartupLocal(context: Context): Boolean =
+        withContext(Dispatchers.IO) {
             val signatureOk = checkSignature(context)
             val debuggableOk = !isDebuggable(context)
-            val rootDetected = isRooted(context)
-            val hookEvidence = detectHooks(context)
-            val piDiag = checkPlayIntegrityDiagnostic(context)
+            val ok = signatureOk && debuggableOk
+            if (!ok) {
+                Log.e(
+                    TAG,
+                    "Startup integrity check FAILED — بيئة غير موثوقة"
+                )
+            }
+            ok
+        }
 
-            // الاشتباه التشخيصي لا يعد عبثاً قاطعاً
-            val isHookConfirmed = hookEvidence is HookEvidence.Confirmed
-            val allOk = signatureOk && debuggableOk && !isHookConfirmed
+    /**
+     * هل يلزم فحص كامل الآن؟ نعم في أول تشغيل بعد التثبيت/التحديث
+     * (اختلاف versionCode المخزّن) أو بعد انقضاء [FULL_CHECK_INTERVAL_MS].
+     */
+    fun shouldRunFullCheck(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        val stored = readStored(context) ?: return true
+        if (stored.versionCode != currentVersionCode(context)) return true
+        return !isFresh(stored.checkedAtMillis, nowMillis)
+    }
 
-            val result = IntegrityResult(
+    /**
+     * الفحص الكامل (الدوري): التوقيع + debuggable + الجذر + Hooks +
+     * Play Integrity، مع إعادة استخدام النتيجة المخزنة داخل 24 ساعة
+     * لنفس الإصدار. [force] يتجاوز إعادة الاستخدام عند الحاجة.
+     */
+    suspend fun runFullCheck(
+        context: Context,
+        force: Boolean = false
+    ): IntegrityResult = withContext(Dispatchers.IO) {
+        fullCheckMutex.withLock { computeOrReuse(context, force) }
+    }
+
+    private fun computeOrReuse(
+        context: Context,
+        force: Boolean
+    ): IntegrityResult {
+        val now = System.currentTimeMillis()
+        val versionCode = currentVersionCode(context)
+        if (!force) {
+            cachedResult?.let { cached ->
+                if (cached.versionCode == versionCode &&
+                    isFresh(cached.checkedAtMillis, now)
+                ) {
+                    return cached.result
+                }
+            }
+            readStored(context)?.let { stored ->
+                if (stored.versionCode == versionCode &&
+                    isFresh(stored.checkedAtMillis, now)
+                ) {
+                    val result = storedToResult(stored)
+                    cachedResult = CachedResult(
+                        result,
+                        stored.checkedAtMillis,
+                        stored.versionCode
+                    )
+                    return result
+                }
+            }
+        }
+
+        val signatureOk = checkSignature(context)
+        val debuggableOk = !isDebuggable(context)
+        val rootDetected = isRooted(context)
+        val hookEvidence = detectHooks(context)
+        val piDiag = checkPlayIntegrityDiagnostic(context)
+
+        // الاشتباه التشخيصي لا يعد عبثاً قاطعاً
+        val isHookConfirmed = hookEvidence is HookEvidence.Confirmed
+        val allOk = signatureOk && debuggableOk && !isHookConfirmed
+
+        val result = IntegrityResult(
+            signaturePassed = signatureOk,
+            nonDebuggablePassed = debuggableOk,
+            rootDetected = rootDetected,
+            hookEvidence = hookEvidence,
+            playIntegrity = piDiag,
+            isOverallSafe = allOk
+        )
+        val checkedAt = System.currentTimeMillis()
+        store(context).write(
+            IntegrityResultStore.Stored(
+                checkedAtMillis = checkedAt,
+                versionCode = versionCode,
                 signaturePassed = signatureOk,
                 nonDebuggablePassed = debuggableOk,
                 rootDetected = rootDetected,
-                hookEvidence = hookEvidence,
-                playIntegrity = piDiag,
+                hookEvidence = hookEvidence.toString(),
+                playIntegrity = piDiag.name,
                 isOverallSafe = allOk
             )
-            cachedResult = result
+        )
+        cachedResult = CachedResult(result, checkedAt, versionCode)
+        logIntegrityResult(result)
+        return result
+    }
 
-            logIntegrityResult(result)
+    private fun isFresh(checkedAtMillis: Long, nowMillis: Long): Boolean {
+        val age = nowMillis - checkedAtMillis
+        return age >= 0L && age < FULL_CHECK_INTERVAL_MS
+    }
 
-            withContext(Dispatchers.Main) {
-                onResult(result)
-            }
+    private fun store(context: Context): IntegrityResultStore {
+        resultStore?.let { return it }
+        val created = IntegrityResultStore(context.applicationContext)
+        resultStore = created
+        return created
+    }
+
+    private fun readStored(
+        context: Context
+    ): IntegrityResultStore.Stored? =
+        runCatching { store(context).read() }.getOrNull()
+
+    /**
+     * وقت آخر فحص كامل مخزّن، أو null إن لم يوجد — يُشتقّ منه موعد
+     * المنبه الدوري القادم في [IntegrityCheckScheduler.ensureScheduled].
+     */
+    internal fun lastFullCheckAtMillis(context: Context): Long? =
+        readStored(context)?.checkedAtMillis?.takeIf { it > 0L }
+
+    private fun currentVersionCode(context: Context): Long = try {
+        val info = context.packageManager.getPackageInfo(
+            context.packageName, 0
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
         }
+    } catch (_: Exception) {
+        -1L
+    }
+
+    private fun storedToResult(
+        stored: IntegrityResultStore.Stored
+    ): IntegrityResult = IntegrityResult(
+        signaturePassed = stored.signaturePassed,
+        nonDebuggablePassed = stored.nonDebuggablePassed,
+        rootDetected = stored.rootDetected,
+        hookEvidence = parseHookEvidence(stored.hookEvidence),
+        playIntegrity = PlayIntegrityDiagnostic.values().firstOrNull {
+            it.name == stored.playIntegrity
+        } ?: PlayIntegrityDiagnostic.UNAVAILABLE,
+        isOverallSafe = stored.isOverallSafe
+    )
+
+    /** يعيد بناء دليل الـ Hooks من نصّه المخزّن (NONE/SUSPICION/CONFIRMED). */
+    internal fun parseHookEvidence(raw: String?): HookEvidence {
+        if (raw.isNullOrBlank() || raw == "NONE") return HookEvidence.None
+        val open = raw.indexOf('(')
+        val close = raw.lastIndexOf(')')
+        if (open <= 0 || close <= open) return HookEvidence.None
+        val kind = raw.substring(0, open)
+        val body = raw.substring(open + 1, close)
+        val rule = body.substringBefore(':', "")
+        val module = body.substringAfter(':', "")
+        if (rule.isEmpty() || module.isEmpty()) return HookEvidence.None
+        return when (kind) {
+            "CONFIRMED" -> HookEvidence.Confirmed(rule, module)
+            "SUSPICION" -> HookEvidence.Suspicion(rule, module)
+            else -> HookEvidence.None
+        }
+    }
+
+    /** يصفّر الحالة الثابتة بين الاختبارات فقط. */
+    @androidx.annotation.VisibleForTesting
+    internal fun resetForTesting() {
+        cachedResult = null
+        resultStore = null
+        lastLoggedSummary = null
     }
 
     private fun logIntegrityResult(result: IntegrityResult) {
@@ -549,11 +714,4 @@ object AppIntegrity {
         java.security.SecureRandom().nextBytes(bytes)
         return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP)
     }
-}
-
-/**
- * استدعاء سريع من Application.onCreate()
- */
-fun verifyAppIntegrity(context: Context, onResult: (Boolean) -> Unit) {
-    AppIntegrity.verify(context, onResult)
 }
