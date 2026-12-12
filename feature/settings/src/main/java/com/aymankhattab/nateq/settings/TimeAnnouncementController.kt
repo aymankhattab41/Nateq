@@ -79,7 +79,8 @@ internal class TimeAnnouncementController(
     private var btnPreviewTime: View? = null
     private var btnPreviewChime: View? = null
 
-    /** بند الأوامر 5: مفتاح «دقة قصوى للمنبه» (setAlarmClock). */
+    /** بند الأوامر 5 / بند 15: مفتاح «دقة قصوى للمنبه» — يستخدم
+     *  setExactAndAllowWhileIdle حصراً (بلا setAlarmClock وأيقونته). */
     private var switchTimeAlarmMaxPrecision: SwitchMaterial? = null
 
     /** عناصر النغمة المخصصة للساعة (ACTION_OPEN_DOCUMENT). */
@@ -1031,8 +1032,9 @@ internal class TimeAnnouncementController(
         }.getOrNull()
     }
 
-    /** بند الأوامر 5: مفتاح «الدقة القصوى» — تُعاد جدولة المنبه فوراً
-     *  بالصيغة الجديدة (setAlarmClock) من TimeAlarmReceiver. */
+    /** بند الأوامر 5 / بند 15: مفتاح «الدقة القصوى» — تُعاد جدولة المنبه
+     *  فوراً بالصيغة الجديدة (setExactAndAllowWhileIdle) من
+     *  TimeAlarmReceiver. */
     private fun setupMaxPrecisionSwitch(view: View) {
         switchTimeAlarmMaxPrecision =
             view.findViewById(R.id.switch_time_alarm_max_precision)

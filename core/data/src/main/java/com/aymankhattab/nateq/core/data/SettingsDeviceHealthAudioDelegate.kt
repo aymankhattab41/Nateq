@@ -172,6 +172,15 @@ internal class SettingsDeviceHealthAudioDelegate(
             .apply()
     }
 
+    fun isTimeAlarmClockMigrationDone(): Boolean =
+        prefs.getBoolean("_time_alarm_clock_migration_done", false)
+
+    fun setTimeAlarmClockMigrationDone(done: Boolean) {
+        prefs.edit()
+            .putBoolean("_time_alarm_clock_migration_done", done)
+            .apply()
+    }
+
     fun getBatteryCueVolume(): Float =
         prefs.getFloat("battery_cue_volume", 0.8f).coerceIn(0.1f, 1f)
 

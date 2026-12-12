@@ -667,6 +667,19 @@ class SettingsRepositoryTest {
     }
 
     @Test
+    fun timeAlarmClockMigration_defaultsFalseAndIsNotExported() {
+        // بند 15: علم إلغاء منبّه الساعة القديم حالة داخلية لا تُصدَّر مع
+        // النسخ الاحتياطي (وإلا استورد جهازٌ آخر علماً لم يتمّ ترحيله).
+        assertFalse(repo.isTimeAlarmClockMigrationDone())
+        repo.setTimeAlarmClockMigrationDone(true)
+        assertTrue(repo.isTimeAlarmClockMigrationDone())
+        assertFalse(
+            repo.exportSettings()
+                .containsKey("_time_alarm_clock_migration_done")
+        )
+    }
+
+    @Test
     fun convertLegacySlotsRatePitchVolume_clamped() {
         repo.setConvertRate1(-1f)
         assertEquals(0f, repo.getConvertRate1(), 0.0f)

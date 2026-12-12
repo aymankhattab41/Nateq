@@ -3,11 +3,13 @@ package com.aymankhattab.nateq.core.audio.announcement
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.data.SettingsRepository
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,12 +18,14 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
 
-/** اختبار جدولة منبه إعلان الوقت (بند 13.3): بالإذن الدقيق يجدول
+/** اختبار جدولة منبه إعلان الوقت (بندا 13.3 و15): بالإذن الدقيق يجدول
  *  [AlarmManager.setExactAndAllowWhileIdle] على أندرويد 12+، وبدونه يتراجع
  *  تلقائياً وبأمان إلى [AlarmManager.setAndAllowWhileIdle] (نافذة إرشادية —
- *  يطلق قرب الهدف ويوقظ من Doze بلا أي إذن) فيبقى الإعلان يعمل على أندرويد
- *  17 حتى إذن رُفض افتراضياً؛ وعلى ما قبل 12 يعمل الدقيق بلا إذن. كل المسارات
- *  بنفس الزمن المستهدف ونفس الـ PendingIntent الواحد غير القابل للتعديل. */
+ *  يطلق قرب الهدف ويوقظ من Doze بلا أي إذن) **بفاصل لا يقل عن 15 دقيقة**
+ *  فيبقى الإعلان يعمل على أندرويد 17 حتى إذن رُفض افتراضياً؛ وعلى ما قبل 12
+ *  يعمل الدقيق بلا إذن. **ولا يُسجَّل setAlarmClock في أي مسار** (بند 15)
+ *  فلا تظهر أيقونة منبّه دائمة في شريط الحالة. كل المسارات بنفس الـ
+ *  PendingIntent الواحد غير القابل للتعديل. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
 class TimeAlarmReceiverTest {
@@ -44,31 +48,82 @@ class TimeAlarmReceiverTest {
     }
 
     @After
-    fun resetMaxPrecision() {
+    fun resetPreferences() {
         runCatching {
             SettingsRepository.create(context)
                 .setTimeAlarmMaxPrecisionEnabled(false)
+            SettingsRepository.create(context)
+                .setTimeAlarmClockMigrationDone(false)
         }
     }
 
     @Test
-    fun `max precision schedules an alarm clock even without exact grant`() {
+    fun `max precision schedules an exact doze alarm and no alarm clock`() {
         val shadow = shadowAlarmManager()
-        ShadowAlarmManager.setCanScheduleExactAlarms(false)
         SettingsRepository.create(context)
             .setTimeAlarmMaxPrecisionEnabled(true)
 
         TimeAlarmReceiver.scheduleNext(context, triggerAtMillis)
 
-        // الدقة القصوى (بند الأوامر 5): setAlarmClock تعمل بلا إذن
-        // المنبهات الدقيقة وهي أثبت طريقٍ متاح + أيقونة المنبه للمستخدم.
+        // بند 15: «الدقة القصوى» صارت setExactAndAllowWhileIdle فقط —
+        // لا setAlarmClock فلا أيقونة منبّه في شريط الحالة.
         val alarms = shadow.getScheduledAlarms()
         assertEquals("منبهٌ واحدٌ مجدول", 1, alarms.size)
         val alarm = alarms[0]
         assertEquals(triggerAtMillis, alarm.getTriggerAtMs())
-        assertNotNull(
-            "منبه ساعة (setAlarmClock)",
+        assertEquals(
+            "دقيق: بلا نافذة تسامح (WINDOW_EXACT=0)",
+            0L, alarm.getWindowLengthMs()
+        )
+        assertTrue(alarm.isAllowWhileIdle())
+        assertNull(
+            "ممنوع setAlarmClock في مسار إعلان الوقت (بند 15)",
             alarm.getAlarmClockInfo()
+        )
+    }
+
+    @Test
+    fun `max precision without exact grant never schedules an alarm clock`() {
+        val shadow = shadowAlarmManager()
+        ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        SettingsRepository.create(context)
+            .setTimeAlarmMaxPrecisionEnabled(true)
+        val notBefore = System.currentTimeMillis() +
+            TimeAlarmReceiver.FLEXIBLE_MIN_INTERVAL_MS
+
+        TimeAlarmReceiver.scheduleNext(context, triggerAtMillis)
+
+        // رفض الإذن يهبط إلى المنبه المرن بلا أيقونة منبّه، وبفاصل أدنى
+        // 15 دقيقة (النظام يقيّد الإيقاظ المتكرر من Doze بهذا الحد).
+        val alarms = shadow.getScheduledAlarms()
+        assertEquals("منبهٌ واحدٌ مجدول", 1, alarms.size)
+        val alarm = alarms[0]
+        assertEquals(-1L, alarm.getWindowLengthMs())
+        assertTrue(alarm.isAllowWhileIdle())
+        assertNull(alarm.getAlarmClockInfo())
+        assertTrue(
+            "الطول الأدنى للمسار المرن 15 دقيقة",
+            alarm.getTriggerAtMs() >= notBefore
+        )
+    }
+
+    @Test
+    fun `flexible path enforces the 15 minute minimum`() {
+        val shadow = shadowAlarmManager()
+        ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        val inFiveMinutes =
+            System.currentTimeMillis() + 5 * 60 * 1000L
+
+        TimeAlarmReceiver.scheduleNext(context, inFiveMinutes)
+
+        val alarms = shadow.getScheduledAlarms()
+        assertEquals(1, alarms.size)
+        val alarm = alarms[0]
+        assertEquals(-1L, alarm.getWindowLengthMs())
+        assertTrue(alarm.isAllowWhileIdle())
+        assertTrue(
+            "الطلب الأقرب من 15 دقيقة يُرفع إلى الحد الأدنى",
+            alarm.getTriggerAtMs() >= inFiveMinutes + 10 * 60 * 1000L
         )
     }
 
@@ -122,21 +177,24 @@ class TimeAlarmReceiverTest {
     fun `missing exact permission falls back to a flexible doze alarm`() {
         val shadow = shadowAlarmManager()
         ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        val notBefore = System.currentTimeMillis() +
+            TimeAlarmReceiver.FLEXIBLE_MIN_INTERVAL_MS
 
         TimeAlarmReceiver.scheduleNext(context, triggerAtMillis)
 
         // تراجع آمن: لا SecurityException ولا فقدان جدولة — يبقى الإعلان
-        // يعمل منبهاً مرناً يقترب من اللحظة الهدف.
+        // يعمل منبهاً مرناً بفاصل 15 دقيقة على الأقل ويقترب من اللحظة الهدف.
         val alarms = shadow.getScheduledAlarms()
         assertEquals("منبهٌ واحدٌ مجدول", 1, alarms.size)
         val alarm = alarms[0]
         assertEquals(AlarmManager.RTC_WAKEUP, alarm.getType())
-        assertEquals(triggerAtMillis, alarm.getTriggerAtMs())
+        assertTrue(alarm.getTriggerAtMs() >= notBefore)
         assertEquals(
             "مرن: نافذة إرشادية (WINDOW_HEURISTIC=-1)",
             -1L, alarm.getWindowLengthMs()
         )
         assertTrue(alarm.isAllowWhileIdle())
+        assertNull(alarm.getAlarmClockInfo())
         assertSingleImmutablePendingIntent(alarm.operation)
     }
 
@@ -170,6 +228,44 @@ class TimeAlarmReceiverTest {
     }
 
     @Test
+    fun `first schedule after update replaces a legacy alarm clock`() {
+        val shadow = shadowAlarmManager()
+        // محاكاة منبّه ساعة سجّلته النسخة السابقة في «الدقة القصوى».
+        scheduleLegacyAlarmClock(triggerAtMillis)
+        assertEquals(1, shadow.getScheduledAlarms().size)
+        assertTrue(shadow.getScheduledAlarms()[0].getAlarmClockInfo() != null)
+
+        TimeAlarmReceiver.scheduleNext(context, triggerAtMillis)
+
+        // الجدولة الجديدة تُلغي القديم: منبه واحد دقيق بلا أيقونة منبّه.
+        val alarms = shadow.getScheduledAlarms()
+        assertEquals("منبهٌ واحدٌ بعد الاستبدال", 1, alarms.size)
+        assertNull(alarms[0].getAlarmClockInfo())
+        assertFalse(
+            "لا يبقى منبّه ساعة قديم",
+            shadow.getScheduledAlarms().any { it.getAlarmClockInfo() != null }
+        )
+    }
+
+    @Test
+    fun `legacy alarm clock migration cancels only once`() {
+        val shadow = shadowAlarmManager()
+        val settings = SettingsRepository.create(context)
+        scheduleLegacyAlarmClock(triggerAtMillis)
+
+        TimeAlarmReceiver.cancelLegacyAlarmClockIfNeeded(context)
+
+        assertEquals("الإلغاء الأول يزيل منبّه الساعة", 0,
+            shadow.getScheduledAlarms().size)
+        assertTrue(settings.isTimeAlarmClockMigrationDone())
+
+        // بعد إتمام الترحيل لا يُلغى أي منبه جديد بنفس الطريقة.
+        scheduleLegacyAlarmClock(triggerAtMillis)
+        TimeAlarmReceiver.cancelLegacyAlarmClockIfNeeded(context)
+        assertEquals("الترحيل لا يتكرر", 1, shadow.getScheduledAlarms().size)
+    }
+
+    @Test
     fun `wake lock window covers the full async broadcast window`() {
         // const val في الكيان في Kotlin يُجمَّع كثابت static على
         // الـ outer class مباشرةً (لا عبر Companion instance).
@@ -186,6 +282,28 @@ class TimeAlarmReceiverTest {
             "WakeLock يغطي نافذة البث كاملة (بند [4])",
             (lockField.get(null) as Number).toLong(),
             (windowField.get(null) as Number).toLong()
+        )
+    }
+
+    /** يعيد بناء نفس PendingIntent الذي يستخدمه المستقبل (نفس requestCode
+     *  3701 ونفس الإجراء) لمحاكاة منبّه ساعة سجّلته نسخة سابقة. */
+    private fun tickPendingIntent(): PendingIntent {
+        val intent = Intent(context, TimeAlarmReceiver::class.java)
+            .setAction(TimeAlarmReceiver.ACTION_TICK)
+            .setPackage(context.packageName)
+        return PendingIntent.getBroadcast(
+            context,
+            3701,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+            PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun scheduleLegacyAlarmClock(trigger: Long) {
+        alarmManager().setAlarmClock(
+            AlarmManager.AlarmClockInfo(trigger, null),
+            tickPendingIntent()
         )
     }
 

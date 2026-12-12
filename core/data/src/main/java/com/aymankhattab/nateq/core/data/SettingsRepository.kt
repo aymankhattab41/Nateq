@@ -3236,6 +3236,13 @@ open class SettingsRepository(context: Context) :
         deviceHealthAudioDelegate.setTimeAlarmMaxPrecisionEnabled(enabled)
     }
 
+    override fun isTimeAlarmClockMigrationDone(): Boolean =
+        deviceHealthAudioDelegate.isTimeAlarmClockMigrationDone()
+
+    override fun setTimeAlarmClockMigrationDone(done: Boolean) {
+        deviceHealthAudioDelegate.setTimeAlarmClockMigrationDone(done)
+    }
+
     override fun getBatteryCueVolume(): Float =
         deviceHealthAudioDelegate.getBatteryCueVolume()
 

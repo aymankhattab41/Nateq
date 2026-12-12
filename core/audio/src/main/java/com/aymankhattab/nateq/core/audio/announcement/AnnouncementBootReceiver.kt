@@ -36,6 +36,10 @@ class AnnouncementBootReceiver : BroadcastReceiver() {
                 ?: CoroutineScope(Dispatchers.IO)
         appScope.launch {
             try {
+                // **بند 15:** إزالة منبّه الساعة القديم (setAlarmClock) فوراً
+                // بعد الإقلاع/التحديث حتى لا تبقى أيقونة منبّه دائمة في شريط
+                // الحالة عند تعطيل إعلان الوقت أو تأخر إعادة الجدولة.
+                TimeAlarmReceiver.cancelLegacyAlarmClockIfNeeded(context)
                 val started =
                     AnnouncementSchedulerService.startIfNeeded(context)
                 // منبهات النظام لا تصمد بعد الإقلاع: إن لم تُشغَّل

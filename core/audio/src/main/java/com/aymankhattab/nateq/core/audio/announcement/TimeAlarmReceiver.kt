@@ -28,7 +28,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - يستخدم [TimeAnnouncementManager] المشترك (نفس كائن الودجت) فلا يتضاعف
  *   المحرك أو تتعارض حالتان؛ والإذن المعلن في الـ manifest هو
  *   SCHEDULE_EXACT_ALARM مع بديل منبّه مرن (setAndAllowWhileIdle) يعمل بلا إذن
- *   ويُطلق في Doze العميق قرب الوقت المستهدف.
+ *   ويُطلق في Doze العميق قرب الوقت المستهدف بفاصل لا يقل عن 15 دقيقة.
+ *
+ * **بند 15:** لا يُستخدم setAlarmClock إطلاقاً في مسار إعلان الوقت (كان يضع
+ * أيقونة منبّه دائمة في شريط الحالة ويوقظ الجهاز بلا داعٍ)؛ «الدقة القصوى»
+ * تعني setExactAndAllowWhileIdle حصراً، والمسار المرن setAndAllowWhileIdle.
  */
 class TimeAlarmReceiver : BroadcastReceiver() {
 
@@ -46,7 +50,16 @@ class TimeAlarmReceiver : BroadcastReceiver() {
         private const val REQUEST_CODE = 3701
 
         /**
-         * جداولة الفاصل التالي عبر AlarmManager.
+         * أدنى فاصل لمسار المنبه المرن ([AlarmManager.setAndAllowWhileIdle]):
+         * النظام يقيّد الإيقاظ المتكرر من Doze بما لا يقل عن 15 دقيقة، فنرفع
+         * الهدف الأقرب من ذلك صراحةً بدل انتظار قصٍّ خفي من النظام.
+         */
+        internal const val FLEXIBLE_MIN_INTERVAL_MS = 15 * 60 * 1000L
+
+        /**
+         * جداولة الفاصل التالي عبر AlarmManager (بلا setAlarmClock إطلاقاً).
+         * تُلغى أي جدولة قديمة أولاً — ومنها منبّه الساعة الذي كانت تسجّله
+         * النسخ السابقة في «الدقة القصوى» — فتختفي أيقونته من شريط الحالة.
          * @param triggerAtMillis نقطة الزمن المطلقة لإطلاق المنبه
          * (حسب الوقت الحقيقي)
          */
@@ -57,50 +70,39 @@ class TimeAlarmReceiver : BroadcastReceiver() {
                     context.getSystemService(Context.ALARM_SERVICE)
                     as? AlarmManager ?: return
                 val pendingIntent = buildPendingIntent(context)
-                // الدقة القصوى (بند الأوامر 5): منبّه ساعة يظهر أيقونة المنبّه
-                // في شريط الحالة (setAlarmClock) — على أندرويد 12+ بلا إذن
-                // المنبهات الدقيقة يُرمى SecurityException فننزل للمنبه المرن
-                // المضمون (وقبل Android 12 يعمل بلا إذن مباشرة).
+                // إلغاء أي منبه معلّق (بنفس PendingIntent) قبل الجدولة الجديدة:
+                // يزيل منبّه الساعة القديم وأيقونته فوراً بعد التحديث.
+                cancelLegacyAlarmClockIfNeeded(context)
+                alarmManager.cancel(pendingIntent)
+
                 val maxPrecision = runCatching {
                     SettingsRepository.create(context)
                         .isTimeAlarmMaxPrecisionEnabled()
                 }.getOrDefault(false)
-                if (maxPrecision) {
-                    try {
-                        alarmManager.setAlarmClock(
-                            AlarmManager.AlarmClockInfo(
-                                triggerAtMillis, null
-                            ),
-                            pendingIntent
-                        )
-                        return
-                    } catch (t: SecurityException) {
-                        Log.w(TAG, "setAlarmClock denied", t)
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    alarmManager.canScheduleExactAlarms()
-                ) {
-                    // الإذن ممنوح (Android 12+): منبه دقيق يستيقظ من Doze.
-                    alarmManager.setExactAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        triggerAtMillis,
-                        pendingIntent
+                // فحص الإذن مسبقاً (أندرويد 12+): يمنع SecurityException على
+                // الأجهزة الحقيقية ويجعل القرار صريحاً لا مبنياً على استثناء.
+                val exactAllowed =
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                        alarmManager.canScheduleExactAlarms()
+                if (maxPrecision && exactAllowed &&
+                    tryScheduleExact(
+                        alarmManager, triggerAtMillis, pendingIntent
                     )
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // بدون إذن المنبهات الدقيقة على أندرويد 12+، لا يعمل
-                    // setAlarmClock ولا setExact* (SecurityException). نستخدم
-                    // منبهاً مرناً يطلق قرب الوقت المطلوب لكنه يُطلق حتى في
-                    // Doze العميق ولا يحتاج أي إذن — فيبقى إعلان الوقت يعمل
-                    // دائماً، ويتجاوز الدقة متى منح المستخدم الإذن (بند 13.3:
-                    // واجهة طلب SCHEDULE_EXACT_ALARM في الإعدادات).
-                    alarmManager.setAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        triggerAtMillis,
-                        pendingIntent
+                ) {
+                    // «الدقة القصوى»: منبه دقيق يستيقظ من Doze بلا أيقونة
+                    // منبّه في شريط الحالة.
+                    return
+                }
+                // بدون إذن المنبهات الدقيقة على أندرويد 12+ (أو بعد رفض
+                // المسار الدقيق أعلاه) نستخدم منبهاً مرناً يوقظ من Doze
+                // العميق بلا أي إذن، بفاصل لا يقل عن 15 دقيقة — فيبقى إعلان
+                // الوقت يعمل دائماً ويتجاوز الدقة متى منح المستخدم الإذن.
+                if (maxPrecision || !exactAllowed) {
+                    scheduleFlexible(
+                        alarmManager, triggerAtMillis, pendingIntent
                     )
                 } else {
-                    // النسخ الأقدم من أندرويد: منبه دقيق من Doze بلا إذن.
+                    // الإذن ممنوح (أو نسخة أقدم من 12): منبه دقيق من Doze.
                     alarmManager.setExactAndAllowWhileIdle(
                         AlarmManager.RTC_WAKEUP,
                         triggerAtMillis,
@@ -109,6 +111,66 @@ class TimeAlarmReceiver : BroadcastReceiver() {
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "schedule next failed", t)
+            }
+        }
+
+        /** جدولة دقيقة واحدة؛ يعيد false عند رفض إذن المنبهات الدقيقة. */
+        private fun tryScheduleExact(
+            alarmManager: AlarmManager,
+            triggerAtMillis: Long,
+            pendingIntent: PendingIntent
+        ): Boolean = try {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAtMillis,
+                pendingIntent
+            )
+            true
+        } catch (t: SecurityException) {
+            Log.w(TAG, "exact alarm denied; using flexible alarm", t)
+            false
+        }
+
+        /** منبّه مرن يوقظ من Doze بلا إذن، بفاصل لا يقل عن 15 دقيقة. */
+        private fun scheduleFlexible(
+            alarmManager: AlarmManager,
+            triggerAtMillis: Long,
+            pendingIntent: PendingIntent
+        ) {
+            val earliest =
+                System.currentTimeMillis() + FLEXIBLE_MIN_INTERVAL_MS
+            val target = maxOf(triggerAtMillis, earliest)
+            if (target > triggerAtMillis) {
+                Log.i(
+                    TAG,
+                    "flexible alarm pushed to the 15-minute minimum"
+                )
+            }
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                target,
+                pendingIntent
+            )
+        }
+
+        /**
+         * **بند 15:** إلغاء منبّه الساعة القديم ([AlarmManager.setAlarmClock])
+         * مرة واحدة بعد التحديث، حتى لو لم يُعَد جدولة الوقت بعد (إعلان
+         * معطّل مثلاً) — فتزول أيقونة المنبّه الدائمة من شريط الحالة بدل أن
+         * تبقى حتى أول جدولة. العلم في الإعدادات يمنع تكرار الإلغاء.
+         */
+        @JvmStatic
+        fun cancelLegacyAlarmClockIfNeeded(context: Context) {
+            try {
+                val settings = SettingsRepository.create(context)
+                if (settings.isTimeAlarmClockMigrationDone()) return
+                val alarmManager =
+                    context.getSystemService(Context.ALARM_SERVICE)
+                    as? AlarmManager
+                alarmManager?.cancel(buildPendingIntent(context))
+                settings.setTimeAlarmClockMigrationDone(true)
+            } catch (t: Throwable) {
+                Log.w(TAG, "legacy alarm clock cancel failed", t)
             }
         }
 

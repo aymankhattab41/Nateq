@@ -734,8 +734,9 @@
 <string name="sample_preview_done">Speech test finished</string>
 <string name="exact_alarm_oem_hint">Delayed time announcements are usually caused by battery or autostart restrictions on this device, not by the app.</string>
 <string name="exact_alarm_open_oem_guidance">Open device guidance</string>
-<string name="time_alarm_max_precision_title">Maximum alarm precision (shows an alarm icon)</string>
-<string name="time_alarm_max_precision_summary">Uses the system exact alarm (setAlarmClock) to bypass all Doze and battery limits, so the time announcement fires at the exact minute; the side effect is a persistent alarm icon in the status bar.</string>
+<string name="time_alarm_max_precision_title">Maximum alarm precision</string>
+<string name="time_alarm_max_precision_summary">Uses the system exact alarm (setExactAndAllowWhileIdle) with no alarm icon in the status bar, so the time announcement fires at the exact minute; without exact-alarm permission it falls back to a flexible alarm at least 15 minutes apart.</string>
+<string name="time_alarm_power_saving_note">The time announcement may be delayed by a few minutes in power-saving mode or when the system blocks frequent wake-ups.</string>
 <string name="changelog_title">What\'s New</string>
     <string name="read_later_title">Read later</string>
     <string name="read_later_summary">Save texts from apps to read them later inside the app.</string>
@@ -754,6 +755,7 @@
     <string name="read_later_back">Back</string>
     <string name="read_later_item_actions_title">Text actions</string>
     <string name="changelog_text">
+1.6.235 — Item 15: removed setAlarmClock from time announcements so no persistent alarm icon appears in the status bar: maximum precision now uses setExactAndAllowWhileIdle only, the flexible path uses setAndAllowWhileIdle at least 15 minutes apart, any legacy clock alarm is cancelled on the first run after the update, scheduling is restored after boot, and a settings note explains that announcements may be delayed by a few minutes in power-saving mode.
 1.6.234 — Item 14: replaced the cross-process speech lock in ContentProvider with system audio focus, with no periodic heartbeat and no read or write on the speech path: an announcement requests transient focus that may duck other media and waits a short stability window when competing playback is active, so it is cancelled silently on focus loss; reading requests full focus, re-requests it after a transient loss, abandons it when its work ends, and stops immediately on permanent loss, while the only remaining lock is an in-process mutex with a timeout.
 1.6.233 — Item 13: the announcement voice and engine decision is computed once per combination and invalidated only when settings change through a revision counter and a bounded cache instead of every announcement, announcement text preparation is split from voice resolution on arrival, and the arrival-to-first-sample latency is shown in the battery report.
 1.6.232 — Item 12: the accessibility service reads settings once on connect and builds an in-memory snapshot, so no settings read on every UI event, with a diagnostic counter of settings reads per minute.

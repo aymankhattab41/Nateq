@@ -571,12 +571,19 @@ interface AnnouncementPrefs {
     /** يعيّن مسار URI للملف المخصص لرنة الـ 45 دقيقة (:45). */
     fun setCustomChimeUri45(uri: String)
 
-    /** تفعيل الدقة القصوى لإعلان الوقت (setAlarmClock بدل
-     *  setExactAndAllowWhileIdle). */
+    /** تفعيل الدقة القصوى لإعلان الوقت (setExactAndAllowWhileIdle فقط —
+     *  بلا setAlarmClock ولا أيقونة منبّه). */
     fun isTimeAlarmMaxPrecisionEnabled(): Boolean
 
     /** يعيّن تفعيل الدقة القصوى لإعلان الوقت. */
     fun setTimeAlarmMaxPrecisionEnabled(enabled: Boolean)
+
+    /** هل أُلغي منبّه الساعة القديم (setAlarmClock) مرة واحدة بعد التحديث؟
+     *  (بند 15 — يُهاجر مرة واحدة فقط ولا يُصدَّر ولا يُصفَّر). */
+    fun isTimeAlarmClockMigrationDone(): Boolean
+
+    /** يعيّن إتمام إلغاء منبّه الساعة القديم بعد التحديث. */
+    fun setTimeAlarmClockMigrationDone(done: Boolean)
 
     /** تفعيل إعلان البطارية. */
     fun isBatteryAnnouncementEnabled(): Boolean
