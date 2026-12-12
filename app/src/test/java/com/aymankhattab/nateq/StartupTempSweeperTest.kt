@@ -1,5 +1,6 @@
 package com.aymankhattab.nateq
 
+import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.aymankhattab.nateq.core.data.StartupTempSweeper
 import org.junit.After
@@ -16,9 +17,15 @@ import java.io.File
 /**
  * اختبارات منظف الملفات المؤقتة اليتيمة عند الإقلاع (بند 19.2) عبر
  * Robolectric.
+ *
+ * **تطبيقٌ محايد بدل NateqApplication:** تطبيقُ المشروع يشغّل هو نفسه
+ * `StartupTempSweeper(...).sweep()` على خيط IO في `onCreate`؛ فقد يسبق
+ * تنظيفُه الخلفيّ التنظيفَ الذي يستدعيه الاختبار فيحذف الملفَ أولاً ويعيد
+ * عدّادُ الاختبار صفراً (تذبذبٌ حقيقي ظهر على sdk=24). عزلُ التطبيق يجعل
+ * العدّاد حتمياً ويقيس المنظف نفسه لا تسابقَ نسختين منه.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [24, 30, 35, 37])
+@Config(sdk = [24, 30, 35, 37], application = Application::class)
 class StartupTempSweeperTest {
 
     private val context
